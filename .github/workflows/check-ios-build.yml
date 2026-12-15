@@ -1,0 +1,39 @@
+name: Check iPhone build setup
+
+on:
+  push:
+    branches: [codex/ios-offline-world]
+    paths: ['.github/workflows/check-ios-build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unity-activation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check Unity activation inputs
+        shell: bash
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          if [[ -z "$UNITY_LICENSE" && -z "$UNITY_SERIAL" ]]; then
+            echo "::error::Missing UNITY_LICENSE or UNITY_SERIAL"
+            missing=1
+          fi
+          if [[ -z "$UNITY_EMAIL" ]]; then
+            echo "::error::Missing UNITY_EMAIL"
+            missing=1
+          fi
+          if [[ -z "$UNITY_PASSWORD" ]]; then
+            echo "::error::Missing UNITY_PASSWORD"
+            missing=1
+          fi
+          exit "$missing"
