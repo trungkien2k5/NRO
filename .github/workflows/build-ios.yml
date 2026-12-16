@@ -3,31 +3,45 @@ name: Build iPhone IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [codex/ios-focus]
     paths: ['.build-input/project.zip', '.build-input/project.part-*']
 
 permissions:
   contents: read
 
 jobs:
-  ios:
-    runs-on: macos-15
-    timeout-minutes: 90
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
-
+      - name: Verify offline Unity archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .build-input/project.part-* > "$RUNNER_TEMP/game.zip"
+          echo "dcd4684e7ee33c30549199bc3b717090918630d747486a2e11ccfe2264bda691  $RUNNER_TEMP/game.zip" | sha256sum -c -
+          unzip -tq "$RUNNER_TEMP/game.zip"
       - name: Check Unity activation configuration
         shell: bash
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "$UNITY_LICENSE" || -z "$UNITY_EMAIL" || -z "$UNITY_PASSWORD" ]]; then
-            echo "::error::Configure UNITY_LICENSE, UNITY_EMAIL and UNITY_PASSWORD in GitHub Actions secrets."
+          if [[ ( -z "$UNITY_LICENSE" && -z "$UNITY_SERIAL" ) || -z "$UNITY_EMAIL" || -z "$UNITY_PASSWORD" ]]; then
+            echo "::error::Configure UNITY_LICENSE or UNITY_SERIAL, UNITY_EMAIL and UNITY_PASSWORD in GitHub Actions secrets."
             exit 1
           fi
+
+  ios:
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
 
       - name: Prepare the Unity project
         shell: bash
@@ -39,7 +53,7 @@ jobs:
           else
             cat .build-input/project.part-* > "$package"
           fi
-          echo "ef87faff39b4ed3ecfc0b30ae4dba27a934db301acac494e8a9fad27bef408ae  $package" | shasum -a 256 -c -
+          echo "dcd4684e7ee33c30549199bc3b717090918630d747486a2e11ccfe2264bda691  $package" | shasum -a 256 -c -
           mkdir -p unity
           unzip -q "$package" -d unity
           test -f unity/ProjectSettings/ProjectVersion.txt
@@ -48,10 +62,12 @@ jobs:
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           projectPath: unity
+          allowDirtyBuild: true
           targetPlatform: iOS
           unityVersion: 2022.3.62f2
           buildsPath: build
