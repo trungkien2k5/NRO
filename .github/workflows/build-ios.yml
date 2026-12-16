@@ -102,6 +102,20 @@ jobs:
               code = code.replace("private bool sealed;", "private bool mafubaSealed;").replace("=> sealed", "=> mafubaSealed")
               assert "private bool mafubaSealed;" in code
               char.write_text(code)
+          # Use the same native pixel dimensions as the verified character parts.
+          art = resources / "res/x4"
+          template = (art / "smallimage/Small1743.png.meta").read_text()
+          settings = template[template.index("TextureImporter:"):]
+          assert "nPOTScale: 0" in settings and "enableMipMap: 0" in settings
+          count = 0
+          for folder in ["smallimage", "bg", "t"]:
+              for meta in (art / folder).glob("*.png.meta"):
+                  original = meta.read_text()
+                  if "TextureImporter:" not in original:
+                      assert re.fullmatch(r"fileFormatVersion: 2\nguid: [a-f0-9]{32}\s*", original)
+                      meta.write_text(original.rstrip() + "\n" + settings)
+                      count += 1
+          print("Applied native image dimensions to", count, "textures")
           PY
 
       - name: Cache Unity Library
@@ -187,6 +201,6 @@ jobs:
       - name: Save IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NRO-Gohan-offline-iOS
+          name: NRO-Gohan-iOS-native
           path: artifacts/NRO-Gohan-offline.ipa
           if-no-files-found: error
