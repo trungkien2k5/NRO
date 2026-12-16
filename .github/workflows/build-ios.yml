@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/ios-focus]
-    paths: ['.build-input/project.zip', '.build-input/project.part-*', '.github/workflows/build-ios.yml', 'ios-fixes/**']
+    paths: ['.build-input/project.zip', '.build-input/project.part-*', '.github/workflows/build-ios.yml']
 
 permissions:
   contents: read
@@ -79,8 +79,30 @@ jobs:
                   if fixed != code:
                       source.write_text(fixed)
           print("Verified offline world", len(ids), "maps and", sum(len(m["portals"]) for m in maps), "portals")
+          import json
+          from pathlib import Path
+          catalog = Path("Assets/Resources/BundledGameData/world_catalog.json")
+          data = json.loads(catalog.read_text())
+          maps = {m["id"]:m for m in data["maps"]}
+          # Map 111 uses a 52-column grid. Align its sole exit with the right edge.
+          gate, = maps[111]["portals"]
+          assert gate["mapId"] == 47 and maps[111]["width"] == 52
+          gate.update(minX=1224, maxX=1248, minY=312, maxY=336, x=60, y=336)
+          for m in maps.values():
+              for p in m["portals"]:
+                  assert 0 <= p["minX"] <= p["maxX"] <= m["width"] * 24
+                  assert 0 <= p["minY"] <= p["maxY"] <= m["height"] * 24
+                  dest = maps[p["mapId"]]
+                  assert 0 <= p["x"] < dest["width"] * 24 and 0 <= p["y"] < dest["height"] * 24
+          catalog.write_text(json.dumps(data, ensure_ascii=False, separators=(",",":")))
+          for client in ["Game1", "Game2"]:
+              root = assets / "Scripts" / "Assembly-CSharp" / client
+              char = root / "Char.cs"
+              code = char.read_text()
+              code = code.replace("private bool sealed;", "private bool mafubaSealed;").replace("=> sealed", "=> mafubaSealed")
+              assert "private bool mafubaSealed;" in code
+              char.write_text(code)
           PY
-          if [[ -d ../ios-fixes ]]; then cp -R ../ios-fixes/. .; fi
 
       - name: Cache Unity Library
         uses: actions/cache@v4
