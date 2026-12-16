@@ -58,6 +58,16 @@ jobs:
           unzip -q "$package" -d unity
           test -f unity/ProjectSettings/ProjectVersion.txt
 
+      - name: Install Unity Editor using the current Unity CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://unity.com/install.sh | bash
+          export PATH="$HOME/.local/bin:$HOME/.unity/bin:$HOME/.unity:/usr/local/bin:/opt/homebrew/bin:$PATH"
+          unity --version
+          unity install 2022.3.62f2 --changeset 7670c08855a9 --module ios --architecture arm64 --child-modules
+          test -x /Applications/Unity/Hub/Editor/2022.3.62f2/Unity.app/Contents/MacOS/Unity
+
       - name: Export the Unity Xcode project
         uses: game-ci/unity-builder@v4
         env:
