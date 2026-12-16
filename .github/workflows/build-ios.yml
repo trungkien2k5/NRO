@@ -4,44 +4,37 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/ios-focus]
-    paths: ['.build-input/project.zip', '.build-input/project.part-*', '.github/workflows/build-ios.yml']
+    paths: ['.build-input/project.zip', '.build-input/project.part-*', '.github/workflows/build-ios.yml', 'ios-fixes/**']
 
 permissions:
   contents: read
 
 jobs:
-  verify:
+  # Job 1: Linux + Docker. Unity chỉ export ra Xcode project, không cần Unity Hub trên Mac.
+  export:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
-      - name: Verify offline Unity archive
+      - uses: actions/checkout@v4
+
+      - name: Free disk space (Unity docker image rất nặng)
         shell: bash
         run: |
-          set -euo pipefail
-          cat .build-input/project.part-* > "$RUNNER_TEMP/game.zip"
-          echo "dcd4684e7ee33c30549199bc3b717090918630d747486a2e11ccfe2264bda691  $RUNNER_TEMP/game.zip" | sha256sum -c -
-          unzip -tq "$RUNNER_TEMP/game.zip"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Check Unity activation configuration
         shell: bash
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ ( -z "$UNITY_LICENSE" && -z "$UNITY_SERIAL" ) || -z "$UNITY_EMAIL" || -z "$UNITY_PASSWORD" ]]; then
-            echo "::error::Configure UNITY_LICENSE or UNITY_SERIAL, UNITY_EMAIL and UNITY_PASSWORD in GitHub Actions secrets."
+          if [[ -z "$UNITY_LICENSE" || -z "$UNITY_EMAIL" || -z "$UNITY_PASSWORD" ]]; then
+            echo "::error::Configure UNITY_LICENSE, UNITY_EMAIL and UNITY_PASSWORD in GitHub Actions secrets."
             exit 1
           fi
-
-  ios:
-    needs: verify
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v6
 
       - name: Prepare the Unity project
         shell: bash
@@ -53,35 +46,96 @@ jobs:
           else
             cat .build-input/project.part-* > "$package"
           fi
-          echo "dcd4684e7ee33c30549199bc3b717090918630d747486a2e11ccfe2264bda691  $package" | shasum -a 256 -c -
+          echo "dcd4684e7ee33c30549199bc3b717090918630d747486a2e11ccfe2264bda691  $package" | sha256sum -c -
           mkdir -p unity
           unzip -q "$package" -d unity
           test -f unity/ProjectSettings/ProjectVersion.txt
 
-      - name: Install Unity Editor using the current Unity CLI
+      - name: Verify offline world and resolve System.Math in both clients
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://unity.com/install.sh | bash
-          export PATH="$HOME/.local/bin:$HOME/.unity/bin:$HOME/.unity:/usr/local/bin:/opt/homebrew/bin:$PATH"
-          unity --version
-          unity install 2022.3.62f2 --changeset 7670c08855a9 --module ios --architecture arm64 --child-modules
-          test -x /Applications/Unity/Hub/Editor/2022.3.62f2/Unity.app/Contents/MacOS/Unity
+          cd unity
+          python3 - <<'PY'
+          import json, pathlib, re
+          assets = pathlib.Path("Assets")
+          resources = assets / "Resources"
+          maps = json.loads((resources / "BundledGameData/world_catalog.json").read_text())["maps"]
+          ids = {m["id"] for m in maps if m["configOk"] and m["width"] > 0 and m["height"] > 0}
+          assert len(ids) == 163
+          assert all((resources / f"res/mymap/{i}.bytes").stat().st_size > 0 for i in ids)
+          assert all(p["mapId"] in ids for m in maps for p in m["portals"])
+          start = next(m for m in maps if m["id"] == 0)
+          assert start["npcs"] and {p["mapId"] for p in start["portals"]} == {1,21,42}
+          assert len(list((resources / "res/x4/smallimage").glob("Small*.png"))) > 1000
+          for client in ["Game1", "Game2"]:
+              root = assets / "Scripts" / "Assembly-CSharp" / client
+              training = (root / "LocalTraining.cs").read_text()
+              for required in ["SmallImage.InitOfflineCache()", "new LocalWorldActors(map)", "new Waypoint(", "AddGohanSkills"]:
+                  assert required in training, required
+              for source in [*root.glob("Local*.cs"), *root.glob("Offline*.cs")]:
+                  code = source.read_text()
+                  fixed = re.sub(r"(?<![\w.:])Math\.(?=(?:Abs|Min|Max|Pow|Sign)\s*\()", "global::System.Math.", code)
+                  if fixed != code:
+                      source.write_text(fixed)
+          print("Verified offline world", len(ids), "maps and", sum(len(m["portals"]) for m in maps), "portals")
+          PY
+          if [[ -d ../ios-fixes ]]; then cp -R ../ios-fixes/. .; fi
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: unity/Library
+          key: Library-iOS-${{ hashFiles('.build-input/**') }}
+          restore-keys: Library-iOS-
 
       - name: Export the Unity Xcode project
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           projectPath: unity
-          allowDirtyBuild: true
           targetPlatform: iOS
           unityVersion: 2022.3.62f2
           buildsPath: build
           buildName: NRO
+          versioning: None
+          allowDirtyBuild: true
+
+      - name: Tar the Xcode project (giữ quyền execute của các script)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chown -R "$USER" build
+          test -d build/iOS/NRO/Unity-iPhone.xcodeproj
+          tar -czf xcode-project.tar.gz -C build/iOS NRO
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRO-xcode-project
+          path: xcode-project.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  # Job 2: macOS chỉ chạy xcodebuild, không đụng tới Unity.
+  package:
+    needs: export
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRO-xcode-project
+
+      - name: Extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/iOS
+          tar -xzf xcode-project.tar.gz -C build/iOS
+          test -d build/iOS/NRO/Unity-iPhone.xcodeproj
 
       - name: Package the device app for signing
         shell: bash
@@ -89,7 +143,6 @@ jobs:
           set -euo pipefail
           export_dir="build/iOS/NRO"
           project="$export_dir/Unity-iPhone.xcodeproj"
-          test -d "$project"
           derived_data="$RUNNER_TEMP/nro-xcode"
           xcodebuild -project "$project" -scheme Unity-iPhone \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
@@ -106,12 +159,12 @@ jobs:
           package="$RUNNER_TEMP/nro-package"
           mkdir -p "$package/Payload" artifacts
           ditto "$app" "$package/Payload/$(basename "$app")"
-          ditto -c -k --keepParent "$package/Payload" artifacts/NRO-unsigned.ipa
-          unzip -tq artifacts/NRO-unsigned.ipa
+          ditto -c -k --keepParent "$package/Payload" artifacts/NRO-Gohan-offline.ipa
+          unzip -tq artifacts/NRO-Gohan-offline.ipa
 
       - name: Save IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NRO-unsigned
-          path: artifacts/NRO-unsigned.ipa
+          name: NRO-Gohan-offline-iOS
+          path: artifacts/NRO-Gohan-offline.ipa
           if-no-files-found: error
