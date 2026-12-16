@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.build-input/project.zip', '.build-input/project.part-*', '.github/workflows/build-ios.yml']
+    paths: ['.build-input/project.zip', '.build-input/project.part-*']
 
 permissions:
   contents: read
