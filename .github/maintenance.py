@@ -303,7 +303,18 @@ for client in ("Game1","Game2"):
     a="        internal void Shop(int npc, int tab = -1, int offset = 0)"
     b="        private static string PriceLabel"
     t=p.read_text(); start=t.index(a); stop=t.index(b,start)
-    t=t[:start]+'''        internal void Shop(int npc, string tab = null)
+    t=t[:start]+'''        internal void Shop(int npc, int tabId)
+        {
+            foreach (var offer in orderedOffers)
+            {
+                if (offer.npc != npc || offer.tab != tabId) continue;
+                Shop(npc, offer.category);
+                return;
+            }
+            GameCanvas.startOKDlg("Không tìm thấy danh mục cửa hàng.");
+        }
+
+        internal void Shop(int npc, string tab = null)
         {
             var groups = orderedOffers.Where(o => o.npc == npc && (tab == null || string.Equals(o.category, tab, StringComparison.OrdinalIgnoreCase)))
                 .GroupBy(o => o.category, StringComparer.OrdinalIgnoreCase).ToArray();
