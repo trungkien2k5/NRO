@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.build-input/project.zip', '.build-input/project.part-*']
+    paths: ['.build-input/project.zip', '.build-input/project.part-*', '.github/workflows/build-ios.yml']
 
 permissions:
   contents: read
@@ -50,6 +50,15 @@ jobs:
           mkdir -p unity
           unzip -q "$package" -d unity
           test -f unity/ProjectSettings/ProjectVersion.txt
+
+      - name: Qualify System.Math calls in both LocalTraining scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in unity/Assets/Scripts/Assembly-CSharp/Game{1,2}/LocalTraining.cs; do
+            test -f "$file"
+            perl -pi -e 's/(?<![\w.:])Math\.(Abs|Max)(?=\s*\()/global::System.Math.$1/g' "$file"
+          done
 
       - name: Cache Unity Library
         uses: actions/cache@v4
