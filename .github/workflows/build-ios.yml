@@ -10,11 +10,18 @@ permissions:
   contents: read
 
 jobs:
-  ios:
-    runs-on: macos-15
+  # Job 1: Linux + Docker. Unity chỉ export ra Xcode project, không cần Unity Hub trên Mac.
+  export:
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
+
+      - name: Free disk space (Unity docker image rất nặng)
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - name: Check Unity activation configuration
         shell: bash
@@ -39,10 +46,17 @@ jobs:
           else
             cat .build-input/project.part-* > "$package"
           fi
-          echo "ef87faff39b4ed3ecfc0b30ae4dba27a934db301acac494e8a9fad27bef408ae  $package" | shasum -a 256 -c -
+          echo "ef87faff39b4ed3ecfc0b30ae4dba27a934db301acac494e8a9fad27bef408ae  $package" | sha256sum -c -
           mkdir -p unity
           unzip -q "$package" -d unity
           test -f unity/ProjectSettings/ProjectVersion.txt
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: unity/Library
+          key: Library-iOS-${{ hashFiles('.build-input/**') }}
+          restore-keys: Library-iOS-
 
       - name: Export the Unity Xcode project
         uses: game-ci/unity-builder@v4
@@ -57,13 +71,45 @@ jobs:
           buildsPath: build
           buildName: NRO
 
+      - name: Tar the Xcode project (giữ quyền execute của các script)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chown -R "$USER" build
+          test -d build/iOS/NRO/Unity-iPhone.xcodeproj
+          tar -czf xcode-project.tar.gz -C build/iOS NRO
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRO-xcode-project
+          path: xcode-project.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  # Job 2: macOS chỉ chạy xcodebuild, không đụng tới Unity.
+  package:
+    needs: export
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRO-xcode-project
+
+      - name: Extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/iOS
+          tar -xzf xcode-project.tar.gz -C build/iOS
+          test -d build/iOS/NRO/Unity-iPhone.xcodeproj
+
       - name: Package the device app for signing
         shell: bash
         run: |
           set -euo pipefail
           export_dir="build/iOS/NRO"
           project="$export_dir/Unity-iPhone.xcodeproj"
-          test -d "$project"
           derived_data="$RUNNER_TEMP/nro-xcode"
           xcodebuild -project "$project" -scheme Unity-iPhone \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
