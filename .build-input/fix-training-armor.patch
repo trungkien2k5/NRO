@@ -283,3 +283,461 @@
 @@ -0,0 +1,2 @@
 +fileFormatVersion: 2
 +guid: fc58a57ecbf985bfe7c4e5229f53d6c3
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -664,17 +664,43 @@
+             else OfflineEconomy.Message(capsule ? "Chưa có Capsule trong hành trang." : "Chưa có bông tai trong hành trang.");
+         }
+ 
++        private const int CapsuleOther = 3, CapsuleFide = 4, CapsuleFuture = 5, CapsuleCold = 6;
++        private const int CapsuleCamp = 7, CapsuleGas = 8;
++        private static readonly string[] CapsuleGroupNames =
++        {
++            "Trái Đất", "Namếc", "Xayda", "Nơi khác", "Fide", "Tương Lai", "Cold", "Doanh Trại", "Khí Ga"
++        };
++        private static readonly int[][] CapsuleGroupPages =
++        {
++            new[] { 0, 1, 2 }, new[] { CapsuleFide, CapsuleFuture, CapsuleCold },
++            new[] { CapsuleCamp, CapsuleGas, CapsuleOther }
++        };
++        private static System.Collections.Generic.Dictionary<int, int> capsuleRegions;
++
+         internal static void OpenCapsule(Item ticket)
+         {
+             if (!economy.Carries(ticket) || Flying || WaitingForRevive) return;
+             CloseItemPanels();
+-            var list=new MyVector();
+-            list.addElement(new Command("Trái Đất", () => CapsulePage(ticket,0,0)));
+-            list.addElement(new Command("Namếc", () => CapsulePage(ticket,1,0)));
+-            list.addElement(new Command("Xayda", () => CapsulePage(ticket,2,0)));
+-            list.addElement(new Command("Nơi khác", () => CapsulePage(ticket,3,0)));
+-            list.addElement(new Command("Hủy", () => GameCanvas.menu.showMenu=false));
+-            GameCanvas.menu.startAt(list,0);
++            ShowCapsuleGroups(ticket, 0);
++        }
++
++        private static void ShowCapsuleGroups(Item ticket, int page)
++        {
++            GameCanvas.menu.showMenu=false;
++            if (!economy.Carries(ticket) || Flying || WaitingForRevive) return;
++            var list = new MyVector();
++            foreach (int g in CapsuleGroupPages[page])
++            {
++                int group = g;
++                list.addElement(new Command(CapsuleGroupNames[group], () => CapsuleRegionPage(ticket, group, page, 0)));
++            }
++            if (page < CapsuleGroupPages.Length - 1)
++                list.addElement(new Command("Thêm vùng", () => ShowCapsuleGroups(ticket, page + 1)));
++            if (page > 0)
++                list.addElement(new Command("Quay lại", () => ShowCapsuleGroups(ticket, page - 1)));
++            if (page == 0 || page == CapsuleGroupPages.Length - 1)
++                list.addElement(new Command("Hủy", () => GameCanvas.menu.showMenu=false));
++            GameCanvas.menu.startAt(list, 0);
+         }
+ 
+         private static int FlightGroup(int id)
+@@ -684,28 +710,123 @@
+                 case 21: case 0: case 5: case 6: case 24: case 42: return 0;
+                 case 22: case 7: case 9: case 13: case 25: case 43: return 1;
+                 case 23: case 14: case 16: case 19: case 26: case 44: return 2;
+-                default: return 3;
+-            }
+-        }
+-
+-        private static void CapsulePage(Item ticket, int group, int start)
++            }
++            if (capsuleRegions == null) capsuleRegions = BuildCapsuleRegions(LocalWorldCatalog.Maps);
++            return capsuleRegions.TryGetValue(id, out int group) ? group : CapsuleOther;
++        }
++
++        private static System.Collections.Generic.Dictionary<int, int> BuildCapsuleRegions(LocalWorldCatalog.Map[] maps)
++        {
++            var walkable = new System.Collections.Generic.Dictionary<int, LocalWorldCatalog.Map>();
++            foreach (var map in maps)
++                if (map != null && map.planet == 2 && map.kind == 0 && ValidFlightMap(map))
++                    walkable[map.id] = map;
++            var regions = new System.Collections.Generic.Dictionary<int, int>();
++            // The catalog labels all three areas Xayda. Use their real entrance maps
++            // and portal graph instead of guessed names or lists of every destination.
++            AddCapsuleRegion(walkable, regions, 63, CapsuleFide); // Trại lính Fide
++            AddCapsuleRegion(walkable, regions, 92, CapsuleFuture); // Thành phố phía đông
++            AddCapsuleRegion(walkable, regions, 105, CapsuleCold); // Cánh đồng tuyết
++            return regions;
++        }
++
++        private static void AddCapsuleRegion(System.Collections.Generic.Dictionary<int, LocalWorldCatalog.Map> maps,
++            System.Collections.Generic.Dictionary<int, int> regions, int entrance, int group)
++        {
++            if (!maps.ContainsKey(entrance) || regions.ContainsKey(entrance)) return;
++            var pending = new System.Collections.Generic.Queue<int>();
++            regions.Add(entrance, group);
++            pending.Enqueue(entrance);
++            while (pending.Count != 0)
++            {
++                int id = pending.Dequeue();
++                var portals = maps[id].portals;
++                if (portals == null) continue;
++                foreach (var portal in portals)
++                {
++                    if (portal == null) continue;
++                    int next = portal.mapId;
++                    // Núi khỉ vàng <-> Cánh đồng tuyết is the link between Fide and Cold.
++                    if ((id == 80 && next == 105) || (id == 105 && next == 80)) continue;
++                    if (!maps.ContainsKey(next) || regions.ContainsKey(next)) continue;
++                    regions.Add(next, group);
++                    pending.Enqueue(next);
++                }
++            }
++        }
++
++        private static bool ValidFlightMap(LocalWorldCatalog.Map map) =>
++            map != null && map.configOk && map.width > 0 && map.height > 0;
++
++        private static int CapsuleDestinationPageSize => Mathf.Clamp(GameCanvas.w / 60 - 2, 1, 5);
++
++        private static void CapsuleRegionPage(Item ticket, int group, int groupPage, int start)
+         {
+             GameCanvas.menu.showMenu=false;
+-            var maps=Array.FindAll(LocalWorldCatalog.Maps, m => m.configOk && m.width>0 && m.height>0
+-                && m.id!=TileMap.mapID && FlightGroup(m.id)==group);
+-            if (group==3) Array.Sort(maps,(left,right)=>
+-                (left.id==84 ? -1 : left.id).CompareTo(right.id==84 ? -1 : right.id));
+-            var list=new MyVector();
+-            const int page=5;
+-            for(int i=start;i<Mathf.Min(start+page,maps.Length);i++)
+-            {
+-                var dest=maps[i];
+-                list.addElement(new Command(dest.name,()=>BeginFlight(ticket,dest)));
+-            }
+-            if(start>0) list.addElement(new Command("Trước",()=>CapsulePage(ticket,group,start-page)));
+-            if(start+page<maps.Length) list.addElement(new Command("Tiếp",()=>CapsulePage(ticket,group,start+page)));
+-            list.addElement(new Command("Quay lại",()=>OpenCapsule(ticket)));
+-            GameCanvas.menu.startAt(list,0);
++            if (!economy.Carries(ticket) || Flying || WaitingForRevive) return;
++            if (group == CapsuleCamp || group == CapsuleGas)
++            {
++                int routeId = group == CapsuleCamp ? 1 : 3;
++                var course = dungeons.CapsuleRoute(routeId);
++                if (course == null) { OfflineEconomy.Message("Chưa có dữ liệu phó bản."); return; }
++                var links = new MyVector();
++                links.addElement(new Command("Vào phó bản", () =>
++                {
++                    if (economy.Carries(ticket) && !Flying && !WaitingForRevive && !TeleportSwordCasting && !ImperialCasting && pendingMap == null)
++                        dungeons.OpenCapsuleRoute(routeId);
++                }));
++                links.addElement(new Command("Các ải", () => CapsuleCoursePage(ticket, course, group, groupPage, 0)));
++                links.addElement(new Command("Quay lại", () => ShowCapsuleGroups(ticket, groupPage)));
++                GameCanvas.menu.startAt(links, 0);
++                return;
++            }
++
++            var maps = Array.FindAll(LocalWorldCatalog.Maps, m => ValidFlightMap(m) && m.id != TileMap.mapID
++                && !dungeons.IsCapsuleCourseMap(m.id) && FlightGroup(m.id) == group);
++            Array.Sort(maps, (left, right) => (group == CapsuleOther && left.id == 84 ? -1 : left.id)
++                .CompareTo(group == CapsuleOther && right.id == 84 ? -1 : right.id));
++            var list = new MyVector();
++            int page = CapsuleDestinationPageSize;
++            for (int i = start; i < Mathf.Min(start + page, maps.Length); i++)
++            {
++                var dest = maps[i];
++                list.addElement(new Command(dest.name, () => BeginFlight(ticket, dest)));
++            }
++            if (start > 0)
++                list.addElement(new Command("Trước", () => CapsuleRegionPage(ticket, group, groupPage, start - page)));
++            else
++                list.addElement(new Command("Quay lại", () => ShowCapsuleGroups(ticket, groupPage)));
++            if (start + page < maps.Length)
++                list.addElement(new Command("Tiếp", () => CapsuleRegionPage(ticket, group, groupPage, start + page)));
++            else if (start > 0)
++                list.addElement(new Command("Nhóm", () => ShowCapsuleGroups(ticket, groupPage)));
++            GameCanvas.menu.startAt(list, 0);
++        }
++
++        private static void CapsuleCoursePage(Item ticket, OfflineAdventureData.Dungeon course, int group, int groupPage, int start)
++        {
++            GameCanvas.menu.showMenu=false;
++            if (!economy.Carries(ticket) || Flying || WaitingForRevive) return;
++            var list = new MyVector();
++            int page = CapsuleDestinationPageSize;
++            for (int i = start; i < Mathf.Min(start + page, course.maps.Length); i++)
++            {
++                var map = LocalWorldCatalog.FindMap(course.maps[i]);
++                if (map == null) continue;
++                int number = i + 1;
++                list.addElement(new Command(map.name, () => GameCanvas.startOKDlg(
++                    course.name + " · Ải " + number + "/" + course.maps.Length + "\n" + map.name
++                    + "\nDùng Vào phó bản, rồi đi lần lượt qua các ải.")));
++            }
++            if (start > 0)
++                list.addElement(new Command("Trước", () => CapsuleCoursePage(ticket, course, group, groupPage, start - page)));
++            else
++                list.addElement(new Command("Quay lại", () => CapsuleRegionPage(ticket, group, groupPage, 0)));
++            if (start + page < course.maps.Length)
++                list.addElement(new Command("Tiếp", () => CapsuleCoursePage(ticket, course, group, groupPage, start + page)));
++            else if (start > 0)
++                list.addElement(new Command("Nhóm", () => CapsuleRegionPage(ticket, group, groupPage, 0)));
++            GameCanvas.menu.startAt(list, 0);
+         }
+ 
+         private static void BeginFlight(Item ticket, LocalWorldCatalog.Map dest)
+@@ -717,6 +838,8 @@
+             { OfflineEconomy.Message("Chưa thể cất cánh lúc này."); return; }
+             if (InDungeon && !dungeons.AllowsTravel(dest.id))
+             { OfflineEconomy.Message("Hãy rời phó bản trước khi bay."); return; }
++            if (dungeons.IsCapsuleCourseMap(dest.id))
++            { OfflineEconomy.Message("Vào phó bản từ mục Doanh Trại hoặc Khí Ga."); return; }
+             if (ship==null) ship=GameCanvas.loadImage("/mainImage/myTexture2dmaybay1.png");
+             if (ship==null) { OfflineEconomy.Message("Thiếu hình tàu. Chưa trừ Capsule."); return; }
+             GameCanvas.menu.showMenu=false;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -153,6 +153,24 @@
+         }
+         internal bool Arena => current?.id == 5;
+         internal bool AllowsTravel(int id) => !Running || current.maps[stage] == id;
++
++        internal OfflineAdventureData.Dungeon CapsuleRoute(int id) =>
++            Array.Find(available, route => route != null && route.id == id && route.maps != null && route.maps.Length != 0);
++
++        internal bool IsCapsuleCourseMap(int mapId)
++        {
++            var camp = CapsuleRoute(1);
++            var gas = CapsuleRoute(3);
++            return (camp != null && Array.IndexOf(camp.maps, mapId) >= 0)
++                || (gas != null && Array.IndexOf(gas.maps, mapId) >= 0);
++        }
++
++        internal void OpenCapsuleRoute(int id)
++        {
++            if (Running) { Open(); return; }
++            var route = CapsuleRoute(id);
++            if (route != null) Select(route);
++        }
+ 
+         internal void Open()
+         {
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -140,6 +140,8 @@
+         internal static bool WorldReady => pendingMap == null;
+         internal static int HostilesRemaining => actors?.HostilesRemaining ?? 0;
+         internal static bool DungeonRosterReady => actors?.DungeonRosterReady == true;
++        internal static bool KeepsDungeonMobDefeated(Mob mob) =>
++            playing && InDungeon && actors?.Contains(mob) == true;
+         internal static OfflineDungeons.StageState DungeonStageFor(int mapId) => dungeons?.StageFor(mapId);
+         internal static void MarkDungeonDirty() => dungeons?.MarkDirty();
+         internal static OfflineAdventureData.Phase[] BossRules => adventure.phases;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Mob.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Mob.cs
+@@ -733,7 +733,9 @@
+ 					p1 = 0;
+ 					p2 = 0;
+ 					x = (y = 0);
+-					hp = getTemplate().hp;
++					// The original client waits for a server respawn; offline dungeon actors have no respawn.
++					// Restoring HP here creates an invisible, living enemy that still locks the stage.
++					hp = LocalTraining.KeepsDungeonMobDefeated(this) ? 0L : getTemplate().hp;
+ 					status = 0;
+ 					timeStatus = 0;
+ 					break;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -190,6 +190,123 @@
+             actor.mob.updateHp_bar();
+         }
+ 
++        [Serializable]
++        private sealed class BossQueueState
++        {
++            public int cursor;
++            public long hp = -1, coolUntil;
++        }
++
++        private int[] bossQueue;
++        private BossQueueState bossQueueState;
++        private Actor queuedBoss;
++        private bool queuedBossDefeated;
++        private float nextBossQueueFlush;
++        private bool pendingBossQueueFlush;
++
++        private bool SetupBossQueue(int mapId)
++        {
++            // The dungeon instances share these map IDs but retain their own daily rules.
++            if (LocalTraining.InDungeon || (mapId != 114 && mapId != 129)) return false;
++            var order = new List<int>();
++            for (int i = 0; i < Definitions.bosses.Length; i++)
++            {
++                var boss = Definitions.bosses[i];
++                if (boss.dungeon == 0 && !IsRemovedBoss(boss.key) && boss.hp > 0
++                    && Array.IndexOf(boss.maps, mapId) >= 0 && !AppearsWithParent(boss.key, mapId))
++                    order.Add(i);
++            }
++            order.Sort((a, b) =>
++            {
++                int hpOrder = Definitions.bosses[a].hp.CompareTo(Definitions.bosses[b].hp);
++                return hpOrder != 0 ? hpOrder : a.CompareTo(b);
++            });
++            bossQueue = order.ToArray();
++            string saved = PlayerPrefs.GetString(NroSaveCopy.BossQueueKey("Game1", mapId));
++            try { bossQueueState = string.IsNullOrEmpty(saved) ? null : JsonUtility.FromJson<BossQueueState>(saved); }
++            catch (ArgumentException) { bossQueueState = null; }
++            if (bossQueueState == null || bossQueueState.cursor < 0 || bossQueueState.cursor > bossQueue.Length
++                || bossQueueState.hp < -1 || bossQueueState.hp == 0 || bossQueueState.coolUntil < 0)
++                bossQueueState = new BossQueueState();
++            TickBossQueue();
++            return true;
++        }
++
++        private void WriteBossQueue(bool flush)
++        {
++            PlayerPrefs.SetString(NroSaveCopy.BossQueueKey("Game1", overworldMap), JsonUtility.ToJson(bossQueueState));
++            if (flush) PlayerPrefs.Save();
++        }
++
++        private bool RecordBossQueueHit(Actor actor, bool died)
++        {
++            if (bossQueueState == null || actor != queuedBoss) return false;
++            if (died)
++            {
++                if (queuedBossDefeated || actor.mob.hp > 0 || bossQueueState.cursor >= bossQueue.Length) return true;
++                queuedBossDefeated = true;
++                bossQueueState.cursor++;
++                bossQueueState.hp = -1;
++                if (bossQueueState.cursor == bossQueue.Length)
++                    bossQueueState.coolUntil = DateTime.UtcNow.AddMinutes(30).Ticks;
++                // The regular death handler then saves both changed queue and earned loot together.
++                WriteBossQueue(false);
++            }
++            else
++            {
++                bossQueueState.hp = actor.mob.hp;
++                WriteBossQueue(false);
++                pendingBossQueueFlush = true;
++                FlushBossQueueDamage();
++            }
++            return true;
++        }
++
++        private void FlushBossQueueDamage()
++        {
++            float now = Time.realtimeSinceStartup;
++            if (!pendingBossQueueFlush || now < nextBossQueueFlush) return;
++            PlayerPrefs.Save();
++            pendingBossQueueFlush = false;
++            nextBossQueueFlush = now + 1f;
++        }
++
++        private void TickBossQueue()
++        {
++            FlushBossQueueDamage();
++            if (bossQueueState == null || bossQueue.Length == 0 || queuedBoss?.mob.hp > 0) return;
++            if (bossQueueState.cursor >= bossQueue.Length)
++            {
++                if (DateTime.UtcNow.Ticks < bossQueueState.coolUntil) return;
++                bossQueueState = new BossQueueState();
++                WriteBossQueue(true);
++            }
++
++            int index = bossQueue[bossQueueState.cursor];
++            int slot = queuedBoss == null ? actors.Count : queuedBoss.mob.mobId;
++            // Keep the boss away from the NPCs; the arena has a separate upper platform.
++            Vector2Int point = LocalTraining.FindGround(TileMap.pxw / 2 + 12, overworldMap == 129 ? 17 * 24 : 0);
++            Actor next = CreateBoss(Definitions.bosses[index], index, slot, point);
++            if (bossQueueState.hp > 0 && bossQueueState.hp < next.mob.maxHp)
++            {
++                next.mob.hp = bossQueueState.hp;
++                next.mob.updateHp_bar();
++            }
++            if (queuedBoss == null) Add(next);
++            else
++            {
++                actors[slot] = next;
++                for (int i = 0; i < GameScr.vMob.size(); i++)
++                    if (GameScr.vMob.elementAt(i) == queuedBoss.mob)
++                    {
++                        GameScr.vMob.setElementAt(next.mob, i);
++                        break;
++                    }
++            }
++            queuedBoss = next;
++            queuedBossDefeated = false;
++        }
++
+         internal int HostilesRemaining
+         {
+             get
+@@ -285,7 +402,7 @@
+                 }
+             }
+             int bossPosition = 0;
+-            bool restoredBosses = RestoreOverworldBosses() || RestoreDungeonBosses();
++            bool restoredBosses = SetupBossQueue(map.id) || RestoreOverworldBosses() || RestoreDungeonBosses();
+             for (int i = 0; !restoredBosses && i < Definitions.bosses.Length; i++)
+             {
+                 LocalWorldCatalog.BossDefinition boss = Definitions.bosses[i];
+@@ -435,6 +552,7 @@
+         internal void RegisterHit(Mob target, Char attacker, bool died)
+         {
+             Actor actor = actors[target.mobId];
++            bool sequential = RecordBossQueueHit(actor, died);
+             if (!died)
+             {
+                 if (target.isBoss)
+@@ -452,7 +570,7 @@
+                 if (actor.boss != null && !actor.reinforced)
+                 {
+                     actor.reinforced = true;
+-                    var summon = Array.Find(LocalTraining.BossRules, rule => !rule.afterDefeat && rule.boss == actor.boss.key);
++                    var summon = sequential ? null : Array.Find(LocalTraining.BossRules, rule => !rule.afterDefeat && rule.boss == actor.boss.key);
+                     if (summon != null)
+                     {
+                         for (int i = 0; i < summon.children.Length; i++)
+@@ -471,6 +589,7 @@
+             actor.engaged = false;
+             actor.sleepUntil = actor.warningUntil = 0f;
+             actor.target = null;
++            if (sequential) return;
+             var phase = actor.boss == null ? null : Array.Find(LocalTraining.BossRules, rule => rule.afterDefeat && rule.boss == actor.boss.key);
+             if (phase != null && phase.children.Length > 0 && !IsRemovedBoss(phase.children[0]) &&
+                 Array.Exists(Definitions.bosses, boss => boss.key == phase.children[0]))
+@@ -842,6 +961,7 @@
+ 
+         internal void Tick()
+         {
++            TickBossQueue();
+             float now = LocalTraining.Focus.Clock;
+             for (int slot = 0; slot < actors.Count; slot++)
+             {
+--- a/Assets/Scripts/NroSaveCopy.cs
++++ b/Assets/Scripts/NroSaveCopy.cs
+@@ -7,9 +7,11 @@
+     const string Prefix = "nro-v2-";
+     [Serializable] private class Record
+     {
+-        public string slot, training, disciple, wallet, campaign;
++        public string slot, training, disciple, wallet, campaign, shipBossQueue, arenaBossQueue;
+         public int counter, multiplier;
+     }
++    internal static string BossQueueKey(string slot, int mapId) => BossQueueKey(slot, mapId, Prefix);
++    static string BossQueueKey(string slot, int mapId, string prefix) => prefix+"overworld-boss-queue-"+slot+"-"+mapId;
+     static Record Read(string slot, string prefix)
+     {
+         string train = prefix + "local-training-" + slot;
+@@ -18,6 +20,8 @@
+             disciple = PlayerPrefs.GetString(prefix+"local-disciple-"+slot),
+             wallet = PlayerPrefs.GetString(prefix+"offline-green-wallet-"+slot),
+             campaign = PlayerPrefs.GetString(prefix+"offline-campaign-"+slot),
++            shipBossQueue = PlayerPrefs.GetString(BossQueueKey(slot,114,prefix)),
++            arenaBossQueue = PlayerPrefs.GetString(BossQueueKey(slot,129,prefix)),
+             counter = PlayerPrefs.GetInt(train+"-counter"),
+             multiplier = PlayerPrefs.GetInt(train+"-mob-multiplier",1)
+         };
+@@ -70,6 +74,8 @@
+         PlayerPrefs.SetString(Prefix+"local-disciple-"+slot,r.disciple);
+         PlayerPrefs.SetString(Prefix+"offline-green-wallet-"+slot,r.wallet);
+         PlayerPrefs.SetString(Prefix+"offline-campaign-"+slot,r.campaign);
++        if (!string.IsNullOrEmpty(r.shipBossQueue)) PlayerPrefs.SetString(BossQueueKey(slot,114),r.shipBossQueue);
++        if (!string.IsNullOrEmpty(r.arenaBossQueue)) PlayerPrefs.SetString(BossQueueKey(slot,129),r.arenaBossQueue);
+         PlayerPrefs.SetInt(t+"-counter",r.counter);
+         PlayerPrefs.SetInt(t+"-mob-multiplier",r.multiplier);
+         PlayerPrefs.Save();
