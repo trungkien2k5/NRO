@@ -1,0 +1,285 @@
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -26,6 +26,8 @@
+             public Owned[] petBody;
+             public long trainingMs;
+             public bool trainingOn;
++            public int trainingArmorBoostPercent;
++            public long trainingArmorBoostEnds;
+         }
+ 
+         [Serializable]
+@@ -39,6 +41,7 @@
+             public bool starter;
+             public long cardMs;
+             public bool endless;
++            public long trainingArmorMs;
+         }
+ 
+         private readonly Char player;
+@@ -388,7 +391,7 @@
+ 
+         // Removed book offers from older saves must not invalidate the whole inventory.
+         private static readonly int[] RetiredBooks = { 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 1313, 1314, 1315, 1316, 1317, 1318, 1319, 1320, 1321, 1322, 1323, 1324, 1325, 1326, 1327, 1347, 1349, 1351 };
+-        private static bool Collectible(int id) => id == 933 || id == 935 || id == 536;
++        private static bool Collectible(int id) => id == 933 || id == 935;
+ 
+         private void RestoreItems(Owned[] saved, Item[] destination)
+         {
+@@ -419,6 +422,8 @@
+                     item.info="Còn "+((owned.cardMs+59999)/60000)+" phút tự luyện.";
+                 }
+                 RestoreGear(item, owned);
++                if (IsTrainingArmor(item.template.id) && owned.trainingArmorMs > 0)
++                    SetArmorTimeMs(item, owned.trainingArmorMs);
+             }
+         }
+ 
+@@ -452,6 +457,7 @@
+                 if (item == null || IsUnlimitedBean(item)) return new Owned();
+                 var owned = new Owned { offer = item.itemId, qty = item.quantity };
+                 owned.endless=item==perpetualCard;
++                if (IsTrainingArmor(item.template.id)) owned.trainingArmorMs = ArmorTimeMs(item);
+                 if(item.template.id==521 && cardTime.TryGetValue(item,out long ms)) owned.cardMs=ms;
+                 if (progress.TryGetValue(item, out GearProgress state))
+                 {
+@@ -592,8 +598,12 @@
+                 info += "\nDùng trong Hành trang: " + ShopBoostText(offer.item) + " trong 10 phút.";
+             else if (TimedCharmTicks(offer) > 0)
+                 info += "\nCó hiệu lực ngay trong " + offer.category + ". Mua thêm sẽ nối hạn.";
++            else if (IsTrainingArmor(offer.item))
++                info += "\nMặc: giảm " + TrainingArmorRankPercent(offer.item) +
++                    "% Sức đánh và tích thời gian. Tháo: tăng Sức đánh trong thời gian đã tích." +
++                    (display.powerRequire > 0 ? "\nCần " + NinjaUtil.getMoneys(display.powerRequire) + " Sức mạnh để mặc." : "");
+             else if (Collectible(offer.item))
+-                info += "\n" + (offer.item == 536 ? "Chưa có hiệu ứng giáp tập luyện offline." : "Nguyên liệu Porata. Chưa có chức năng ghép offline.");
++                info += "\nNguyên liệu Porata. Chưa có chức năng ghép offline.";
+             else if (offer.item != 521 && display.template.type > Item.TYPE_DAUTHAN && EquipmentSlot(display) < 0 && !IsCapsule(display.template.id) && !IsPorata(display.template.id) && !IsCrystal(display.template.id))
+             {
+                 info += "\n" + "Vật phẩm này chưa có hiệu ứng sử dụng offline.";
+@@ -760,15 +770,20 @@
+             {
+                 if (player.cPower < item.powerRequire || (!IsBoard(item) && item.template.gender != 3 && item.template.gender != player.cgender))
+                 {
+-                    Message("Chưa đủ điều kiện trang bị.");
++                    Message(IsTrainingArmor(item.template.id)
++                        ? "Cần " + NinjaUtil.getMoneys(item.powerRequire) + " Sức mạnh để mặc giáp này."
++                        : "Chưa đủ điều kiện trang bị.");
+                     return;
+                 }
+                 int slot = EquipmentSlot(item);
++                if (slot == TrainingArmorSlot) StopReleasedTrainingArmor();
+                 player.arrItemBag[index] = player.arrItemBody[slot];
+                 player.arrItemBody[slot] = item;
+                 item.indexUI = slot;
+                 if (player.arrItemBag[index] != null) player.arrItemBag[index].indexUI = index;
+                 ApplyEquipment();
++                if (slot == TrainingArmorSlot)
++                    Message("Đã mặc " + item.template.name + " · -" + TrainingArmorRankPercent(item.template.id) + "% Sức đánh.");
+             }
+             else
+             {
+@@ -819,6 +834,7 @@
+             player.arrItemBody[index] = null;
+             player.arrItemBag[free] = item;
+             item.indexUI = free;
++            if (index == TrainingArmorSlot && IsTrainingArmor(item.template.id)) ReleaseTrainingArmor(item);
+             ApplyEquipment();
+             LocalTraining.Save();
+         }
+@@ -878,6 +894,7 @@
+             player.cDamFull = AddPercent(player.cDamFull, AttackBonus);
+             SyncPet();
+             LocalTraining.ApplyDiscipleFusion();
++            ApplyTrainingArmorStats();
+             ApplyShopBoostStats(oldHealthLimit);
+             player.cHP = global::System.Math.Min(player.cHP, player.cHPFull);
+             player.cMP = global::System.Math.Min(player.cMP, player.cMPFull);
+@@ -914,7 +931,11 @@
+             dst[target] = item;
+             item.indexUI = target;
+             if (from == 1 && to != 1) LocalTraining.OnDiscipleItemRemoved(item);
+-            if (from == 0) ApplyEquipment();
++            if (from == 0)
++            {
++                if (index == TrainingArmorSlot && IsTrainingArmor(item.template.id)) ReleaseTrainingArmor(item);
++                ApplyEquipment();
++            }
+             LocalTraining.Save();
+         }
+ 
+@@ -931,7 +952,7 @@
+                 else
+                 {
+                     if (--item.quantity <= 0)
+-                    { slots[index] = null; progress.Remove(item); LocalTraining.OnDiscipleItemRemoved(item); }
++                    { slots[index] = null; progress.Remove(item); trainingArmorTime.Remove(item); LocalTraining.OnDiscipleItemRemoved(item); }
+                     if (where == 0) ApplyEquipment();
+                 }
+                 LocalTraining.Save();
+@@ -978,6 +999,7 @@
+             if (--item.quantity == 0)
+             {
+                 progress.Remove(item);
++                trainingArmorTime.Remove(item);
+                 player.arrItemBag[index] = null;
+                 LocalTraining.OnDiscipleItemRemoved(item);
+             }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
+@@ -77,7 +77,8 @@
+ 
+         internal void RefreshShopBoostStats()
+         {
+-            if (shopRageApplied != HasCharm(ShopRage) || shopBloodApplied != HasCharm(ShopBlood))
++            if (shopRageApplied != HasCharm(ShopRage) || shopBloodApplied != HasCharm(ShopBlood) ||
++                appliedTrainingArmorPercent != TrainingArmorModifier())
+                 ApplyEquipment();
+         }
+ 
+@@ -382,12 +383,17 @@
+                         return name + " · " + remaining.Minutes + ":" + remaining.Seconds.ToString("D2") + " · " + ShopBoostText(entry.item);
+                     return name + " · " + remaining.Days + " ngày " + remaining.Hours + " giờ";
+                 }).ToArray();
++            int armor = ReleasedTrainingArmorPercent();
++            if (armor > 0)
++                active = active.Concat(new[] { "Giáp tập luyện · +" + armor + "% Sức đánh · còn " +
++                    ArmorTimeLabel(global::System.Math.Max(0L, wallet.trainingArmorBoostEnds - DateTime.UtcNow.Ticks)) }).ToArray();
+             GameCanvas.startOKDlg(active.Length == 0 ? "Chưa có bùa đang dùng." : string.Join("\n", active));
+         }
+ 
+         private int EquipmentSlot(Item item)
+         {
+             if (IsBoard(item)) return 6;
++            if (IsTrainingArmor(item.template.id)) return TrainingArmorSlot;
+             int type = item.template.type;
+             if (type >= 0 && type <= 5) return type;
+             if (item.template.id >= SpiritStart && item.template.id < SpiritStart+6)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1401,6 +1401,7 @@
+             {
+                 return;
+             }
++            economy.TickTrainingArmor(Time.unscaledDeltaTime);
+             economy.RefreshShopBoostStats();
+             float now = LocalTraining.Focus.Clock;
+             if (WaitingForRevive)
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineTrainingArmor.cs
+@@ -0,0 +1,110 @@
++using System;
++using System.Collections.Generic;
++
++namespace Game1
++{
++    internal sealed partial class OfflineEconomy
++    {
++        private const int TrainingArmorSlot = 7;
++        private const int ArmorTimeOption = 9; // Bundled catalog: "Hiệu lực trong # phút".
++        private const long ArmorMinuteMs = 60_000;
++        private const long MaxArmorMs = (long)int.MaxValue * ArmorMinuteMs;
++        private readonly Dictionary<Item, long> trainingArmorTime = new Dictionary<Item, long>();
++        private int appliedTrainingArmorPercent;
++        private double trainingArmorFractionMs;
++
++        private static int TrainingArmorRankPercent(int templateId)
++        {
++            switch (templateId)
++            {
++                case 529: case 534: return 10;
++                case 530: case 535: return 20;
++                case 531: case 536: return 30;
++                default: return 0;
++            }
++        }
++
++        internal static bool IsTrainingArmor(int templateId) => TrainingArmorRankPercent(templateId) > 0;
++
++        private static ItemOption ArmorTime(Item item) => item.itemOption == null
++            ? null : Array.Find(item.itemOption, option => option?.optionTemplate?.id == ArmorTimeOption);
++
++        private long ArmorTimeMs(Item item)
++        {
++            if (trainingArmorTime.TryGetValue(item, out long time)) return time;
++            return global::System.Math.Max(0L, ArmorTime(item)?.param ?? 0) * ArmorMinuteMs;
++        }
++
++        private void SetArmorTimeMs(Item item, long time)
++        {
++            time = global::System.Math.Max(0L, global::System.Math.Min(MaxArmorMs, time));
++            if (time == 0) trainingArmorTime.Remove(item);
++            else trainingArmorTime[item] = time;
++            ItemOption option = ArmorTime(item);
++            if (option != null) option.param = (int)(time / ArmorMinuteMs);
++        }
++
++        private int ReleasedTrainingArmorPercent()
++        {
++            int percent = wallet.trainingArmorBoostPercent;
++            return (percent == 10 || percent == 20 || percent == 30) && wallet.trainingArmorBoostEnds > DateTime.UtcNow.Ticks ? percent : 0;
++        }
++
++        private int TrainingArmorModifier()
++        {
++            Item item = player.arrItemBody[TrainingArmorSlot];
++            int worn = item == null ? 0 : TrainingArmorRankPercent(item.template.id);
++            return worn > 0 ? -worn : ReleasedTrainingArmorPercent();
++        }
++
++        private void ApplyTrainingArmorStats()
++        {
++            appliedTrainingArmorPercent = TrainingArmorModifier();
++            if (appliedTrainingArmorPercent != 0)
++                player.cDamFull = AddPercent(player.cDamFull, appliedTrainingArmorPercent);
++        }
++
++        internal void TickTrainingArmor(float elapsedSeconds)
++        {
++            Item worn = player.arrItemBody[TrainingArmorSlot];
++            if (worn == null || !IsTrainingArmor(worn.template.id) || player.cHP <= 0 || player.isDie || player.isTeleport)
++                return;
++            // Preserve just time actually equipped in the running game, not a paused or closed app.
++            if (elapsedSeconds <= 0f || elapsedSeconds > .5f) return;
++            double elapsedMs = elapsedSeconds * 1000d + trainingArmorFractionMs;
++            long add = (long)elapsedMs;
++            trainingArmorFractionMs = elapsedMs - add;
++            if (add <= 0) return;
++            long before = ArmorTimeMs(worn);
++            long after = global::System.Math.Min(MaxArmorMs, before + add);
++            SetArmorTimeMs(worn, after);
++            if (before / ArmorMinuteMs != after / ArmorMinuteMs) LocalTraining.Save();
++        }
++
++        private void StopReleasedTrainingArmor()
++        {
++            trainingArmorFractionMs = 0d;
++            wallet.trainingArmorBoostPercent = 0;
++            wallet.trainingArmorBoostEnds = 0;
++        }
++
++        private void ReleaseTrainingArmor(Item item)
++        {
++            StopReleasedTrainingArmor();
++            long stored = ArmorTimeMs(item);
++            if (stored <= 0) return;
++            long now = DateTime.UtcNow.Ticks;
++            long duration = global::System.Math.Min(stored * TimeSpan.TicksPerMillisecond, DateTime.MaxValue.Ticks - now);
++            wallet.trainingArmorBoostEnds = now + duration;
++            wallet.trainingArmorBoostPercent = TrainingArmorRankPercent(item.template.id);
++            SetArmorTimeMs(item, 0);
++            Message("Tháo giáp: +" + wallet.trainingArmorBoostPercent + "% Sức đánh trong " + ArmorTimeLabel(duration) + ".");
++        }
++
++        private static string ArmorTimeLabel(long ticks)
++        {
++            long second = (ticks + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond;
++            return second >= 60 ? (second / 60) + " phút " + (second % 60) + " giây" : second + " giây";
++        }
++    }
++}
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineTrainingArmor.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: fc58a57ecbf985bfe7c4e5229f53d6c3
