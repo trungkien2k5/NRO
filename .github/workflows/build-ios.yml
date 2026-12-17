@@ -45,6 +45,14 @@ jobs:
           unzip -oq "$RUNNER_TEMP/ultra.zip" -d unity
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-save.patch
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-gameplay.patch
+          export GIT_CEILING_DIRECTORIES="$PWD"
+          for update in Game1 TrangBi Porata-Train Kiem-Hiep Tu-Tien Hong-Lien; do
+            bash ".build-input/NRO-$update.sh" "$PWD/unity"
+          done
+          test ! -d unity/Assets/Scripts/Assembly-CSharp/Game2
+          test -s unity/Assets/Resources/HongLien.bytes
+          test -s unity/Assets/Resources/LienFX.bytes
+          grep -q GrantHongLien unity/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
           test -s unity/Assets/Resources/Instinct/B.png
           test -s unity/Assets/StreamingAssets/NroData.bin
           rm "$RUNNER_TEMP/nro.zip"
