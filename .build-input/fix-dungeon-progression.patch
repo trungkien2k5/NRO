@@ -1,0 +1,198 @@
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1285,22 +1285,23 @@
+             economy.PickLoot(itemMapId);
+         }
+ 
+-        internal static void ApplyLocalHit(Mob target, Skill skill, Char attacker,
++        internal static (long potential, long power) ApplyLocalHit(Mob target, Skill skill, Char attacker,
+             long? imperialHit = null, bool imperialCritical = false)
+         {
+-            if (!playing || target.hp <= 0 || !actors.Contains(target))
+-            {
+-                return;
++            if (!playing || target.hp <= 0 || !actors.Contains(target)
++                || (!attacker.me && disciple?.IsDisciple(attacker) != true))
++            {
++                return default;
+             }
+             if (attacker.me && attacker.cHP == 1 && HasCharm(OfflineEconomy.Immortality))
+             {
+                 OfflineEconomy.Message("Bùa Bất Tử: hồi máu để đánh tiếp.");
+-                return;
+-            }
+-            if (target.isBoss && !attacker.me && !MayAssist(target)) return;
++                return default;
++            }
++            if (target.isBoss && !attacker.me && !MayAssist(target)) return default;
+             MarkMeleeAura(attacker, skill);
+             long damage = imperialHit ?? CalculateLocalDamage(attacker, skill);
+-            if (WaitingForRevive) return;
++            if (WaitingForRevive) return default;
+             if (attacker.me && empowered && damage > 0)
+             {
+                 damage = AddPositive(damage, damage);
+@@ -1318,26 +1319,24 @@
+             target.updateHp_bar();
+             if (imperialHit.HasValue) ShowImperialDamage(target, damage, imperialCritical);
+             else GameScr.startFlyText(damage.ToString(), target.x, target.y - target.h, 0, -1, 2);
+-            if (actors.RecordDrill(target,attacker,damageDealt)) return;
++            if (actors.RecordDrill(target,attacker,damageDealt)) return default;
+             actors.RegisterHit(target, attacker, target.hp == 0);
+             if (target.hp > 0)
+             {
+                 target.setInjure();
+-                return;
++                return default;
+             }
+ 
+             if (target==chainBoss) ResetBossChain();
+             target.startDie();
+             strikes++;
+-            Char player = Char.myCharz();
+             bool realEnemy = target.templateId != 0 && target.templateId != 82;
+             bool regularMob = realEnemy && !target.isBoss;
+-            int multiplier = regularMob ? mobMultiplier : 1;
+-            long gain = economy.CharmGain(economy.BoostGain(global::System.Math.Max(1, target.maxHp / 2), attacker.hongDisciple));
+-            gain = (long)global::System.Math.Min(long.MaxValue, (decimal)gain * multiplier);
+-            player.cPower = AddPositive(player.cPower, gain);
+-            player.cTiemNang = AddPositive(player.cTiemNang, gain);
+-            disciple?.GainPower(gain);
++            int gemMultiplier = regularMob ? mobMultiplier : 1;
++            // The dungeon multiplier replaces the start-screen mode for TN/SM only.
++            bool dungeonEnemy = realEnemy && InDungeon && WorldReady && dungeons.AllowsTravel(TileMap.mapID);
++            int progressionMultiplier = dungeonEnemy ? OfflineDungeons.ProgressionMultiplier : gemMultiplier;
++            var progression = AwardDefeatProgression(target, attacker, progressionMultiplier);
+             string bossKey = actors.BossKey(target);
+             if (target.isBoss && realEnemy)
+             {
+@@ -1350,9 +1349,9 @@
+             {
+                 if (UnityEngine.Random.Range(0, 100) == 0)
+                 {
+-                    economy.Credit(multiplier, dropped: true);
+-                    campaign.GreenDrop(multiplier);
+-                    OfflineEconomy.Message("+" + multiplier + " Ngọc Xanh");
++                    economy.Credit(gemMultiplier, dropped: true);
++                    campaign.GreenDrop(gemMultiplier);
++                    OfflineEconomy.Message("+" + gemMultiplier + " Ngọc Xanh");
+                 }
+                 economy.RollCrystal(target);
+             }
+@@ -1360,6 +1359,20 @@
+             campaign.Defeat(TileMap.mapID, target.templateId, bossKey, dungeons.Arena);
+             campaign.CheckStats();
+             Save();
++            return progression;
++        }
++
++        private static (long potential, long power) AwardDefeatProgression(Mob target, Char attacker, int multiplier)
++        {
++            Char player = Char.myCharz();
++            long oldPotential = player.cTiemNang, oldPower = player.cPower;
++            long gain = economy.CharmGain(economy.BoostGain(global::System.Math.Max(1L, target.maxHp / 2), attacker.hongDisciple));
++            gain = (long)global::System.Math.Min(long.MaxValue, (decimal)gain * multiplier);
++            player.cPower = AddPositive(oldPower, gain);
++            player.cTiemNang = AddPositive(oldPotential, gain);
++            disciple?.GainPower(gain);
++            // Return the actual increments, not the theoretical gain if a stat is capped.
++            return (player.cTiemNang - oldPotential, player.cPower - oldPower);
+         }
+ 
+         private static long CalculateLocalDamage(Char attacker, Skill skill)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
+@@ -20,7 +20,7 @@
+             internal Mob target;
+             internal Vector2Int origin, sky, impact, landing;
+             internal int oldPose, direction = 1, pulses;
+-            internal long attack;
++            internal long attack, potentialGain, powerGain;
+             internal float started;
+             internal bool aimed, landed, ascended;
+         }
+@@ -42,9 +42,18 @@
+ 
+         private static void ClearImperialSword()
+         {
+-            imperial = null;
++            FinishImperial();
+             imperialTargets.Clear();
+             imperialDamage.Clear();
++        }
++
++        private static void FinishImperial()
++        {
++            ImperialCast cast = imperial;
++            imperial = null;
++            if (!playing || cast == null || (cast.potentialGain == 0 && cast.powerGain == 0)) return;
++            OfflineEconomy.Message("Nhất Kiếm: +" + NinjaUtil.getMoneys(cast.potentialGain) +
++                " TN, +" + NinjaUtil.getMoneys(cast.powerGain) + " SM");
+         }
+ 
+         internal static bool TryCastImperialSword(Char player, Skill skill)
+@@ -140,7 +149,7 @@
+                     player.cf = cast.oldPose;
+                     if (player.cHP > 0) SetImperialPosition(player, cast.origin);
+                 }
+-                imperial = null;
++                FinishImperial();
+                 return;
+             }
+             float age = now - cast.started;
+@@ -191,10 +200,10 @@
+                 SetImperialPosition(player, cast.landing);
+                 player.cdir = cast.direction;
+                 player.cf = cast.oldPose;
+-                if (ImperialTargetAlive(cast.target)) HitWithImperial(cast.target, cast.skill, player, cast.attack, cast.skill.damage);
++                if (ImperialTargetAlive(cast.target)) HitWithImperial(cast.target, player, cast, cast.skill.damage);
+                 Save();
+             }
+-            if (age >= ImperialSwordVisual.End) imperial = null;
++            if (age >= ImperialSwordVisual.End) FinishImperial();
+         }
+ 
+         private static void SetImperialPosition(Char player, Vector2Int at)
+@@ -210,15 +219,17 @@
+             {
+                 if (GameScr.vMob.elementAt(index) is Mob mob && ImperialTargetAlive(mob)) imperialTargets.Add(mob);
+             }
+-            foreach (Mob mob in imperialTargets) HitWithImperial(mob, cast.skill, player, cast.attack, 100);
+-        }
+-
+-        private static void HitWithImperial(Mob mob, Skill skill, Char player, long attack, int percent)
++            foreach (Mob mob in imperialTargets) HitWithImperial(mob, player, cast, 100);
++        }
++
++        private static void HitWithImperial(Mob mob, Char player, ImperialCast cast, int percent)
+         {
+             bool critical = player.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < player.cCriticalFull;
+-            decimal normal = global::System.Math.Max(1m, decimal.Floor((decimal)attack * percent / 100));
++            decimal normal = global::System.Math.Max(1m, decimal.Floor((decimal)cast.attack * percent / 100));
+             decimal damage = critical ? decimal.Floor(normal * (200 + economy.CriticalBonus) / 100m) : normal;
+-            ApplyLocalHit(mob, skill, player, (long)global::System.Math.Min(long.MaxValue, damage), critical);
++            var gain = ApplyLocalHit(mob, cast.skill, player, (long)global::System.Math.Min(long.MaxValue, damage), critical);
++            cast.potentialGain = AddPositive(cast.potentialGain, gain.potential);
++            cast.powerGain = AddPositive(cast.powerGain, gain.power);
+         }
+ 
+         private static void ShowImperialDamage(Mob mob, long damage, bool critical)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -5,6 +5,7 @@
+ {
+     internal sealed class OfflineDungeons
+     {
++        internal const int ProgressionMultiplier = 5;
+         private readonly OfflineAdventureData.Dungeon[] available;
+         private readonly OfflineEconomy wallet;
+         private OfflineAdventureData.Dungeon current;
+@@ -106,7 +107,7 @@
+             canAdvance = false;
+             cleared = false;
+             LocalTraining.Travel(dungeon.maps[0]);
+-            OfflineEconomy.Message("Đã mở " + Title(dungeon) + " · Hạ địch để qua ải.");
++            OfflineEconomy.Message("Đã mở " + Title(dungeon) + " · Hạ địch nhận TN/SM x" + ProgressionMultiplier);
+         }
+ 
+         internal void Tick(int enemies)
