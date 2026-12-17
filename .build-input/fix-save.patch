@@ -1,0 +1,31 @@
+--- a/Assets/Scripts/NroSaveCopy.cs
++++ b/Assets/Scripts/NroSaveCopy.cs
+@@ -40,10 +40,27 @@
+         if (File.Exists(path)) File.Replace(tmp,path,null);
+         else File.Move(tmp,path);
+     }
++    static bool HasProgress(string slot, string prefix)
++    {
++        string train = prefix+"local-training-"+slot;
++        // Reward multiplier can be selected before the first game.
++        return PlayerPrefs.HasKey(train) || PlayerPrefs.HasKey(train+"-counter")
++            || PlayerPrefs.HasKey(prefix+"local-disciple-"+slot)
++            || PlayerPrefs.HasKey(prefix+"offline-green-wallet-"+slot)
++            || PlayerPrefs.HasKey(prefix+"offline-campaign-"+slot);
++    }
+     internal static bool Prepare(string slot)
+     {
+         var marker = Prefix+"ready-"+slot;
+-        if (PlayerPrefs.HasKey(marker)) return Valid(Read(slot,Prefix));
++        // A fresh game saves v2 directly without a legacy migration marker.
++        if (PlayerPrefs.HasKey(marker) || HasProgress(slot,Prefix))
++            return Valid(Read(slot,Prefix));
++        if (!HasProgress(slot,""))
++        {
++            // Preserve orphaned backups, including interrupted writes.
++            string dir = Path.Combine(Application.persistentDataPath,"NRO-Backups");
++            return !Directory.Exists(dir) || Directory.GetFiles(dir,slot+"-*").Length == 0;
++        }
+         var r = Read(slot,"");
+         if (!Valid(r)) return false;
+         var json = JsonUtility.ToJson(r);
