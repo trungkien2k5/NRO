@@ -44,6 +44,7 @@ jobs:
           echo "93d21391af505bf3e3fd1cd6fdf9e31443d97798f259bb2fe83c344e354a00af  $RUNNER_TEMP/ultra.zip" | sha256sum -c -
           unzip -oq "$RUNNER_TEMP/ultra.zip" -d unity
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-save.patch
+          patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-gameplay.patch
           test -s unity/Assets/Resources/Instinct/B.png
           test -s unity/Assets/StreamingAssets/NroData.bin
           rm "$RUNNER_TEMP/nro.zip"
@@ -135,4 +136,3 @@ jobs:
           name: NRO-Offline-IPA
           path: artifacts/NRO-Offline.ipa
           if-no-files-found: error
-
