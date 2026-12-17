@@ -53,6 +53,7 @@ jobs:
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-dungeon-progression.patch
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-dungeon-combat-final.patch
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-shop-combat-boosts.patch
+          patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-instant-transmission-cinematic.patch
           test ! -d unity/Assets/Scripts/Assembly-CSharp/Game2
           test -s unity/Assets/Resources/HongLien.bytes
           test -s unity/Assets/Resources/LienFX.bytes

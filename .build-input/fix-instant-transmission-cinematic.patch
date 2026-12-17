@@ -1,0 +1,694 @@
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
+@@ -1553,7 +1553,7 @@
+ 
+ 		public virtual void update()
+ 		{
+-			if (LocalTraining.IsDodging(this) || LocalTraining.IsImperialMoving(this)) return;
++			if (LocalTraining.IsDodging(this) || LocalTraining.IsImperialMoving(this) || LocalTraining.TeleportSwordMoving(this)) return;
+ 			if (isMafuba)
+ 			{
+ 				cf = 23;
+@@ -4831,7 +4831,8 @@
+ 
+ 		public void setAutoSkillPaint(SkillPaint skillPaint, int sType)
+ 		{
+-            if (LocalTraining.TryCastImperialSword(this, myskill) || LocalTraining.TryCastRuntimeSkill(this, myskill)) return;
++            if (LocalTraining.TryCastImperialSword(this, myskill) || (myskill?.template?.id == LocalTraining.TeleportSwordId && LocalTraining.TryCastSleepSkill(this, myskill))
++                || LocalTraining.TryCastRuntimeSkill(this, myskill)) return;
+ 			if(skillPaint!=null) hongStrike=UnityEngine.Time.time;
+             this.skillPaint = skillPaint;
+ 			if (skillPaint.id >= 0 && skillPaint.id <= 6)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -2353,7 +2353,7 @@
+ 			{
+ 				return;
+ 			}
+-			if (LocalTraining.ImperialCasting || LocalTraining.ReadDodgeInput()) return;
++			if (LocalTraining.ImperialCasting || LocalTraining.TeleportSwordCasting || LocalTraining.ReadDodgeInput()) return;
+ 			if (GameCanvas.isTouch && !ChatTextField.gI().isShow && !GameCanvas.menu.showMenu)
+ 			{
+ 				UpdateKeyTouchControl();
+@@ -3716,6 +3716,7 @@
+ 
+ 		public void doFire(bool isFireByShortCut, bool skipWaypoint)
+ 		{
++            if (LocalTraining.TeleportSwordCasting) return;
+ 			tam++;
+ 			Waypoint waypoint = Char.myCharz().isInEnterOfflinePoint();
+ 			Waypoint waypoint2 = Char.myCharz().isInEnterOnlinePoint();
+@@ -4989,6 +4990,8 @@
+ 				paintInfoBar(g);
+ 			}
+ 			resetTranslate(g);
++			LocalTraining.PaintTeleportSword(g);
++			if (LocalTraining.TeleportSwordCasting) return;
+ 			paint_xp_bar(g);
+ 			if (!isPaintOther)
+ 			{
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
+@@ -50,7 +50,7 @@
+         internal static bool TryCastImperialSword(Char player, Skill skill)
+         {
+             if (!playing || !player.me || skill?.template == null) return false;
+-            if (imperial != null) return true;
++            if (imperial != null || TeleportSwordCasting) return true;
+             if (skill.template.id != ImperialSwordSkillId) return false;
+             if (!CanCastImperial(player) || pendingMap != null || IsDodging(player) || swordTarget != null) return true;
+             player.myskill = skill;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -26,7 +26,7 @@
+ 
+         internal static void ExtraDodgeTouch()
+         {
+-            if (playing && pendingMap == null && !ImperialCasting) dodge.SecondTouch(Char.myCharz());
++            if (playing && pendingMap == null && !ImperialCasting && !TeleportSwordCasting) dodge.SecondTouch(Char.myCharz());
+         }
+         internal static void DodgePose(ref int frame, ref int facing)
+         {
+@@ -36,7 +36,7 @@
+ 
+         internal static bool ReadDodgeInput()
+         {
+-            return playing && pendingMap == null && dodge.ReadInput(Char.myCharz());
++            return playing && pendingMap == null && !TeleportSwordCasting && dodge.ReadInput(Char.myCharz());
+         }
+ 
+         internal static bool DrillInvulnerable => dodge.Invulnerable;
+@@ -319,6 +319,7 @@
+                 LocalWorldActors.ResetOverworldBossMemory();
+                 swordVolley.Stop();
+                 ClearImperialSword();
++                ClearTeleportSword();
+                 dodge.Reset(newGame: true);
+                 ResetRuntimeCombat(true);
+                 shieldOwner = null;
+@@ -445,6 +446,17 @@
+         private static void AddGohanSkills(Char player, GameScr game)
+         {
+             SkillTemplate[] templates = CreateSkillTemplates(LocalEarthSkills.Load());
++            SkillTemplate sword = Array.Find(templates, item => item.id == TeleportSwordId);
++            if (sword != null)
++            {
++                sword.description = new[] { "Khóa một mục tiêu, chém một nhát rồi lướt ra phía sau. Có thể chí mạng." };
++                sword.damInfo = "#% Sức đánh trong Hành trang";
++                foreach (Skill level in sword.skills)
++                {
++                    level.damage = TeleportSwordDamagePercent;
++                    level.maxFight = 1;
++                }
++            }
+             player.nClass = new NClass { classId = 0, name = "Trái Đất", skillTemplates = templates };
+             GameScr.nClasss = new[] { player.nClass };
+             game.readSkill(useBundledSlots: true);
+@@ -504,6 +516,7 @@
+             dodge.Reset(newGame: false);
+             ResetRuntimeCombat(false);
+             ClearImperialSword();
++            ClearTeleportSword();
+             swordVolley.Stop();
+             swordTarget = null;
+             swordSkill = null;
+@@ -783,7 +796,7 @@
+ 
+         internal static void TryAutomaticGate(int x, int y)
+         {
+-            if (currentMap == null || pendingMap != null || Flying || Focus.Clock < canTravelAt) return;
++            if (currentMap == null || pendingMap != null || Flying || TeleportSwordCasting || Focus.Clock < canTravelAt) return;
+             foreach (var gate in currentMap.portals)
+             {
+                 if (!gate.Contains(x, y, 0)) continue;
+@@ -1105,7 +1118,7 @@
+ 
+         internal static void Attack(MyVector targets)
+         {
+-            if (!playing || ImperialCasting || targets.size() == 0 || !(targets.elementAt(0) is Mob target) ||
++            if (!playing || ImperialCasting || TeleportSwordCasting || targets.size() == 0 || !(targets.elementAt(0) is Mob target) ||
+                 target.hp <= 0)
+             {
+                 return;
+@@ -1121,7 +1134,7 @@
+                     if (player.vSkill.elementAt(i) is Skill learned && learned.skillId == shot)
+                     { skill = learned; break; }
+             }
+-            if (skill != null && IsRuntimeAttack(skill.template.id)) return;
++            if (skill != null && (IsRuntimeAttack(skill.template.id) || skill.template.id == TeleportSwordId)) return;
+             if (skill == null || global::System.Math.Abs(target.x - player.cx) > skill.dx + 16 ||
+                 global::System.Math.Abs(target.y - player.cy) > skill.dy + 12)
+             {
+@@ -1167,7 +1180,7 @@
+ 
+         internal static bool MobHeld(Mob mob)
+         {
+-            return playing && actors != null && actors.IsHeld(mob);
++            return playing && (TeleportSwordLocks(mob) || actors != null && actors.IsHeld(mob));
+         }
+ 
+         internal static void SleepAround(Char caster, int radius, float seconds)
+@@ -1179,7 +1192,9 @@
+         {
+             if (!playing || !player.me || skill?.template == null) return false;
+             int id = skill.template.id;
+-            if (id != 6 && id != 20) return false;
++            if (id == TeleportSwordId) return TryCastTeleportSword(player, skill);
++            if (id != 6) return false;
++            if (TeleportSwordCasting) return true;
+             if (pendingMap != null || player.cHP <= 0 || player.isDie || player.isTeleport
+                 || player.sleepEff || player.blindEff || player.stone || player.isFreez || player.isMafuba
+                 || player.isMabuHold || IsDodging(player)) return true;
+@@ -1192,13 +1207,6 @@
+                 return true;
+             }
+ 
+-            Mob target = player.mobFocus;
+-            if (id != 6 && (target == null || target.hp <= 0 || !actors.Contains(target)
+-                || global::System.Math.Abs(target.x - player.cx) > skill.dx || global::System.Math.Abs(target.y - player.cy) > skill.dy))
+-            {
+-                OfflineEconomy.Message("Chọn một mục tiêu trong tầm.");
+-                return true;
+-            }
+             long cost = skill.template.manaUseType == 1 ? player.cMPFull * skill.manaUse / 100 : skill.manaUse;
+             if (player.cMP < cost)
+             {
+@@ -1212,25 +1220,8 @@
+             skill.paintCanNotUseSkill = false;
+             if (!HasCharm(OfflineEconomy.Stamina)) player.cStamina = global::System.Math.Max(0, player.cStamina - 1);
+ 
+-            if (id == 6)
+-            {
+-                SoundMn.gI().thaiduonghasan();
+-                SleepAround(player, skill.dx, skill.damage / 1000f);
+-            }
+-            else
+-            {
+-                ServerEffect.addServerEffect(60, player.cx, player.cy, 1);
+-                player.cdir = target.x >= player.cx ? 1 : -1;
+-                player.currentMovePoint = null;
+-                player.endMovePointCommand = null;
+-                player.vMovePoints.removeAllElements();
+-                player.cvx = player.cvy = 0;
+-                player.cx = player.cxSend = Mathf.Clamp(target.x - player.cdir * 12, 12, TileMap.pxw - 12);
+-                player.cy = player.cySend = target.y;
+-                ServerEffect.addServerEffect(60, player.cx, player.cy, 1);
+-                actors.Sleep(target, (skill.point + 1) / 2f);
+-                ApplyLocalHit(target, skill, player);
+-            }
++            SoundMn.gI().thaiduonghasan();
++            SleepAround(player, skill.dx, skill.damage / 1000f);
+             return true;
+         }
+ 
+@@ -1305,9 +1296,9 @@
+         }
+ 
+         internal static void ApplyLocalHit(Mob target, Skill skill, Char attacker,
+-            long? imperialHit = null, bool imperialCritical = false)
+-        {
+-            if (!playing || target.hp <= 0 || !actors.Contains(target)
++            long? imperialHit = null, bool imperialCritical = false, bool teleportSwordHit = false)
++        {
++            if (!playing || target.hp <= 0 || (!teleportSwordHit && TeleportSwordLocks(target)) || !actors.Contains(target)
+                 || (!attacker.me && disciple?.IsDisciple(attacker) != true))
+             {
+                 return;
+@@ -1321,7 +1312,7 @@
+             MarkMeleeAura(attacker, skill);
+             long damage = imperialHit ?? CalculateLocalDamage(attacker, skill);
+             if (WaitingForRevive) return;
+-            if (attacker.me && empowered && damage > 0)
++            if (attacker.me && empowered && !teleportSwordHit && damage > 0)
+             {
+                 damage = AddPositive(damage, damage);
+                 empowered = false;
+@@ -1336,7 +1327,8 @@
+                 attacker.cMP+=global::System.Math.Min(damageDealt/10,global::System.Math.Max(0,attacker.cMPFull-attacker.cMP));
+             }
+             target.updateHp_bar();
+-            if (imperialHit.HasValue) ShowImperialDamage(target, damage, imperialCritical);
++            if (teleportSwordHit) ShowTeleportSwordDamage(target, damage, imperialCritical);
++            else if (imperialHit.HasValue) ShowImperialDamage(target, damage, imperialCritical);
+             else GameScr.startFlyText(damage.ToString(), target.x, target.y - target.h, 0, -1, 2);
+             if (actors.RecordDrill(target,attacker,damageDealt)) return;
+             actors.RegisterHit(target, attacker, target.hp == 0);
+@@ -1414,6 +1406,7 @@
+             if (WaitingForRevive)
+             {
+                 CancelFlight();
++                EndTeleportSword(land: teleportSword?.hit == true);
+                 ResetRuntimeCombat(true);
+                 UpdatePlayer(now);
+                 return;
+@@ -1442,6 +1435,14 @@
+                 Char.ischangingMap = false;
+                 Char.isLockKey = false;
+                 InfoDlg.hide();
++            }
++            if (TeleportSwordCasting)
++            {
++                TickTeleportSword(Char.myCharz(), now);
++                actors.Tick();
++                UpdatePlayer(now);
++                if (!WaitingForRevive && !TeleportSwordCasting) dungeons.Tick(HostilesRemaining);
++                return;
+             }
+             if (swordTarget != null && TileMap.mapID == swordMap)
+             {
+@@ -1895,8 +1896,8 @@
+             }
+             PlayerPrefs.SetString(SaveKey, string.Join(":", new long[]
+             {
+-                IsImperialMoving(player) ? imperial.origin.x : player.cx,
+-                strikes, currentMap.id, IsImperialMoving(player) ? imperial.origin.y : player.cy, player.cPower, player.cTiemNang,
++                TeleportSwordMoving(player) ? teleportSword.origin.x : IsImperialMoving(player) ? imperial.origin.x : player.cx,
++                strikes, currentMap.id, TeleportSwordMoving(player) ? teleportSword.origin.y : IsImperialMoving(player) ? imperial.origin.y : player.cy, player.cPower, player.cTiemNang,
+                 player.cHPGoc, player.cMPGoc, player.cDamGoc, player.cDefGoc, player.cCriticalGoc
+             }));
+             disciple?.Save();
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -670,7 +670,8 @@
+             var offset = new Vector2(g.getTranslateX(), g.getTranslateY());
+             foreach (Actor a in actors)
+             {
+-                if (a.mob.hp <= 0 || (a.warningUntil <= 0 && now - a.blastTime >= .54f)) continue;
++                if (a.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(a.mob)
++                    || (a.warningUntil <= 0 && now - a.blastTime >= .54f)) continue;
+                 bool charging = a.warningUntil > 0;
+                 float age = charging ? Mathf.Min(-.001f, now - a.warningUntil) : now - a.blastTime;
+                 if (age >= .54f) continue;
+@@ -759,7 +760,7 @@
+             float now = LocalTraining.Focus.Clock;
+             foreach (Actor actor in actors)
+             {
+-                if (actor.warningUntil <= now || actor.mob.hp <= 0) continue;
++                if (actor.warningUntil <= now || actor.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(actor.mob)) continue;
+                 RectInt zone = actor.warningArea;
+                 float progress = Mathf.Clamp01(1f - (actor.warningUntil - now) / actor.warningDuration);
+                 graphics.setColor(0xCB2543, 0.09f + progress * 0.13f);
+@@ -846,6 +847,16 @@
+             {
+                 Actor actor = actors[slot];
+                 Mob mob = actor.mob;
++                if (mob.hp > 0 && LocalTraining.TeleportSwordLocks(mob))
++                {
++                    // Interrupt an active attack, but leave existing sleep/blind/freeze timers alone.
++                    if (actor.warningUntil > 0f || mob.isBusyAttackSomeOne || mob.status == 3)
++                    {
++                        actor.warningUntil = 0f;
++                        StopAttack(mob);
++                    }
++                    continue;
++                }
+                 if(actor==drill)
+                 {
+                     if(!Practicing) continue;
+@@ -1020,6 +1031,12 @@
+             }
+         }
+ 
++        internal override void PaintTeleportSwordBody(mGraphics graphics, int atX, int atY, int facing)
++        {
++            if (outfit != null) outfit.paintCharBody(graphics, atX, atY, facing, 0, false);
++            else getTemplate()?.data?.paintFrame(graphics, 0, atX, atY, facing == 1 ? 0 : 1, 2);
++        }
++
+         public override void paint(mGraphics graphics)
+         {
+             if (hp <= 0 || x < GameScr.cmx - w || x > GameScr.cmx + GameScr.gW + w)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Mob.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Mob.cs
+@@ -1388,6 +1388,14 @@
+ 			}
+ 		}
+ 
++		internal virtual void PaintTeleportSwordBody(mGraphics g, int atX, int atY, int facing)
++		{
++			if (changBody)
++				SmallImage.drawSmallImage(g, smallBody, atX, atY - 9, facing == 1 ? 0 : 2, mGraphics.BOTTOM | mGraphics.HCENTER);
++			else
++				getTemplate()?.data?.paintFrame(g, frame, atX, atY, facing == 1 ? 0 : 1, 2);
++		}
++
+ 		public virtual void paint(mGraphics g)
+ 		{
+ 			if (isHide)
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSword.cs
+@@ -0,0 +1,219 @@
++using UnityEngine;
++
++namespace Game1
++{
++    internal sealed partial class LocalTraining
++    {
++        internal const int TeleportSwordId = 20;
++        private const short TeleportSwordDamagePercent = 500;
++        private const float SwordApproachAt = .25f, SwordContactAt = .70f, SwordImpactAt = .78f;
++        private const float SwordCrossAt = .85f, SwordBehindAt = 1.12f, SwordRestoreAt = 1.16f;
++
++        private sealed class TeleportSwordCast
++        {
++            internal Char player;
++            internal Mob target;
++            internal Skill skill;
++            internal int map, direction, oldDirection, oldPose;
++            internal Vector2Int origin, approach, behind;
++            internal float started;
++            internal bool hit;
++        }
++
++        private static TeleportSwordCast teleportSword;
++        private static long teleportSwordDamage;
++        private static int teleportSwordDamageMap, teleportSwordDamageX, teleportSwordDamageY;
++        private static float teleportSwordDamageAt;
++        private static bool teleportSwordCritical;
++
++        internal static bool TeleportSwordCasting => playing && teleportSword != null;
++        internal static bool TeleportSwordMoving(Char player) =>
++            TeleportSwordCasting && ReferenceEquals(teleportSword.player, player);
++        internal static bool TeleportSwordLocks(Mob target) =>
++            TeleportSwordCasting && teleportSword.map == TileMap.mapID && ReferenceEquals(teleportSword.target, target);
++
++        private static bool TryCastTeleportSword(Char player, Skill skill)
++        {
++            if (!playing || !player.me || skill?.template?.id != TeleportSwordId) return false;
++            if (TeleportSwordCasting || ImperialCasting || Flying || pendingMap != null || currentMap == null ||
++                currentMap.id != TileMap.mapID || runtimeSkill != null || swordTarget != null || WaitingForRevive ||
++                !CanCastImperial(player) || IsDodging(player)) return true;
++
++            player.myskill = skill;
++            long clock = mSystem.currentTimeMillis();
++            if (clock - skill.lastTimeUseThisSkill < skill.coolDown)
++            {
++                skill.paintCanNotUseSkill = true;
++                return true;
++            }
++            if (player.cHP == 1 && HasCharm(OfflineEconomy.Immortality))
++            {
++                OfflineEconomy.Message("Bùa Bất Tử: hồi máu để đánh tiếp.");
++                return true;
++            }
++            Mob target = player.mobFocus;
++            if (target == null || target.hp <= 0 || !actors.Contains(target) ||
++                global::System.Math.Abs(target.x - player.cx) > skill.dx || global::System.Math.Abs(target.y - player.cy) > skill.dy)
++            {
++                OfflineEconomy.Message("Chọn một mục tiêu trong tầm.");
++                return true;
++            }
++            int direction = target.x >= player.cx ? 1 : -1;
++            if (!TrySwordLanding(target, direction, out Vector2Int behind))
++            {
++                direction = -direction;
++                if (!TrySwordLanding(target, direction, out behind))
++                {
++                    OfflineEconomy.Message("Không có chỗ đáp an toàn phía sau mục tiêu.");
++                    return true;
++                }
++            }
++            long cost = skill.template.manaUseType == 1 ? player.cMPFull * skill.manaUse / 100 : skill.manaUse;
++            if (player.cMP < cost)
++            {
++                OfflineEconomy.Message(mResources.NOT_ENOUGH_MP);
++                return true;
++            }
++
++            player.cMP -= cost;
++            if (!HasCharm(OfflineEconomy.Stamina)) player.cStamina = global::System.Math.Max(0, player.cStamina - 1);
++            skill.lastTimeUseThisSkill = clock;
++            skill.paintCanNotUseSkill = false;
++            GameScr.gI().isInjureMp = true;
++            GameScr.gI().twMp = 0;
++            GameScr.gI().auto = 0;
++            player.currentMovePoint = null;
++            player.endMovePointCommand = null;
++            player.vMovePoints.removeAllElements();
++            player.cvx = player.cvy = 0;
++            player.skillPaint = null;
++            player.dart = null;
++            player.charFocus = null;
++            GameCanvas.clearAllPointerEvent();
++            GameCanvas.clearKeyHold();
++            GameCanvas.clearKeyPressed();
++            teleportSwordDamage = 0;
++            teleportSword = new TeleportSwordCast
++            {
++                player = player, target = target, skill = skill, map = TileMap.mapID, direction = direction,
++                oldDirection = player.cdir, oldPose = player.cf, origin = new Vector2Int(player.cx, player.cy),
++                approach = new Vector2Int(Mathf.Clamp(target.x - direction * 18, 16, TileMap.pxw - 16), target.y),
++                behind = behind, started = Focus.Clock
++            };
++            player.cdir = direction;
++            return true;
++        }
++
++        private static bool TrySwordLanding(Mob target, int direction, out Vector2Int position)
++        {
++            position = Vector2Int.zero;
++            int best = int.MaxValue;
++            for (int offset = 24; offset <= 72; offset += 12)
++            {
++                int x = target.x + direction * offset;
++                if (x < 16 || x > TileMap.pxw - 16) continue;
++                for (int row = target.y / 24 - 3; row <= target.y / 24 + 4; row++)
++                {
++                    int y = row * 24;
++                    int score = offset + 2 * Mathf.Abs(y - target.y);
++                    if (score >= best || !Walkable(x, row)) continue;
++                    bool gate = false;
++                    foreach (var portal in currentMap.portals)
++                        if (portal.Contains(x, y, 24)) { gate = true; break; }
++                    if (gate) continue;
++                    best = score;
++                    position = new Vector2Int(x, y);
++                }
++            }
++            return best < int.MaxValue;
++        }
++
++        private static void MoveTeleportSword(Char player, Vector2Int a, Vector2Int b, float fraction)
++        {
++            float smooth = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(fraction));
++            player.cx = player.cxSend = Mathf.RoundToInt(Mathf.Lerp(a.x, b.x, smooth));
++            player.cy = player.cySend = Mathf.RoundToInt(Mathf.Lerp(a.y, b.y, smooth));
++        }
++
++        private static long TeleportSwordStrike(long inventoryAttack, bool critical) =>
++            (long)global::System.Math.Min(long.MaxValue, (decimal)inventoryAttack * TeleportSwordDamagePercent / 100 * (critical ? 2 : 1));
++
++        private static void TickTeleportSword(Char player, float now)
++        {
++            TeleportSwordCast cast = teleportSword;
++            if (cast == null) return;
++            if (!ReferenceEquals(cast.player, player) || cast.map != TileMap.mapID || !CanCastImperial(player) ||
++                !actors.Contains(cast.target) || (!cast.hit && cast.target.hp <= 0))
++            {
++                EndTeleportSword(land: cast.hit);
++                return;
++            }
++
++            float age = now - cast.started;
++            if (age < SwordContactAt)
++                MoveTeleportSword(player, cast.origin, cast.approach, (age - SwordApproachAt) / (SwordContactAt - SwordApproachAt));
++            else if (age < SwordCrossAt)
++                MoveTeleportSword(player, cast.approach, cast.approach, 1f);
++            else
++                MoveTeleportSword(player, cast.approach, cast.behind, (age - SwordCrossAt) / (SwordBehindAt - SwordCrossAt));
++            player.cf = age < SwordContactAt ? 4 : age < SwordCrossAt ? 9 : 5;
++
++            if (!cast.hit && age >= SwordImpactAt)
++            {
++                cast.hit = true; // Mark first; neither a tick jump nor an animation callback can hit twice.
++                economy.RefreshShopBoostStats();
++                bool critical = player.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < player.cCriticalFull;
++                ApplyLocalHit(cast.target, cast.skill, player, TeleportSwordStrike(player.cDamFull, critical), critical, teleportSwordHit: true);
++            }
++            if (age >= SwordRestoreAt) EndTeleportSword(land: true);
++        }
++
++        private static void EndTeleportSword(bool land)
++        {
++            TeleportSwordCast cast = teleportSword;
++            if (cast == null) return;
++            teleportSword = null;
++            if (cast.map != TileMap.mapID || !ReferenceEquals(cast.player, Char.myCharz())) return;
++            Char player = cast.player;
++            Vector2Int safe = land ? cast.behind : cast.origin;
++            MoveTeleportSword(player, safe, safe, 1f);
++            if (player.cHP > 0 && !player.isDie)
++            {
++                player.cf = cast.oldPose;
++                player.cdir = land ? cast.direction : cast.oldDirection;
++            }
++            player.cvx = player.cvy = 0;
++            GameCanvas.clearAllPointerEvent();
++            GameCanvas.clearKeyHold();
++            GameCanvas.clearKeyPressed();
++            if (land) Save();
++        }
++
++        private static void ClearTeleportSword()
++        {
++            teleportSword = null;
++            teleportSwordDamage = 0;
++        }
++
++        private static void ShowTeleportSwordDamage(Mob target, long damage, bool critical)
++        {
++            teleportSwordDamage = damage;
++            teleportSwordCritical = critical;
++            teleportSwordDamageMap = TileMap.mapID;
++            teleportSwordDamageX = target.x;
++            teleportSwordDamageY = target.y - target.h;
++            teleportSwordDamageAt = Focus.Clock;
++        }
++
++        internal static void PaintTeleportSword(mGraphics graphics)
++        {
++            if (!playing || Event.current == null || Event.current.type != EventType.Repaint) return;
++            TeleportSwordCast cast = teleportSword;
++            if (cast != null && cast.map == TileMap.mapID)
++                LocalTeleportSwordVisual.Paint(graphics, cast.player, cast.target, Focus.Clock - cast.started, cast.direction);
++            else if (teleportSwordDamage > 0 && teleportSwordDamageMap == TileMap.mapID)
++                LocalTeleportSwordVisual.PaintDamage(graphics, Focus.Clock - teleportSwordDamageAt, teleportSwordDamageX,
++                    teleportSwordDamageY, teleportSwordDamage, teleportSwordCritical);
++        }
++    }
++}
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSword.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 7dc6dbae4cdc44b723315bc411c03698
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs
+@@ -0,0 +1,122 @@
++using UnityEngine;
++
++namespace Game1
++{
++    // Screen-space theatre: no changes to live camera, actor positions, or combat state.
++    internal static class LocalTeleportSwordVisual
++    {
++        private const float Approach = .25f, Contact = .70f, SlashEnd = .85f, Exit = 1.12f, Restore = 1.16f;
++
++        internal static void Paint(mGraphics g, Char player, Mob target, float age, int direction)
++        {
++            if (player == null || target == null || age < 0f || age >= Restore) return;
++            int w = GameCanvas.w, h = GameCanvas.h, dir = direction < 0 ? -1 : 1;
++            int floor = Mathf.RoundToInt(h * .72f);
++            int left = -g.getTranslateX(), top = -g.getTranslateY();
++            int tx = left + w / 2;
++            int approachSpan = Mathf.RoundToInt(w * .30f);
++            float motion = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(Approach, Contact, age));
++            float sweep = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(Contact, SlashEnd, age));
++            float finish = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(SlashEnd, Exit, age));
++            int nx = tx - dir * Mathf.RoundToInt(Mathf.Lerp(approachSpan, 18f, motion));
++            int feet = top + floor - Mathf.RoundToInt(22f * Mathf.Sin(motion * Mathf.PI));
++            if (age >= Contact) nx = tx + dir * Mathf.RoundToInt(Mathf.Lerp(-18f, 20f, sweep));
++            if (age >= SlashEnd) nx = tx + dir * Mathf.RoundToInt(Mathf.Lerp(20f, approachSpan, finish));
++
++            g.setColor(0x000308);
++            g.fillRect(left, top, w, h);
++            PaintSea(g, left, top, w, h, floor, age);
++            if (age >= .10f)
++            {
++                target.PaintTeleportSwordBody(g, tx, top + floor, -dir);
++                int pose = age < Approach ? 0 : age < Contact ? 4 : age < SlashEnd ? 9 : 5;
++                player.paintCharBody(g, nx, feet, dir, pose, false);
++                if (age >= Approach && age < SlashEnd)
++                    PaintBlade(g, nx + dir * 8, feet - 15, dir);
++                if (age >= Contact && age < SlashEnd)
++                    PaintSlash(g, tx, top + floor - Mathf.Clamp(target.h / 2, 12, 35), dir, sweep);
++            }
++            if (age < .19f || age > 1.03f)
++            {
++                float veil = age < .19f ? 1f - Mathf.InverseLerp(0f, .19f, age) : Mathf.InverseLerp(1.03f, Restore, age);
++                g.setColor(0x000000, veil);
++                g.fillRect(left, top, w, h);
++            }
++        }
++
++        private static void PaintSea(mGraphics g, int left, int top, int width, int height, int floor, float age)
++        {
++            int horizon = Mathf.RoundToInt(height * .51f);
++            int depth = height - horizon;
++            float visible = Mathf.InverseLerp(.08f, .27f, age);
++            for (int i = 0; i < 12; i++)
++            {
++                int col = (6 + i) << 16 | (37 + i * 4) << 8 | 59 + i * 5;
++                int row = depth * i / 12;
++                g.setColor(col, visible);
++                g.fillRect(left, top + horizon + row, width, depth * (i + 1) / 12 - row);
++            }
++            g.setColor(0x69D9F1, .5f * visible);
++            g.fillRect(left, top + horizon, width, 1);
++            for (int i = 0; i < 24; i++)
++            {
++                int depthRow = 2 + (i * 13 % Mathf.Max(2, depth - 2));
++                int waveSpan = 12 + depthRow * 3 / 4;
++                int drift = Mathf.RoundToInt(age * (10 + depthRow));
++                int x = (i * 73 + drift) % Mathf.Max(1, width);
++                g.setColor(i % 4 == 0 ? 0x92EBFF : 0x288DBD, (.16f + .02f * (i % 7)) * visible);
++                g.fillRect(left + x, top + horizon + depthRow, Mathf.Min(waveSpan, width - x), depthRow < depth / 2 ? 1 : 2);
++            }
++            g.setColor(0xA7F8FF, .16f * visible);
++            g.fillRect(left + width / 2 - 21, top + floor + 3, 42, 2);
++        }
++
++        private static void PaintBlade(mGraphics g, int x, int y, int dir)
++        {
++            g.setColor(0x0D2639);
++            g.drawLine(x - dir * 5, y + 3, x + dir * 29, y - 17);
++            g.setColor(0x63E6FF);
++            g.drawLine(x, y, x + dir * 27, y - 18);
++            g.setColor(0xE7FBFF);
++            g.drawLine(x, y - 1, x + dir * 26, y - 19);
++            g.setColor(0xFFE487);
++            g.drawLine(x - dir * 2, y - 5, x + dir * 4, y + 4);
++        }
++
++        private static void PaintSlash(mGraphics g, int x, int y, int dir, float sweep)
++        {
++            int span = Mathf.RoundToInt(Mathf.Lerp(18f, 59f, sweep));
++            int lift = Mathf.RoundToInt(Mathf.Lerp(12f, 30f, sweep));
++            float alpha = 1f - sweep;
++            g.setColor(0x2EBCF6, .45f * alpha);
++            for (int offset = -4; offset <= 4; offset++)
++                g.drawLine(x - dir * span, y + lift + offset, x + dir * span, y - lift + offset);
++            g.setColor(0xE9FEFF, alpha);
++            g.drawLine(x - dir * span, y + lift, x + dir * span, y - lift);
++            g.drawLine(x - dir * span, y + lift + 1, x + dir * span, y - lift + 1);
++        }
++
++        internal static void PaintDamage(mGraphics g, float elapsed, int worldX, int worldY, long damage, bool critical)
++        {
++            if (elapsed < 0f || elapsed > .95f || damage <= 0) return;
++            int left = -g.getTranslateX(), top = -g.getTranslateY();
++            int w = GameCanvas.w, h = GameCanvas.h;
++            string digits = NinjaUtil.getMoneys(damage);
++            mFont font = critical ? mFont.tahoma_7b_yellow : mFont.tahoma_7b_white;
++            int edge = Mathf.Min(w / 2, (critical ? font.getWidth(digits) : font.getWidth(digits) / 2) + 5);
++            int x = left + Mathf.Clamp(worldX - GameScr.cmx, edge, Mathf.Max(edge, w - edge));
++            int y = top + Mathf.Clamp(worldY - GameScr.cmy - Mathf.RoundToInt(elapsed * 20f), 18, Mathf.Max(18, h - 24));
++            Matrix4x4 previous = GUI.matrix;
++            try
++            {
++                if (critical)
++                {
++                    var pivot = new Vector2(x + g.getTranslateX(), y + g.getTranslateY()) * mGraphics.zoomLevel;
++                    GUIUtility.ScaleAroundPivot(Vector2.one * 2f, pivot);
++                }
++                font.drawString(g, digits, x, y, mFont.CENTER, mFont.tahoma_7b_dark);
++            }
++            finally { GUI.matrix = previous; }
++        }
++    }
++}
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: f3fe559f58777d013e3e536a7f43d739
