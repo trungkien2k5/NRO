@@ -1,0 +1,263 @@
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
+@@ -9,6 +9,10 @@
+     {
+         internal const int Wisdom = 213, Strength = 214, Toughness = 215, Prestige = 216, Immortality = 217,
+             Stamina = 218, Magnet = 219, DiscipleCharm = 522, WisdomTriple = 671, WisdomQuadruple = 672;
++        internal const int ShopRage = 381, ShopBlood = 382, ShopShell = 384;
++        private static readonly long ShopBoostDuration = TimeSpan.FromMinutes(10).Ticks;
++        private bool shopRageApplied, shopBloodApplied;
++        internal long AttackBeforeShopRage { get; private set; }
+         private const int BackSlot = 8, PetSlot = 9;
+         private static readonly long CharmDuration = TimeSpan.FromDays(30).Ticks;
+         private Dictionary<int, Accessory> accessories;
+@@ -28,6 +32,73 @@
+         {
+             public int item, sprite, width, height, frames;
+             public int[] back;
++        }
++
++        private static bool IsShopBoost(int item) => item == ShopRage || item == ShopBlood || item == ShopShell;
++
++        private static string ShopBoostText(int item)
++        {
++            switch (item)
++            {
++                case ShopRage: return "Sức đánh ×2";
++                case ShopBlood: return "HP tối đa ×2";
++                case ShopShell: return "Giảm 50% sát thương nhận vào";
++                default: return "";
++            }
++        }
++
++        private static void InstallShopBoosts(OfflineAdventureData.Shops shop)
++        {
++            foreach (var product in shop.items.Where(product => IsShopBoost(product.id)))
++                product.description = ShopBoostText(product.id) + " trong 10 phút khi dùng trong Hành trang.";
++            if (shop.offers.Any(offer => offer.item == ShopShell && offer.npc == 39 && offer.tab == 45)) return;
++            var rage = Array.Find(shop.offers, offer => offer.item == ShopRage && offer.npc == 39 && offer.tab == 45);
++            var shell = new OfflineAdventureData.Offer
++            {
++                id = 340384, item = ShopShell, npc = 39, tab = 45,
++                category = "Shop Item", price = rage?.price ?? 20,
++                options = Array.Empty<OfflineAdventureData.Option>()
++            };
++            shop.offers = shop.offers.Concat(new[] { shell }).ToArray();
++        }
++
++        private bool TryUseShopBoost(int item)
++        {
++            if (player.cHP <= 0 || player.isDie) return false;
++            if (HasCharm(item))
++            {
++                Message("Vật phẩm này đang có hiệu lực. Chưa dùng thêm.");
++                return false;
++            }
++            ActivateCharm(item, ShopBoostDuration);
++            RefreshShopBoostStats();
++            return true;
++        }
++
++        internal void RefreshShopBoostStats()
++        {
++            if (shopRageApplied != HasCharm(ShopRage) || shopBloodApplied != HasCharm(ShopBlood))
++                ApplyEquipment();
++        }
++
++        internal long ShopBoostedAttack(long baseAttack) =>
++            HasCharm(ShopRage) ? AddPercent(baseAttack, 100) : baseAttack;
++
++        private void ApplyShopBoostStats(long oldHealthLimit)
++        {
++            AttackBeforeShopRage = player.cDamFull;
++            shopRageApplied = HasCharm(ShopRage);
++            if (shopRageApplied) player.cDamFull = AddPercent(player.cDamFull, 100);
++            bool blood = HasCharm(ShopBlood);
++            if (blood) player.cHPFull = AddPercent(player.cHPFull, 100);
++            if (blood != shopBloodApplied && oldHealthLimit > 0 && player.cHP > 0)
++            {
++                // Change the maximum while keeping the same fraction of health. This is not a hit.
++                decimal fraction = (decimal)global::System.Math.Min(player.cHP, oldHealthLimit) / oldHealthLimit;
++                long life = global::System.Math.Max(1L, (long)decimal.Floor(fraction * player.cHPFull));
++                player.SetShopBoostHealth(life);
++            }
++            shopBloodApplied = blood;
+         }
+ 
+         private static long TimedCharmTicks(OfflineAdventureData.Offer offer)
+@@ -306,7 +377,10 @@
+                 .Select(entry =>
+                 {
+                     TimeSpan remaining = TimeSpan.FromTicks(entry.expires - now);
+-                    return ItemTemplates.get((short)entry.item).name + " · " + remaining.Days + " ngày " + remaining.Hours + " giờ";
++                    string name = ItemTemplates.get((short)entry.item).name;
++                    if (IsShopBoost(entry.item))
++                        return name + " · " + remaining.Minutes + ":" + remaining.Seconds.ToString("D2") + " · " + ShopBoostText(entry.item);
++                    return name + " · " + remaining.Days + " ngày " + remaining.Hours + " giờ";
+                 }).ToArray();
+             GameCanvas.startOKDlg(active.Length == 0 ? "Chưa có bùa đang dùng." : string.Join("\n", active));
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -58,6 +58,7 @@
+                 shopData.offers = shopData.offers.Concat(new[] { pack }).ToArray();
+             }
+             InstallSpirits(shopData);
++            InstallShopBoosts(shopData);
+             offers = shopData.offers.ToDictionary(offer => offer.id);
+             orderedOffers = shopData.offers.ToArray();
+             accessories = OfflineAdventureData.Load<AccessoryCatalog>("offline_accessories").entries.ToDictionary(entry => entry.item);
+@@ -583,11 +584,13 @@
+         private void ConfirmBuy(OfflineAdventureData.Offer offer)
+         {
+             Item display = CreateItem(offer, 1);
+-            if (!Collectible(offer.item) && offer.item != 521 && TimedCharmTicks(offer) == 0 && display.template.type != Item.TYPE_DAUTHAN
++            if (!IsShopBoost(offer.item) && !Collectible(offer.item) && offer.item != 521 && TimedCharmTicks(offer) == 0 && display.template.type != Item.TYPE_DAUTHAN
+                 && EquipmentSlot(display) < 0 && !IsCapsule(display.template.id) && !IsPorata(display.template.id) && !IsCrystal(display.template.id))
+             { GameCanvas.startOKDlg("Vật phẩm này hiện chưa có chức năng offline. Chưa trừ ngọc xanh."); return; }
+             string info = OfflineGearScreen.GearName(display) + "\n" + PriceLabel(offer.price);
+-            if (TimedCharmTicks(offer) > 0)
++            if (IsShopBoost(offer.item))
++                info += "\nDùng trong Hành trang: " + ShopBoostText(offer.item) + " trong 10 phút.";
++            else if (TimedCharmTicks(offer) > 0)
+                 info += "\nCó hiệu lực ngay trong " + offer.category + ". Mua thêm sẽ nối hạn.";
+             else if (Collectible(offer.item))
+                 info += "\n" + (offer.item == 536 ? "Chưa có hiệu ứng giáp tập luyện offline." : "Nguyên liệu Porata. Chưa có chức năng ghép offline.");
+@@ -710,7 +713,7 @@
+             {
+                 Confirm("Trang bị " + item.template.name + "?", () => UseBag(index));
+             }
+-            else if (item.template.type == Item.TYPE_DAUTHAN || item.template.id == 521 || IsMonthlyItem(item) || IsPorata(item.template.id) || IsCapsule(item.template.id))
++            else if (item.template.type == Item.TYPE_DAUTHAN || item.template.id == 521 || IsMonthlyItem(item) || IsShopBoost(item.template.id) || IsPorata(item.template.id) || IsCapsule(item.template.id))
+             {
+                 Confirm("Dùng " + item.template.name + "?", () => UseBag(index));
+             }
+@@ -740,6 +743,12 @@
+             {
+                 TryUseBean(index, notify: true);
+                 return;
++            }
++            else if (IsShopBoost(item.template.id))
++            {
++                if (!TryUseShopBoost(item.template.id)) return;
++                RemoveOne(index);
++                Message("Đã dùng " + item.template.name + " · " + ShopBoostText(item.template.id) + " trong 10 phút.");
+             }
+             else if (IsMonthlyItem(item))
+             {
+@@ -816,6 +825,7 @@
+ 
+         internal void ApplyEquipment()
+         {
++            long oldHealthLimit = player.cHPFull;
+             player.cHPFull = player.cHPGoc;
+             player.cMPFull = player.cMPGoc;
+             player.cDamFull = player.cDamGoc;
+@@ -868,6 +878,7 @@
+             player.cDamFull = AddPercent(player.cDamFull, AttackBonus);
+             SyncPet();
+             LocalTraining.ApplyDiscipleFusion();
++            ApplyShopBoostStats(oldHealthLimit);
+             player.cHP = global::System.Math.Min(player.cHP, player.cHPFull);
+             player.cMP = global::System.Math.Min(player.cMP, player.cMPFull);
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -86,12 +86,17 @@
+         internal static bool HasCharm(int item) => playing && economy.HasCharm(item);
+         internal static long DungeonIncoming(long damage) => dungeons.AdjustIncoming(damage);
+ 
++        internal static long ShopIncomingDamage(Char target, long damage) =>
++            playing && target.me && damage > 0 && HasCharm(OfflineEconomy.ShopShell)
++                ? global::System.Math.Max(1L, damage / 2) : damage;
++
+         internal static long MobInjury(Char target, long damage, Mob bossSource = null)
+         {
+             if (!playing || damage <= 0) return damage;
+             if (target.me && actors!=null && actors.Practicing) return 0;
+             if (target.me)
+             {
++                economy.RefreshShopBoostStats();
+                 if (HasCharm(OfflineEconomy.Toughness)) damage = global::System.Math.Max(1, damage / 2);
+                 if (target.cHP <= 0 || economy.Waiting) return 0;
+                 bool bossHit=bossSource!=null && bossSource.isBoss;
+@@ -101,6 +106,7 @@
+                     damage=hitsTaken>=63 || damage>(long.MaxValue>>hitsTaken) ? long.MaxValue : damage<<hitsTaken;
+                 }
+                 else damage = System.Math.Min(System.Math.Max(1L,damage/3),System.Math.Max(1L,target.cHPFull/8));
++                damage = ShopIncomingDamage(target, damage);
+                 if (HasCharm(OfflineEconomy.Immortality)) damage = global::System.Math.Min(damage, target.cHP - 1);
+                 if (bossHit && damage>0) hitsTaken=System.Math.Min(63,hitsTaken+1);
+             }
+@@ -1086,7 +1092,7 @@
+             player.cTiemNang -= price;
+             switch (stat)
+             {
+-                case 0: player.cHPFull = player.cHPGoc += gain; break;
++                case 0: player.cHPGoc += gain; break;
+                 case 1: player.cMPFull = player.cMPGoc += gain; break;
+                 case 2: player.cDamFull = player.cDamGoc += gain; break;
+                 case 3: player.cDefull = player.cDefGoc += gain; break;
+@@ -1387,6 +1393,7 @@
+ 
+         private static long CalculateLocalDamage(Char attacker, Skill skill)
+         {
++            if (attacker.me) economy.RefreshShopBoostStats();
+             decimal hit = global::System.Math.Max(1m, (decimal)attacker.cDamFull * skill.damage / 100);
+             if (attacker.me && Focus.Clock < transformedUntil) hit = decimal.Floor(hit * (100m + transformedBonus) / 100m);
+             if (attacker.me && HasCharm(OfflineEconomy.Strength)) hit = decimal.Floor(hit * 250 / 100);
+@@ -1402,6 +1409,7 @@
+             {
+                 return;
+             }
++            economy.RefreshShopBoostStats();
+             float now = LocalTraining.Focus.Clock;
+             if (WaitingForRevive)
+             {
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
+@@ -96,7 +96,7 @@
+                 skill = skill, target = target, origin = origin,
+                 sky = new Vector2Int(TileMap.pxw / 2, Mathf.Max(32, origin.y - 106)),
+                 impact = new Vector2Int(target.x, target.y),
+-                attack = Focus.Clock < transformedUntil ? (long)global::System.Math.Min(long.MaxValue, (decimal)player.cDamFull * (100m + transformedBonus) / 100m) : player.cDamFull, oldPose = player.cf, started = LocalTraining.Focus.Clock
++                attack = Focus.Clock < transformedUntil ? (long)global::System.Math.Min(long.MaxValue, (decimal)economy.AttackBeforeShopRage * (100m + transformedBonus) / 100m) : economy.AttackBeforeShopRage, oldPose = player.cf, started = LocalTraining.Focus.Clock
+             };
+             return true;
+         }
+@@ -216,7 +216,8 @@
+         private static void HitWithImperial(Mob mob, Char player, ImperialCast cast, int percent)
+         {
+             bool critical = player.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < player.cCriticalFull;
+-            decimal normal = global::System.Math.Max(1m, decimal.Floor((decimal)cast.attack * percent / 100));
++            long attack = economy.ShopBoostedAttack(cast.attack);
++            decimal normal = global::System.Math.Max(1m, decimal.Floor((decimal)attack * percent / 100));
+             decimal damage = critical ? decimal.Floor(normal * (200 + economy.CriticalBonus) / 100m) : normal;
+             ApplyLocalHit(mob, cast.skill, player, (long)global::System.Math.Min(long.MaxValue, damage), critical);
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
+@@ -235,6 +235,13 @@
+ 				}
+ 			}
+ 		}
++
++        internal void SetShopBoostHealth(long value)
++        {
++            // Adjust a stat, not incoming damage; Khiên Năng Lượng remains active.
++            currentHealth = pendingHealth = value;
++            GameScr.gI().dHP = value;
++        }
+ 
+ 		public int cMaxEXP;
+ 
+@@ -6650,7 +6657,8 @@
+ 			}
+ 			this.isCrit = isCrit;
+ 			this.isMob = isMob;
+-            if (isMob) HPShow = LocalTraining.MobInjury(this, HPShow, bossSource);
++            HPShow = isMob ? LocalTraining.MobInjury(this, HPShow, bossSource)
++                : LocalTraining.ShopIncomingDamage(this, HPShow);
+             cHP -= HPShow;
+ 			cMP -= MPShow;
+ 			GameScr.gI().isInjureHp = true;
