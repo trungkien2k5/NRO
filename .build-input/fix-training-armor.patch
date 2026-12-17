@@ -1034,3 +1034,1164 @@
  			if (xMount <= GameScr.cmx || xMount >= GameScr.cmx + GameCanvas.w)
  			{
  				return;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -380,7 +380,8 @@
+                 empowered = (counter & 1) != 0;
+                 if (economy.Waiting) player.cHP = 0;
+                 EnterMap(LocalWorldCatalog.GetMap(0), StartX, StartY);
+-                nextTrain=nextTrainSave=0;
++                nextTrain=nextTrainCount=nextTrainSave=trainMoveReadyAt=0;
++                trainMob = null;
+                 disciple = new LocalDisciple(player, CreateSkillTemplates(LocalEarthSkills.LoadDisciple()), economy);
+                 economy.ApplyEquipment();
+                 player.cMP = player.cMPFull;
+@@ -552,6 +553,8 @@
+             Vector2Int point = SafeLanding(map, x, y);
+             lastTrainGround = point;
+             lastTrainMap = map.id;
++            trainMob = null;
++            trainMoveReadyAt = 0;
+             player.currentMovePoint = null;
+             player.isLockMove = player.isFlyUp = false;
+             player.cvx = player.cvy = 0;
+@@ -1780,103 +1783,184 @@
+ 
+         private static bool TrainTarget(Mob m)
+         {
+-            return m != null && m.hp > 0 && !m.isDie && m.status != 0 && actors.Contains(m) && MayAssist(m)
++            return m != null && m.hp > 0 && !m.isDie && m.status > 1 && actors.Contains(m) && MayAssist(m)
+                 && m.x >= 24 && m.x <= TileMap.pxw - 24 && m.y >= 36 && m.y <= TileMap.pxh - 24;
+         }
+ 
+-        private static bool TrainLanding(Mob m, int from, out Vector2Int point)
++        private static bool TrainFooting(int x, int row)
++        {
++            int y = row * 24;
++            if (x < 32 || x > TileMap.pxw - 32 || !Walkable(x, row)) return false;
++            if (TileMap.isInAirMap() && y >= TileMap.pxh - 48) return false;
++            foreach (var portal in currentMap.portals)
++                if (portal.Contains(x, y, 26)) return false;
++            return true;
++        }
++
++        private static Skill TrainSkillAt(Char p, Mob target, int x, int y, float now, long ms,
++            bool ready, bool movement)
++        {
++            Skill choice = null;
++            foreach (Skill sk in GameScr.onScreenSkill)
++            {
++                if (sk?.template == null || (ready && ms - sk.lastTimeUseThisSkill < sk.coolDown)) continue;
++                int id = sk.template.id;
++                bool support = id == 19 || id == 27;
++                if (support && (movement || (id == 19 ? HasShield(p) : now < transformedUntil))) continue;
++                if (id == 24)
++                {
++                    if (!SuperKameHits(x, y, target.x < x ? -1 : 1, TileMap.pxw / 2, target)) continue;
++                }
++                else if (!support && id != 22 &&
++                    (Mathf.Abs(target.x - x) > sk.dx || Mathf.Abs(target.y - y) > sk.dy)) continue;
++                long cost = sk.template.manaUseType == 1
++                    ? (long)((decimal)p.cMPFull * sk.manaUse / 100m)
++                    : sk.template.manaUseType == 2 ? global::System.Math.Max(0L, p.cMP - 1) : sk.manaUse;
++                if (cost > p.cMP || (choice != null && choice.coolDown >= sk.coolDown)) continue;
++                choice = sk;
++            }
++            return choice;
++        }
++
++        private static bool TrainPlan(Char p, Mob target, float now, long ms, out Skill skill,
++            out Vector2Int point)
++        {
++            point = new Vector2Int(p.cx, p.cy);
++            skill = TrainSkillAt(p, target, p.cx, p.cy, now, ms, true, false);
++            if (skill != null) return true; // Do not move into melee range for an in-range attack.
++            bool waitingInRange = TrainSkillAt(p, target, p.cx, p.cy, now, ms, false, true) != null;
++            int side = p.cx <= target.x ? -1 : 1;
++            int best = int.MaxValue;
++            for (int j = 0; j < 3; j++)
++            {
++                int x = target.x + (j == 0 ? side * 21 : j == 1 ? -side * 21 : 0);
++                for (int row = target.y / 24 - 2; row <= target.y / 24 + 4; row++)
++                {
++                    int y = row * 24;
++                    int score = Mathf.Abs(y - target.y) + j * 3;
++                    if (score >= best || (Mathf.Abs(x - p.cx) <= 3 && Mathf.Abs(y - p.cy) <= 3) ||
++                        !TrainFooting(x, row) || TrainSkillAt(p, target, x, y, now, ms, waitingInRange, true) == null) continue;
++                    // If already in range for a cooling skill, only re-position for a ready attack.
++                    point = new Vector2Int(x, y);
++                    best = score;
++                }
++            }
++            return waitingInRange || best < int.MaxValue;
++        }
++
++        private static bool TrainLootLanding(Char p, ItemMap drop, out Vector2Int point)
+         {
+             point = Vector2Int.zero;
+-            int side = from <= m.x ? -1 : 1;
+-            int bestScore = int.MaxValue;
+-            for (int j = 0; j < 3; j++)
+-            {
+-                int x = m.x + (j == 0 ? side * 21 : j == 1 ? -side * 21 : 0);
+-                if (x < 32 || x > TileMap.pxw - 32) continue;
+-                for (int row = m.y / 24 - 1; row <= m.y / 24 + 4; row++)
++            long best = long.MaxValue;
++            for (int dx = -36; dx <= 36; dx += 12)
++            {
++                int x = drop.x + dx;
++                for (int row = (drop.y - 39) / 24; row <= (drop.y + 39) / 24; row++)
+                 {
+                     int y = row * 24;
+-                    if (y < 48 || Mathf.Abs(y - m.y) > 96 || !Walkable(x, row)) continue;
+-                    int score = Mathf.Abs(y - m.y) + j * 3;
+-                    if (score >= bestScore) continue;
+-                    bool gate = false;
+-                    foreach (var portal in currentMap.portals)
+-                        if (portal.Contains(x, y, 26)) { gate = true; break; }
+-                    if (gate) continue;
+-                    bestScore = score;
++                    if (Mathf.Abs(y - drop.y) >= 40 || !TrainFooting(x, row)) continue;
++                    long px = (long)x - p.cx, py = (long)y - p.cy;
++                    long score = px * px + py * py;
++                    if (score >= best) continue;
++                    best = score;
+                     point = new Vector2Int(x, y);
+                 }
+             }
+-            return bestScore < int.MaxValue;
+-        }
+-
+-        private static float nextTrain,nextTrainSave;
++            return best < long.MaxValue;
++        }
++
++        private static bool TrainPickup(Char p, float now)
++        {
++            ItemMap nearest = null;
++            Vector2Int landing = Vector2Int.zero;
++            long distance = long.MaxValue;
++            for (int i = 0; i < GameScr.vItemMap.size(); i++)
++            {
++                if (!(GameScr.vItemMap.elementAt(i) is ItemMap drop) || !economy.CanAutoTakeLoot(drop)) continue;
++                long x = (long)drop.x - p.cx, y = (long)drop.y - p.cy;
++                if (global::System.Math.Abs(x) <= 40 && global::System.Math.Abs(y) < 40)
++                {
++                    if (economy.AutoTakeLoot(drop)) return true;
++                    continue;
++                }
++                long d = x * x + y * y;
++                if (d >= distance || !TrainLootLanding(p, drop, out Vector2Int place)) continue;
++                nearest = drop;
++                landing = place;
++                distance = d;
++            }
++            if (nearest == null) return false;
++            dodge.BlinkForTraining(p, landing, nearest.x >= landing.x ? 1 : -1);
++            trainMoveReadyAt = now + .16f;
++            return true;
++        }
++
++        private static float nextTrain, nextTrainCount, nextTrainSave, trainMoveReadyAt;
++        private static Mob trainMob;
+         private static void TrainTick(float now)
+         {
+-            if (actors.Practicing && economy.Training) { economy.PauseTraining(); return; }
+-            if (!economy.Training || now<nextTrain) return;
+-            nextTrain=now+.25f;
+-            economy.CountTraining();
+-            if (now>=nextTrainSave) { nextTrainSave=now+15; Save(); }
+-            var p=Char.myCharz();
+-            if (!economy.Training || !MenuReady() || GameCanvas.isPointerDown || WaitingForRevive ||
+-                Flying || pendingMap!=null || ImperialCasting || IsDodging(p) || !CanCastImperial(p)) return;
+-            if (p.cHP<p.cHPFull*.45 || p.cMP<p.cMPFull*.18) economy.TryUseQuickBean();
+-            if (runtimeSkill!=null || swordTarget!=null || p.skillPaint!=null || p.currentMovePoint!=null) return;
+-            if (currentMap == null || currentMap.id != TileMap.mapID || now < canTravelAt || p.isTeleport) return;
+-            if (p.mobFocus != null && !TrainTarget(p.mobFocus)) p.mobFocus = null;
+-            Mob best=null;
++            if (actors.Practicing && economy.Training) economy.PauseTraining();
++            if (!economy.Training)
++            {
++                trainMob = null;
++                trainMoveReadyAt = 0;
++                return;
++            }
++            if (now >= nextTrainCount)
++            {
++                nextTrainCount = now + .25f;
++                economy.CountTraining();
++                if (now >= nextTrainSave) { nextTrainSave = now + 15; Save(); }
++            }
++            var p = Char.myCharz();
++            if (!economy.Training || now < nextTrain || now < trainMoveReadyAt || !MenuReady() ||
++                GameCanvas.isPointerDown || WaitingForRevive || Flying || pendingMap != null ||
++                ImperialCasting || IsDodging(p) || !CanCastImperial(p) || p.isLockMove ||
++                GameCanvas.keyHold[1] || GameCanvas.keyHold[3] ||
++                GameCanvas.keyHold[Main.isPC ? 21 : 2] || GameCanvas.keyHold[Main.isPC ? 23 : 4] ||
++                GameCanvas.keyHold[Main.isPC ? 24 : 6]) return;
++            nextTrain = now + .10f;
++            if (p.cHP < p.cHPFull * .45 || p.cMP < p.cMPFull * .18) economy.TryUseQuickBean();
++            if (runtimeSkill != null || swordTarget != null || p.skillPaint != null ||
++                p.isPaintNewSkill || p.dart != null || p.currentMovePoint != null ||
++                currentMap == null || currentMap.id != TileMap.mapID || now < canTravelAt) return;
++            if (!TrainTarget(trainMob)) trainMob = null;
++            if (!TrainTarget(p.mobFocus)) p.mobFocus = null;
++            if (TrainPickup(p, now)) return; // Each real drop stays queued on the map until granted.
++            long ms = mSystem.currentTimeMillis();
++            Skill choice = null;
+             Vector2Int landing = Vector2Int.zero;
+-            long dist=long.MaxValue;
+-            for (int i=0;i<GameScr.vMob.size();i++)
+-            {
+-                if (!(GameScr.vMob.elementAt(i) is Mob m) || !TrainTarget(m)) continue;
+-                long dx=m.x-p.cx, dy=m.y-p.cy;
+-                long range=dx*dx+dy*dy;
+-                if (range >= dist) continue;
+-                Vector2Int next = new Vector2Int(p.cx, p.cy);
+-                if ((Mathf.Abs(m.x-p.cx)>31 || Mathf.Abs(m.y-p.cy)>30) && !TrainLanding(m,p.cx,out next))
+-                {
+-                    if (range > 180L * 180L) continue;
+-                    next = new Vector2Int(p.cx,p.cy);
+-                }
+-                best=m; dist=range; landing=next;
+-            }
+-            if (best==null) return;
+-            long ms=mSystem.currentTimeMillis();
+-            p.charFocus=null;
+-            p.npcFocus=null;
+-            p.itemFocus=null;
+-            p.mobFocus=best;
+-            if (Mathf.Abs(p.cx-landing.x)>3 || Mathf.Abs(p.cy-landing.y)>3)
+-            {
+-                dodge.BlinkToMob(p,best,landing);
+-                return;
+-            }
+-            int x=Mathf.Abs(p.cx-best.x),y=Mathf.Abs(p.cy-best.y);
+-            Skill choice=null;
+-            foreach (Skill sk in GameScr.onScreenSkill)
+-            {
+-                if (sk?.template==null || ms-sk.lastTimeUseThisSkill<sk.coolDown) continue;
+-                int id=sk.template.id;
+-                if ((id==19 && HasShield(p)) || (id==27 && now<transformedUntil)) continue;
+-                if (id!=19 && id!=27 && id!=22 && (x>sk.dx || y>sk.dy)) continue;
+-                long cost=sk.template.manaUseType==1 ? p.cMPFull*sk.manaUse/100 : sk.manaUse;
+-                if (cost>p.cMP || (choice!=null && choice.coolDown>=sk.coolDown)) continue;
+-                choice=sk;
+-            }
+-            p.mobFocus=best;
+-            p.npcFocus=null;
+-            p.charFocus=null;
+-            p.itemFocus=null;
+-            p.cdir=best.x>=p.cx ? 1 : -1;
+-            if (choice==null)
+-            {
+-                // Wait for the next ready skill.
+-                return;
+-            }
+-            p.myskill=choice;
+-            GameScr.gI().doFire(true,true);
++            if (trainMob == null || !TrainPlan(p, trainMob, now, ms, out choice, out landing))
++            {
++                trainMob = null;
++                long nearest = long.MaxValue;
++                for (int i = 0; i < GameScr.vMob.size(); i++)
++                {
++                    if (!(GameScr.vMob.elementAt(i) is Mob m) || !TrainTarget(m)) continue;
++                    long dx = (long)m.x - p.cx, dy = (long)m.y - p.cy;
++                    long distance = dx * dx + dy * dy;
++                    if (distance >= nearest || !TrainPlan(p, m, now, ms, out Skill planned, out Vector2Int place)) continue;
++                    trainMob = m;
++                    nearest = distance;
++                    choice = planned;
++                    landing = place;
++                }
++            }
++            if (trainMob == null) return;
++            p.charFocus = null;
++            p.npcFocus = null;
++            p.itemFocus = null;
++            p.mobFocus = trainMob;
++            if (p.cx != landing.x || p.cy != landing.y)
++            {
++                dodge.BlinkForTraining(p, landing, trainMob.x >= landing.x ? 1 : -1);
++                trainMoveReadyAt = now + .16f;
++                return;
++            }
++            if (choice == null) return; // Keep this target while its reachable skills cool down.
++            p.cdir = trainMob.x >= p.cx ? 1 : -1;
++            p.myskill = choice;
++            GameScr.gI().doFire(true, true, keepPosition: true);
+         }
+ 
+         private static bool SuperKameHits(int originX, int originY, int direction, int length, Mob mob)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+@@ -350,19 +350,42 @@
+             TakeLoot(drop, true);
+         }
+ 
+-        private void TakeLoot(ItemMap drop, bool manual)
++        private int LootBagSlot(short templateId)
++        {
++            Item[] bag = player.arrItemBag;
++            int slot = -1;
++            for (int i = 0; i < bag.Length; i++)
++            {
++                var item = bag[i];
++                if (item == null) { if (slot < 0) slot = i; }
++                else if (IsCrystal(templateId) && item.itemId == -templateId && item.quantity < 999) return i;
++            }
++            return slot;
++        }
++
++        internal bool CanAutoTakeLoot(ItemMap drop) =>
++            drop != null && drop.status != 2 && drop.playerId == player.charID
++            && (IsCrystal(drop.template.id) || IsEquipmentDrop(drop.template.id))
++            && LootBagSlot(drop.template.id) >= 0;
++
++        internal bool AutoTakeLoot(ItemMap drop)
++        {
++            if (!CanAutoTakeLoot(drop) || player.cHP <= 0
++                || global::System.Math.Abs(player.cx - drop.x) > 40 || global::System.Math.Abs(player.cy - drop.y) >= 40
++                || !ReferenceEquals(FindDrop(drop.itemMapID), drop)) return false;
++            return TakeLoot(drop, false);
++        }
++
++        private bool TakeLoot(ItemMap drop, bool manual)
+         {
+             Item[] bag = player.arrItemBag;
+             short templateId = drop.template.id;
+             bool crystal = IsCrystal(templateId);
+-            int slot = crystal
+-                ? Array.FindIndex(bag, item => item != null && item.itemId == -templateId && item.quantity < 999)
+-                : -1;
+-            if (slot < 0) slot = Array.FindIndex(bag, item => item == null);
++            int slot = LootBagSlot(templateId);
+             if (slot < 0)
+             {
+                 if (manual) Message("Hành trang đầy, chưa thể nhặt đồ.");
+-                return;
++                return false;
+             }
+             if (bag[slot] == null)
+             {
+@@ -377,6 +400,7 @@
+             if (player.itemFocus == drop) player.itemFocus = null;
+             LocalTraining.Save();
+             Message("Đã nhặt " + drop.template.name);
++            return true;
+         }
+     }
+ }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDodge.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDodge.cs
+@@ -132,11 +132,10 @@
+         }
+ 
+         private bool trainBlink;
+-        internal void BlinkToMob(Char player,Mob mob,Vector2Int point)
++        internal void BlinkForTraining(Char player, Vector2Int point, int side)
+         {
+             int x=point.x, y=point.y;
+-            if (mob == null || mob.hp <= 0 || mob.isDie || !LocalTraining.Walkable(x,y/24)) return;
+-            int side=mob.x>=x ? 1 : -1;
++            if (!LocalTraining.Walkable(x, y / 24)) return;
+             Halt(player);
+             player.isFlyUp = player.isStartMount = player.isMount = player.isEndMount = false;
+             player.xdis = 0;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -1906,7 +1906,7 @@
+ 			}
+ 		}
+ 
+-		public bool isAttack()
++		public bool isAttack(bool keepPosition = false)
+ 		{
+ 			if (checkClickToBotton(Char.myCharz().charFocus))
+ 			{
+@@ -2028,7 +2028,7 @@
+ 				{
+ 					return true;
+ 				}
+-				if (num4 > num3 && Res.abs(Char.myCharz().cy - Char.myCharz().mobFocus.getY()) > 30 && Char.myCharz().mobFocus.getTemplate().type == 4)
++				if (!keepPosition && num4 > num3 && Res.abs(Char.myCharz().cy - Char.myCharz().mobFocus.getY()) > 30 && Char.myCharz().mobFocus.getTemplate().type == 4)
+ 				{
+ 					Char.myCharz().currentMovePoint = new MovePoint(Char.myCharz().cx + Char.myCharz().cdir, Char.myCharz().mobFocus.getY());
+ 					Char.myCharz().endMovePointCommand = new Command(null, null, 8002, null);
+@@ -2059,7 +2059,7 @@
+ 						flag3 = true;
+ 					}
+ 				}
+-				if (num3 <= num6 && !flag3)
++				if (!keepPosition && num3 <= num6 && !flag3)
+ 				{
+ 					if (Char.myCharz().cx > Char.myCharz().mobFocus.getX())
+ 					{
+@@ -3714,7 +3714,7 @@
+ 			}
+ 		}
+ 
+-		public void doFire(bool isFireByShortCut, bool skipWaypoint)
++		public void doFire(bool isFireByShortCut, bool skipWaypoint, bool keepPosition = false)
+ 		{
+             if (LocalTraining.TeleportSwordCasting) return;
+ 			tam++;
+@@ -3747,7 +3747,7 @@
+ 						Char.myCharz().useSkillNotFocus();
+ 					}
+ 				}
+-				else if (isAttack())
++				else if (isAttack(keepPosition))
+ 				{
+ 					if (Char.myCharz().isUseChargeSkill() && Char.myCharz().focusToAttack())
+ 					{
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -22,6 +22,7 @@
+             internal string warningName;
+             internal bool plasma;
+             internal int shape;
++            internal int normalBossSkill; // 0 = existing special, 1 = Kame, 2 = Atomic.
+             internal uint fxSeed;
+             internal float blastTime = float.NegativeInfinity;
+             internal string nextPhase;
+@@ -699,6 +700,7 @@
+ 
+         private static void BeginWarning(Actor actor, Char target, float now)
+         {
++            actor.normalBossSkill = 0;
+             Mob mob = actor.mob;
+             uint seed = SpecialSeed(actor);
+             string key = actor.boss?.key;
+@@ -742,10 +744,33 @@
+             StopAttack(mob);
+         }
+ 
++        private static void BeginBossNormal(Actor actor, Char target, LocalWorldCatalog.BossAttack attack,
++            int range, long rawDamage, float now)
++        {
++            Mob mob = actor.mob;
++            uint seed = SpecialSeed(actor) ^ (uint)(attack != null ? attack.id : actor.attackIndex);
++            int side = target.cx >= mob.x ? 1 : -1;
++            bool beam = global::System.Math.Abs(target.cy - mob.y) <= 24 && (seed & 1u) == 0;
++            actor.normalBossSkill = beam ? 1 : 2;
++            actor.plasma = false;
++            actor.shape = 0;
++            actor.fxSeed = seed;
++            actor.blastTime = float.NegativeInfinity;
++            actor.warningDamage = rawDamage;
++            actor.warningDuration = beam ? .68f : .78f;
++            actor.warningUntil = now + actor.warningDuration;
++            actor.warningArea = beam
++                ? new RectInt(side > 0 ? mob.x : mob.x - range, mob.y - 31, range + 1, 60)
++                : new RectInt(target.cx - 34, target.cy - 41, 69, 56);
++            actor.warningName = (actor.boss?.name ?? mob.getTemplate().name) + (beam ? " - Kame" : " - Atomic");
++            StopAttack(mob);
++        }
++
+         private static void ResolveWarning(Actor actor, float now)
+         {
+             Mob mob = actor.mob;
+-            if (mob.hp <= 0 || mob.blindEff || mob.isFreez || actor.target == null || now < actor.sleepUntil)
++            if (mob.hp <= 0 || mob.blindEff || mob.isFreez || actor.target == null || now < actor.sleepUntil
++                || (actor.normalBossSkill != 0 && (mob.sleepEff || mob.isMafuba)))
+             {
+                 actor.warningUntil = 0f;
+                 return;
+@@ -753,12 +778,22 @@
+             if (now < actor.warningUntil) return;
+             float impactAt = actor.warningUntil;
+             actor.warningUntil = 0f;
+-            actor.nextAttack = global::System.Math.Max(actor.nextAttack, now + 1.2f);
++            actor.nextAttack = global::System.Math.Max(actor.nextAttack, now + (actor.normalBossSkill == 0 ? 1.2f : .28f));
+ 
+             Char player = Char.myCharz();
+             Char other = actor.target;
+             if (mob is LocalSpriteMob sprite) sprite.Attack(other.cHP > 0 ? other : player);
+             RectInt area = actor.warningArea;
++            if (actor.normalBossSkill != 0)
++            {
++                actor.blastTime = now;
++                if (other == player)
++                {
++                    if (!LocalTraining.TryPerfectBossDodge(player, impactAt, area, null)) HitWarning(actor, player);
++                }
++                else if (GameScr.vCharInMap.contains(other)) HitWarning(actor, other);
++                return;
++            }
+             bool dodged = LocalTraining.TryPerfectBossDodge(player, impactAt, area, actor.plasma ? (int?)mob.x : null);
+             if (actor.boss?.key=="ARU_TRAINER")
+             {
+@@ -799,7 +834,29 @@
+                 RectInt z = a.warningArea;
+                 Rect bounds = new Rect(z.x + offset.x, z.y + offset.y, z.width, z.height);
+                 if (bounds.xMax < -55 || bounds.xMin > GameCanvas.w + 55 || bounds.yMax < -80 || bounds.yMin > GameCanvas.h + 80) continue;
++                if (a.normalBossSkill == 1)
++                {
++                    float beamSide = z.x >= a.mob.x ? 1f : -1f;
++                    var end = new Vector2(beamSide > 0 ? bounds.xMax : bounds.xMin, source.y);
++                    ImperialSwordVisual.Plasma(source, end, age, .37f, false, mGraphics.zoomLevel, now);
++                    if (!charging && age < .27f)
++                    {
++                        float opacity = 1f - age / .27f;
++                        int edge = beamSide > 0 ? a.mob.x : z.x;
++                        int length = global::System.Math.Max(1, (int)Mathf.Abs(end.x - source.x));
++                        g.setColor(0x168EEA, opacity * .52f);
++                        g.fillRect(edge, a.mob.y - 27, length, 14);
++                        g.setColor(0xD9FBFF, opacity);
++                        g.fillRect(edge, a.mob.y - 22, length, 4);
++                    }
++                    continue;
++                }
+                 ImperialSwordVisual.BossSkill(bounds, source, a.shape, a.fxSeed, age, a.warningDuration, mGraphics.zoomLevel);
++                if (a.normalBossSkill == 2)
++                {
++                    ImperialSwordVisual.Plasma(source, target, age, .4f, false, mGraphics.zoomLevel, now);
++                    continue;
++                }
+                 if (!a.plasma) continue;
+                 float side = target.x < source.x ? -1 : 1;
+                 float gap = Mathf.Min(24, Mathf.Abs(target.x - source.x) * .32f);
+@@ -1067,7 +1124,7 @@
+                     BeginWarning(actor, target, now);
+                     continue;
+                 }
+-                if (actor.damage <= 0) continue;
++                if (actor.damage <= 0 || (mob.isBoss && (mob.sleepEff || mob.isMafuba))) continue;
+                 LocalWorldCatalog.BossAttack attack = null;
+                 if (actor.boss != null && actor.boss.attacks.Length > 0)
+                 {
+@@ -1081,7 +1138,12 @@
+                 actor.nextAttack = now + (attack != null ? attack.cooldown / 1000f : 1.8f);
+                 actor.attackIndex++;
+                 long raw = attack == null ? actor.damage : global::System.Math.Max(1L, actor.damage * attack.damage / 100);
+-                if (target.me && !mob.isBoss && mob.levelBoss > 0 && LocalTraining.HasCharm(OfflineEconomy.Prestige))
++                if (mob.isBoss)
++                {
++                    BeginBossNormal(actor, target, attack, range, raw, now);
++                    continue;
++                }
++                if (target.me && mob.levelBoss > 0 && LocalTraining.HasCharm(OfflineEconomy.Prestige))
+                     raw = global::System.Math.Max(1, raw / 2);
+                 mob.dame = LocalTraining.DungeonIncoming(global::System.Math.Max(1L, raw - target.cDefull));
+                 if (actor.fixedSprite)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSword.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSword.cs
+@@ -21,7 +21,7 @@
+             internal int map, direction, oldDirection, oldPose;
+             internal Vector2Int origin, approach, behind;
+             internal float started;
+-            internal bool hit;
++            internal bool hit, stationary;
+         }
+ 
+         private static TeleportSwordCast teleportSword;
+@@ -63,13 +63,16 @@
+                 return true;
+             }
+             int direction = target.x >= player.cx ? 1 : -1;
+-            if (!TrySwordLanding(target, direction, out Vector2Int behind))
+-            {
+-                direction = -direction;
+-                if (!TrySwordLanding(target, direction, out behind))
++            Vector2Int origin = new Vector2Int(player.cx, player.cy);
++            bool stationary = false;
++            if (!TrySwordRoute(target, direction, out Vector2Int approach, out Vector2Int behind))
++            {
++                if (TrySwordRoute(target, -direction, out approach, out behind)) direction = -direction;
++                else
+                 {
+-                    OfflineEconomy.Message("Không có chỗ đáp an toàn phía sau mục tiêu.");
+-                    return true;
++                    // Tight space is still a valid cast: keep the original location and the original target.
++                    stationary = true;
++                    approach = behind = origin;
+                 }
+             }
+             long cost = skill.template.manaUseType == 1 ? player.cMPFull * skill.manaUse / 100 : skill.manaUse;
+@@ -100,12 +103,28 @@
+             teleportSword = new TeleportSwordCast
+             {
+                 player = player, target = target, skill = skill, map = TileMap.mapID, direction = direction,
+-                oldDirection = player.cdir, oldPose = player.cf, origin = new Vector2Int(player.cx, player.cy),
+-                approach = new Vector2Int(Mathf.Clamp(target.x - direction * 18, 16, TileMap.pxw - 16), target.y),
+-                behind = behind, started = Focus.Clock
++                oldDirection = player.cdir, oldPose = player.cf, origin = origin,
++                approach = approach, behind = behind, stationary = stationary, started = Focus.Clock
+             };
+             player.cdir = direction;
+             return true;
++        }
++
++        private static bool SafeSwordFooting(int x, int y, int row)
++        {
++            if (x < 16 || x > TileMap.pxw - 16 || !Walkable(x, row)) return false;
++            foreach (var portal in currentMap.portals)
++                if (portal.Contains(x, y, 24)) return false;
++            return true;
++        }
++
++        private static bool TrySwordRoute(Mob target, int direction, out Vector2Int approach, out Vector2Int behind)
++        {
++            int x = target.x - direction * 18, y = target.y;
++            int row = (y + 12) / 24;
++            approach = new Vector2Int(x, y);
++            behind = Vector2Int.zero;
++            return SafeSwordFooting(x, y, row) && TrySwordLanding(target, direction, out behind);
+         }
+ 
+         private static bool TrySwordLanding(Mob target, int direction, out Vector2Int position)
+@@ -120,11 +139,7 @@
+                 {
+                     int y = row * 24;
+                     int score = offset + 2 * Mathf.Abs(y - target.y);
+-                    if (score >= best || !Walkable(x, row)) continue;
+-                    bool gate = false;
+-                    foreach (var portal in currentMap.portals)
+-                        if (portal.Contains(x, y, 24)) { gate = true; break; }
+-                    if (gate) continue;
++                    if (score >= best || !SafeSwordFooting(x, y, row)) continue;
+                     best = score;
+                     position = new Vector2Int(x, y);
+                 }
+@@ -160,25 +175,28 @@
+             }
+ 
+             float age = now - cast.started;
+-            if (age < SwordTeleportAt)
+-                MoveTeleportSword(player, cast.origin, cast.origin, 1f);
+-            else if (age < SwordWalkAt)
+-                MoveTeleportSword(player, cast.approach, cast.approach, 1f); // instantaneous jump, then hold for the swing
+-            else if (age < SwordBehindAt)
+-                MoveTeleportSword(player, cast.approach, cast.behind, SwordWalkProgress(age));
+-            else
+-                MoveTeleportSword(player, cast.behind, cast.behind, 1f);
++            if (!cast.stationary)
++            {
++                if (age < SwordTeleportAt)
++                    MoveTeleportSword(player, cast.origin, cast.origin, 1f);
++                else if (age < SwordWalkAt)
++                    MoveTeleportSword(player, cast.approach, cast.approach, 1f); // instantaneous jump, then hold for the swing
++                else if (age < SwordBehindAt)
++                    MoveTeleportSword(player, cast.approach, cast.behind, SwordWalkProgress(age));
++                else
++                    MoveTeleportSword(player, cast.behind, cast.behind, 1f);
++            }
+ 
+             if (age >= SwordSwingAt && age < SwordSwingEnd)
+                 player.cf = 9 + Mathf.Min(2, (int)((age - SwordSwingAt) * 3f / (SwordSwingEnd - SwordSwingAt)));
+-            else if (age >= SwordWalkAt && age < SwordBehindAt)
++            else if (!cast.stationary && age >= SwordWalkAt && age < SwordBehindAt)
+                 player.cf = 2 + (int)((age - SwordWalkAt) / (SwordWalkStep / 2f)) % 5;
+             else
+                 player.cf = 0;
+ 
+             if (!cast.hit && age >= SwordImpactAt)
+             {
+-                cast.hit = true; // Already behind; late ticks and rendering callbacks cannot reapply the cut.
++                cast.hit = true; // Late ticks and rendering callbacks cannot reapply the cut.
+                 economy.RefreshShopBoostStats();
+                 bool critical = player.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < player.cCriticalFull;
+                 ApplyLocalHit(cast.target, cast.skill, player, TeleportSwordStrike(player.cDamFull, critical), critical, teleportSwordHit: true);
+@@ -193,12 +211,15 @@
+             teleportSword = null;
+             if (cast.map != TileMap.mapID || !ReferenceEquals(cast.player, Char.myCharz())) return;
+             Char player = cast.player;
+-            Vector2Int safe = land ? cast.behind : cast.origin;
+-            MoveTeleportSword(player, safe, safe, 1f);
++            if (!cast.stationary)
++            {
++                Vector2Int safe = land ? cast.behind : cast.origin;
++                MoveTeleportSword(player, safe, safe, 1f);
++            }
+             if (player.cHP > 0 && !player.isDie)
+             {
+                 player.cf = cast.oldPose;
+-                player.cdir = land ? cast.direction : cast.oldDirection;
++                player.cdir = land && !cast.stationary ? cast.direction : cast.oldDirection;
+             }
+             player.cvx = player.cvy = 0;
+             GameCanvas.clearAllPointerEvent();
+@@ -229,7 +250,8 @@
+             TeleportSwordCast cast = teleportSword;
+             bool cinematic = cast != null && cast.map == TileMap.mapID;
+             if (cinematic)
+-                LocalTeleportSwordVisual.Paint(graphics, cast.player, cast.target, Focus.Clock - cast.started, cast.direction, cast.hit);
++                LocalTeleportSwordVisual.Paint(graphics, cast.player, cast.target, Focus.Clock - cast.started,
++                    cast.direction, cast.hit, cast.stationary);
+             if (teleportSwordDamage > 0 && teleportSwordDamageMap == TileMap.mapID)
+                 LocalTeleportSwordVisual.PaintDamage(graphics, Focus.Clock - teleportSwordDamageAt, teleportSwordDamageX,
+                     teleportSwordDamageY, teleportSwordDamage, teleportSwordCritical, cinematic);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs
+@@ -10,6 +10,7 @@
+         private const float WalkAt = LocalTraining.SwordWalkAt, Behind = LocalTraining.SwordBehindAt;
+         private const float SlashAt = LocalTraining.SwordImpactAt, RestoreStart = LocalTraining.SwordFadeAt, Restore = LocalTraining.SwordRestoreAt;
+         private static readonly int[] Pearl = { 0xFC5F9B, 0xFF905E, 0xFFE9AC, 0xF6FFF8, 0x8CFFE6, 0x8FBCFF, 0xD39BFF, 0xF77EC8 };
++        private static readonly float[] LightningJags = { 0, -8, 6, -10, 4, -6, 8, -8, 4, -5, 0 };
+         private static Texture2D seaAtlas, lienAtlas, walkAtlas;
+         private static bool seaLoaded, lienLoaded, walkLoaded;
+         private static int targetScreenX, targetScreenY;
+@@ -106,7 +107,7 @@
+             finally { GUI.color = previous; }
+         }
+ 
+-        internal static void Paint(mGraphics g, Char player, Mob target, float age, int direction, bool impactConfirmed = true)
++        internal static void Paint(mGraphics g, Char player, Mob target, float age, int direction, bool impactConfirmed = true, bool stationary = false)
+         {
+             var brush = new Brush(g);
+             if (player == null || target == null || age < 0f || age >= Restore) return;
+@@ -128,12 +129,13 @@
+             int approach = Mathf.RoundToInt(w * .078f), behind = Mathf.RoundToInt(w * .13f);
+             float walk = Mathf.InverseLerp(WalkAt, Behind, age);
+             float pace = walk * 5f;
+-            bool crossing = age >= WalkAt && age < Behind;
++            bool crossing = !stationary && age >= WalkAt && age < Behind;
+             float coast = LocalTraining.SwordWalkProgress(age);
+-            int heroX = age < Appear ? foeX - dir * spread :
++            int heroX = stationary || age < Appear ? foeX - dir * spread :
+                 foeX + dir * Mathf.RoundToInt(Mathf.Lerp(-approach, behind, coast));
+-            int heroY = surface - Mathf.RoundToInt(7f * Mathf.Sin(walk * Mathf.PI) +
+-                (crossing ? 1.4f * Mathf.Abs(Mathf.Sin(pace * Mathf.PI)) : 0f));
++            int heroY = crossing ? surface - Mathf.RoundToInt(7f * Mathf.Sin(walk * Mathf.PI) +
++                1.4f * Mathf.Abs(Mathf.Sin(pace * Mathf.PI))) : surface;
++            int slashX = stationary ? heroX : foeX;
+ 
+             // Fade the map through black so no other actor ever shows through once the sea enters.
+             brush.setColor(0x000208, Ease(0f, .25f, age));
+@@ -157,11 +159,11 @@
+                 // Ripple highlights are screen-space and never mutate actor poses or transforms.
+                 int mark = crossing ? Mathf.Min(4, Mathf.FloorToInt(pace)) : 0;
+                 float sinceStep = crossing ? (pace - mark) * (Behind - WalkAt) / 5f : -1f;
+-                if (impactConfirmed) PaintRipples(g, foeX, surface, age - SlashAt - .12f, 1.18f);
++                if (impactConfirmed) PaintRipples(g, slashX, surface, age - SlashAt - .12f, 1.18f);
+                 PaintRipples(g, heroX, heroY, sinceStep, .75f);
+-                PaintRipples(g, foeX - approach * dir, surface, age - Appear, .88f);
+-                if (impactConfirmed) PaintSlash(g, foeX, surface, dir, age - SlashAt, true);
+-                bool visibleHero = age < .52f || age >= Appear;
++                if (!stationary) PaintRipples(g, foeX - approach * dir, surface, age - Appear, .88f);
++                if (impactConfirmed) PaintSlash(g, slashX, surface, dir, age - SlashAt, true);
++                bool visibleHero = stationary || age < .52f || age >= Appear;
+                 bool swing = age >= SwingAt && age < SwingEnd;
+                 int step = crossing ? Mathf.FloorToInt(pace * 4f) % 4 : 0;
+                 int strike = swing ? Mathf.Min(3, Mathf.FloorToInt(Ease(SwingAt, SwingEnd, age) * 4f)) : 0;
+@@ -175,7 +177,8 @@
+                 if (visibleHero && (heroX - foeX) * dir >= 0)
+                     PaintCaster(g, player, heroX, heroY, dir, pose, atlasPose, crossing ? step : -1);
+ 
+-                if (age >= Appear && age < Behind + .15f)
++                const float BladeGone = Behind + .15f; // Fully dissolved before the delayed strike.
++                if (age >= Appear && age < BladeGone)
+                 {
+                     float wrist = Ease(SwingAt, SwingEnd, age) *
+                         (1f - Ease(SwingEnd, WalkAt, age));
+@@ -186,9 +189,9 @@
+                         brush.setColor(0xBDE6FF, cue * .32f);
+                         brush.drawLine(handX + dir * 13, handY - 16, handX + dir * 27, handY + 3);
+                     }
+-                    PaintBlade(g, handX, handY, dir, wrist, 1f - Ease(Behind, Behind + .15f, age));
++                    PaintBlade(g, handX, handY, dir, wrist, Ease(SwingEnd, BladeGone, age), age);
+                 }
+-                if (impactConfirmed) PaintSlash(g, foeX, surface, dir, age - SlashAt, false);
++                if (impactConfirmed) PaintSlash(g, slashX, surface, dir, age - SlashAt, false);
+             }
+             if (age >= RestoreStart)
+             {
+@@ -336,19 +339,70 @@
+             }
+         }
+ 
+-        private static void PaintBlade(mGraphics g, int x, int y, int dir, float swing, float opacity)
++        private static void PaintBlade(mGraphics g, int x, int y, int dir, float swing, float dissolve, float age)
+         {
++            // Procedural jade jian: tapered double edges, antique-gold guard and an ink-red silk tassel.
++            // The tip evaporates first. The bounded flecks are driven by cast age, never by game RNG.
+             var brush = new Brush(g);
+-            int endX = x + dir * Mathf.RoundToInt(Mathf.Lerp(24f, 32f, swing));
+-            int endY = y + Mathf.RoundToInt(Mathf.Lerp(-20f, 5f, swing));
+-            brush.setColor(0x0B1D34, opacity);
+-            for (int i = -2; i <= 2; i++) brush.drawLine(x - dir * 4, y + i + 2, endX, endY + i);
+-            brush.setColor(0x98DDFF, opacity);
+-            brush.drawLine(x, y + 1, endX, endY + 1);
+-            brush.setColor(0xFAFDFF, opacity);
+-            brush.drawLine(x, y, endX, endY);
+-            brush.setColor(0xC9F6FF, opacity);
+-            brush.drawLine(x + dir * 2, y - 4, x - dir, y + 4);
++            float dx = dir * Mathf.Lerp(25f, 37f, swing), dy = Mathf.Lerp(-29f, 7f, swing);
++            float length = Mathf.Sqrt(dx * dx + dy * dy);
++            float ux = dx / length, uy = dy / length, nx = -uy, ny = ux;
++            int X(float a, float b) => x + Mathf.RoundToInt(ux * a + nx * b);
++            int Y(float a, float b) => y + Mathf.RoundToInt(uy * a + ny * b);
++            void Line(float a, float b, float c, float d, float width = 1f)
++                => brush.drawLine(X(a, b), Y(a, b), X(c, d), Y(c, d), width);
++            float fade = 1f - dissolve, reach = length * (1f - dissolve * .79f);
++            float gripFade = 1f - Mathf.InverseLerp(.52f, 1f, dissolve);
++            float shoulder = reach * .79f;
++            brush.setColor(0x0C5965, fade * .42f);
++            Line(0, 0, reach, 0, 8f);
++            brush.setColor(0x102332, fade);
++            Line(0, 0, shoulder, 0, 6f);
++            brush.setColor(0x69C5AD, fade);
++            Line(1, 0, shoulder, -.6f, 4f);
++            Line(shoulder, -.6f, reach, 0, 2f);
++            brush.setColor(0xDBFFF0, fade);
++            Line(2, -1.9f, shoulder, -1.6f);
++            Line(shoulder, -1.6f, reach, 0);
++            brush.setColor(0xEDFBD2, fade * .90f);
++            Line(2, 1.5f, shoulder, 1.3f);
++            Line(shoulder, 1.3f, reach, 0);
++            brush.setColor(0x377F81, fade);
++            Line(4, 0, shoulder * .91f, .3f);
++            for (int i = 0; i < 3; i++)
++            {
++                float at = 6f + i * 4f;
++                if (at > reach * .66f) break;
++                brush.setColor(0xF7E8AC, fade * (.5f + .35f * Mathf.Sin(age * 9f - i)));
++                Line(at, -1f, at + 2f, 0f);
++            }
++            brush.setColor(0x261822, gripFade);
++            Line(-10, 0, .8f, 0, 4f);
++            brush.setColor(0xD39D56, gripFade);
++            Line(-3, -5.5f, -1, 0, 2.8f);
++            Line(-1, 0, -3, 5.5f, 2.8f);
++            Line(-10, -1.6f, -10, 1.6f, 2f);
++            brush.setColor(0xFFF3BA, gripFade);
++            Line(-3, -5.5f, .2f, -2.4f);
++            Line(.2f, 2.4f, -3, 5.5f);
++            brush.setColor(0x8EE5BC, gripFade);
++            Line(-1.4f, 0, .8f, 0, 2f);
++            int tasselX = X(-10, 0), tasselY = Y(-10, 0);
++            int flick = dir * Mathf.RoundToInt(3f + 4f * Mathf.Sin(age * 8f));
++            brush.setColor(0xCF6080, gripFade * .78f);
++            brush.drawLine(tasselX, tasselY, tasselX - flick, tasselY + 5, 1.7f);
++            brush.drawLine(tasselX - flick, tasselY + 5, tasselX - flick - 2 * dir, tasselY + 9);
++            for (int i = 0; i < 8 && dissolve > 0f; i++)
++            {
++                float seed = (i + 1) / 9f;
++                float p = Mathf.InverseLerp(seed * .72f, seed * .72f + .36f, dissolve);
++                if (p <= 0f || p >= 1f) continue;
++                float a = length * (1f - seed * .84f);
++                int px = X(a, 0) - dir * Mathf.RoundToInt((7f + 9f * seed) * p);
++                int py = Y(a, 0) - Mathf.RoundToInt(p * (12f + (i % 3) * 4));
++                brush.setColor(i % 3 == 0 ? 0xFFE9B0 : 0x98FFE3, Mathf.Sin(p * Mathf.PI) * fade);
++                brush.drawLine(px, py, px + dir * 2, py + 1);
++            }
+         }
+ 
+         private static float Ease(float from, float to, float t)
+@@ -368,16 +422,18 @@
+                 | Mathf.RoundToInt(Mathf.Lerp(a & 255, b & 255, t));
+         }
+ 
+-        private static void CutPoint(int x, int surface, int dir, float u, float age, bool reflected, out int px, out int py)
++        private static void LightningPoint(int x, int surface, int dir, int index, float age, bool reflected, out int px, out int py)
+         {
+-            float arc = (u - .52f) * (u - .52f);
+-            float width = GameCanvas.w / 320f, height = GameCanvas.h / 240f;
+-            float offsetX = (-62f + 132f * u) * width;
+-            float offsetY = (24f - 85f * u + 54f * arc) * height;
++            float u = index / (float)(LightningJags.Length - 1);
++            float jag = LightningJags[index];
++            if (index > 0 && index < LightningJags.Length - 1)
++                jag += 2.6f * Mathf.Sin(age * 34f + index * 2.4f);
++            float offsetX = (-59f + 122f * u + jag * .33f) * GameCanvas.w / 320f;
++            float offsetY = (16f - 90f * u + jag) * GameCanvas.h / 240f;
+             if (reflected)
+             {
+-                offsetX += 2.5f * Mathf.Sin(u * 58f + age * 12f);
+-                offsetY = Mathf.Abs(offsetY) * .43f + 5f + 1.8f * Mathf.Sin(u * 43f - age * 8f);
++                offsetX += 2f * Mathf.Sin(age * 16f + index * 2.6f);
++                offsetY = Mathf.Abs(offsetY) * .39f + 5f + Mathf.Sin(age * 15f + index);
+             }
+             px = x + Mathf.RoundToInt(dir * offsetX);
+             py = surface + Mathf.RoundToInt(offsetY);
+@@ -385,41 +441,54 @@
+ 
+         private static void PaintSlash(mGraphics g, int x, int surface, int dir, float age, bool reflected)
+         {
++            if (age < 0f || age >= 1.04f) return;
+             var brush = new Brush(g);
+-            if (age < 0f || age >= 1.02f) return;
+-            float decay = 1f - Ease(.20f, .98f, age);
+-            const int segments = 30;
+-            int goal = Mathf.Max(1, Mathf.RoundToInt(segments * Ease(0f, .105f, age)));
+-            CutPoint(x, surface, dir, 0f, age, reflected, out int sx, out int sy);
++            float decay = 1f - Ease(.16f, 1.04f, age);
++            int segments = LightningJags.Length - 1;
++            int goal = Mathf.Max(1, Mathf.RoundToInt(segments * Mathf.InverseLerp(0f, .12f, age)));
++            LightningPoint(x, surface, dir, 0, age, reflected, out int sx, out int sy);
+             for (int i = 1; i <= goal; i++)
+             {
+                 float u = i / (float)segments;
+-                CutPoint(x, surface, dir, u, age, reflected, out int qx, out int qy);
++                LightningPoint(x, surface, dir, i, age, reflected, out int qx, out int qy);
++                float pulse = .80f + .20f * Mathf.Cos(i * .9f - age * 30f);
+                 float mid = Mathf.Sin(u * Mathf.PI);
+-                float a = decay * (.30f + .70f * mid);
+-                int color = ColorAt(u);
++                float a = decay * (.58f + .42f * mid) * pulse;
++                int color = ColorAt(Mathf.Clamp01(u + .10f * Mathf.Sin(age * 10f)));
+                 if (reflected)
+                 {
+-                    brush.setColor(color, a * .26f);
+-                    brush.drawLine(sx, sy, qx, qy);
+-                    brush.drawLine(sx, sy + 2, qx, qy + 2);
++                    brush.setColor(color, a * .21f);
++                    brush.drawLine(sx, sy, qx, qy, 2.3f);
++                    brush.setColor(0xD2FAF5, a * .16f);
++                    brush.drawLine(sx, sy + 1, qx, qy + 1);
+                 }
+                 else
+                 {
+-                    brush.setColor(color, a * .18f);
+-                    brush.drawLine(sx, sy, qx, qy, 3f + 8f * mid);
+-                    brush.setColor(color, a * .28f);
+-                    brush.drawLine(sx, sy, qx, qy, 2f + 3f * mid);
+-                    brush.setColor(color, a * .91f);
+-                    brush.drawLine(sx, sy - 1, qx, qy - 1);
+-                    brush.drawLine(sx, sy + 1, qx, qy + 1);
+-                    brush.setColor(0xFFFAF1, a * .95f);
+-                    brush.drawLine(sx, sy, qx, qy);
+-                    if (i % 3 == 0 && age > .08f)
++                    brush.setColor(color, a * .17f);
++                    brush.drawLine(sx, sy, qx, qy, 6f + 6f * mid);
++                    brush.setColor(color, a * .74f);
++                    brush.drawLine(sx, sy, qx, qy, 2f + 2f * mid);
++                    brush.setColor(0xFFF9EC, a * .97f);
++                    brush.drawLine(sx, sy, qx, qy, 1f + .48f * mid);
++                    if (i >= 2 && i <= 8 && i % 2 == 0 && age >= .06f)
+                     {
+-                        int r = Mathf.RoundToInt(20f * age);
+-                        brush.setColor(color, a * .60f);
+-                        brush.drawLine(qx, qy + r, qx + dir * (i % 5 - 2), qy + r + 2);
++                        int side = i % 4 == 0 ? 1 : -1;
++                        int bend = Mathf.RoundToInt(3f * Mathf.Sin(age * 38f + i));
++                        float arm = Ease(.06f, .20f, age);
++                        int bx = qx + dir * Mathf.RoundToInt(8f * arm);
++                        int by = qy + side * Mathf.RoundToInt((9f + bend) * arm);
++                        int tx = bx + dir * Mathf.RoundToInt((10f + bend) * arm);
++                        int ty = by + side * Mathf.RoundToInt(6f * arm);
++                        brush.setColor(color, a * .53f);
++                        brush.drawLine(qx, qy, bx, by, 3f);
++                        brush.drawLine(bx, by, tx, ty, 2f);
++                        brush.setColor(0xF4FEFC, a * .72f);
++                        brush.drawLine(qx, qy, bx, by);
++                        brush.drawLine(bx, by, tx, ty);
++                        brush.drawLine(bx, by, bx - dir * 5, by + side * 4);
++                        int arc = Mathf.RoundToInt(22f * age);
++                        brush.setColor(color, a * .64f);
++                        brush.fillRect(tx + dir * (4 + arc), ty + side * arc, 2, 2);
+                     }
+                 }
+                 sx = qx; sy = qy;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1435,7 +1435,8 @@
+             }
+             if (target.isBoss && !attacker.me && !MayAssist(target)) return;
+             MarkMeleeAura(attacker, skill);
+-            long damage = imperialHit ?? CalculateLocalDamage(attacker, skill);
++            bool critical = imperialCritical;
++            long damage = imperialHit ?? CalculateLocalDamage(attacker, skill, out critical);
+             if (WaitingForRevive) return;
+             if (attacker.me && empowered && !teleportSwordHit && damage > 0)
+             {
+@@ -1454,7 +1455,8 @@
+             target.updateHp_bar();
+             if (teleportSwordHit) ShowTeleportSwordDamage(target, damage, imperialCritical);
+             else if (imperialHit.HasValue) ShowImperialDamage(target, damage, imperialCritical);
+-            else GameScr.startFlyText(damage.ToString(), target.x, target.y - target.h, 0, -1, 2);
++            else GameScr.startFlyText(damage.ToString(), target.x, target.y - target.h, 0, -1,
++                critical ? mFont.FATAL : mFont.GREEN);
+             if (actors.RecordDrill(target,attacker,damageDealt)) return;
+             actors.RegisterHit(target, attacker, target.hp == 0);
+             if (target.hp > 0)
+@@ -1508,14 +1510,15 @@
+             disciple?.GainPower(gain);
+         }
+ 
+-        private static long CalculateLocalDamage(Char attacker, Skill skill)
++        private static long CalculateLocalDamage(Char attacker, Skill skill, out bool critical)
+         {
+             if (attacker.me) economy.RefreshShopBoostStats();
+             decimal hit = global::System.Math.Max(1m, (decimal)attacker.cDamFull * skill.damage / 100);
+             if (attacker.me && Focus.Clock < transformedUntil) hit = decimal.Floor(hit * (100m + transformedBonus) / 100m);
+             if (attacker.me && HasCharm(OfflineEconomy.Strength)) hit = decimal.Floor(hit * 250 / 100);
+             if (disciple?.IsDisciple(attacker) == true && HasCharm(OfflineEconomy.DiscipleCharm)) hit *= 2;
+-            if (attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < attacker.cCriticalFull)
++            critical = attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < attacker.cCriticalFull;
++            if (critical)
+                 hit = decimal.Floor(hit * (200 + (attacker.me ? economy.CriticalBonus : (attacker.hongDisciple ? 100 : 0))) / 100);
+             return (long)global::System.Math.Min(long.MaxValue, hit);
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/mSystem.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/mSystem.cs
+@@ -279,11 +279,13 @@
+ 					}
+ 					else if (GameScr.flyTextColor[i] == mFont.FATAL)
+ 					{
+-						mFont.bigNumber_yellow.drawStringBorder(g, GameScr.flyTextString[i], GameScr.flyTextX[i], GameScr.flyTextY[i], mFont.CENTER, mFont.bigNumber_black);
++						mFont.PaintCriticalDamage(GameScr.flyTextString[i], GameScr.flyTextX[i] + g.getTranslateX(),
++							GameScr.flyTextY[i] + g.getTranslateY(), mGraphics.zoomLevel);
+ 					}
+ 					else if (GameScr.flyTextColor[i] == mFont.FATAL_ME)
+ 					{
+-						mFont.bigNumber_green.drawStringBorder(g, GameScr.flyTextString[i], GameScr.flyTextX[i], GameScr.flyTextY[i], mFont.CENTER, mFont.bigNumber_black);
++						mFont.PaintCriticalDamage(GameScr.flyTextString[i], GameScr.flyTextX[i] + g.getTranslateX(),
++							GameScr.flyTextY[i] + g.getTranslateY(), mGraphics.zoomLevel);
+ 					}
+ 					else if (GameScr.flyTextColor[i] == mFont.MISS)
+ 					{
+--- a/Assets/Scripts/Assembly-CSharp/Game1/mFont.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/mFont.cs
+@@ -452,6 +452,59 @@
+ 			}
+ 		}
+ 
++		private static GUIStyle criticalDamageStyle;
++		private static readonly GUIContent criticalDamageContent = new GUIContent();
++
++		// Use native font-size rasterization rather than magnifying small bitmap digits.
++		internal static void PaintCriticalDamage(string digits, float x, float y, int zoom, float opacity = 1f)
++		{
++			if (string.IsNullOrEmpty(digits) || opacity <= 0f || Event.current == null
++				|| Event.current.type != EventType.Repaint || zoom <= 0) return;
++			if (criticalDamageStyle == null)
++			{
++				criticalDamageStyle = new GUIStyle(GUI.skin.label)
++				{
++					fontStyle = FontStyle.Bold,
++					alignment = TextAnchor.MiddleCenter,
++					clipping = TextClipping.Overflow,
++					padding = new RectOffset()
++				};
++			}
++			GUIStyle style = criticalDamageStyle;
++			style.fontSize = 22 * zoom;
++			float outline = Mathf.Max(1f, Mathf.Round(1.25f * zoom));
++			float viewWidth = GameCanvas.w * zoom;
++			float viewHeight = GameCanvas.h * zoom;
++			float margin = outline + 2f * zoom;
++			criticalDamageContent.text = digits;
++			Vector2 size = style.CalcSize(criticalDamageContent);
++			float available = Mathf.Max(1f, viewWidth - 2f * margin);
++			if (size.x > available)
++			{
++				style.fontSize = Mathf.Max(1, Mathf.FloorToInt(style.fontSize * available / size.x));
++				size = style.CalcSize(criticalDamageContent);
++			}
++			size.x = Mathf.Min(available, Mathf.Ceil(size.x) + zoom);
++			float left = Mathf.Round(Mathf.Clamp(x * zoom - size.x * 0.5f, margin,
++				Mathf.Max(margin, viewWidth - size.x - margin)));
++			float top = Mathf.Round(Mathf.Clamp(y * zoom - 3f * zoom, margin,
++				Mathf.Max(margin, viewHeight - size.y - margin)));
++			Rect label = new Rect(left, top, size.x, Mathf.Ceil(size.y));
++			Color previous = GUI.color;
++			try
++			{
++				GUI.color = new Color(1f, 1f, 1f, opacity);
++				style.normal.textColor = new Color(0.035f, 0.018f, 0.018f);
++				GUI.Label(new Rect(label.x - outline, label.y, label.width, label.height), criticalDamageContent, style);
++				GUI.Label(new Rect(label.x + outline, label.y, label.width, label.height), criticalDamageContent, style);
++				GUI.Label(new Rect(label.x, label.y - outline, label.width, label.height), criticalDamageContent, style);
++				GUI.Label(new Rect(label.x, label.y + outline, label.width, label.height), criticalDamageContent, style);
++				style.normal.textColor = new Color(1f, 0.88f, 0.33f);
++				GUI.Label(label, criticalDamageContent, style);
++			}
++			finally { GUI.color = previous; }
++		}
++
+ 		public void drawStringBorder(mGraphics g, string st, int x, int y, int align)
+ 		{
+ 			if (mGraphics.zoomLevel == 1)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs
+@@ -437,23 +437,19 @@
+                 lastDigits = NinjaUtil.getMoneys(damage);
+             }
+             string digits = lastDigits;
+-            mFont font = critical ? mFont.tahoma_7b_yellow : mFont.tahoma_7b_white;
+-            int edge = Mathf.Min(w / 2, (critical ? font.getWidth(digits) : font.getWidth(digits) / 2) + 5);
+             int anchorX = cinematic ? targetScreenX : worldX - GameScr.cmx;
+             int anchorY = cinematic ? targetScreenY : worldY - GameScr.cmy;
++            int riseY = anchorY - 12 - Mathf.RoundToInt(elapsed * 12f);
++            if (critical)
++            {
++                mFont.PaintCriticalDamage(digits, anchorX, riseY, mGraphics.zoomLevel);
++                return;
++            }
++            mFont font = mFont.tahoma_7b_white;
++            int edge = Mathf.Min(w / 2, font.getWidth(digits) / 2 + 5);
+             int x = left + Mathf.Clamp(anchorX, edge, Mathf.Max(edge, w - edge));
+-            int y = top + Mathf.Clamp(anchorY - 12 - Mathf.RoundToInt(elapsed * 12f), 18, Mathf.Max(18, h - 24));
+-            Matrix4x4 previous = GUI.matrix;
+-            try
+-            {
+-                if (critical)
+-                {
+-                    var pivot = new Vector2(x + g.getTranslateX(), y + g.getTranslateY()) * mGraphics.zoomLevel;
+-                    GUIUtility.ScaleAroundPivot(Vector2.one * 2f, pivot);
+-                }
+-                font.drawString(g, digits, x, y, mFont.CENTER, mFont.tahoma_7b_dark);
+-            }
+-            finally { GUI.matrix = previous; }
++            int y = top + Mathf.Clamp(riseY, 18, Mathf.Max(18, h - 24));
++            font.drawString(g, digits, x, y, mFont.CENTER, mFont.tahoma_7b_dark);
+         }
+     }
+ }
+--- a/Assets/Scripts/ImperialSwordVisual.cs
++++ b/Assets/Scripts/ImperialSwordVisual.cs
+@@ -454,20 +454,25 @@
+     internal static void PaintDamage(string text, bool critical, float age, Vector2 point, int zoom)
+     {
+         if (Event.current == null || Event.current.type != EventType.Repaint) return;
++        float opacity = 1f - Smooth(0.70f, 1f, age);
++        if (critical)
++        {
++            Game1.mFont.PaintCriticalDamage(text, point.x, point.y - 14f - 18f * age, zoom, opacity);
++            return;
++        }
+         damageStyle = damageStyle ?? new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter };
+         damageStyle.normal.textColor = Color.white;
+-        damageStyle.fontSize = (critical ? 17 : 11) * zoom;
+-        damageStyle.fontStyle = critical ? FontStyle.Bold : FontStyle.Normal;
++        damageStyle.fontSize = 11 * zoom;
++        damageStyle.fontStyle = FontStyle.Normal;
+         Color previous = GUI.color;
+-        float opacity = 1f - Smooth(0.70f, 1f, age);
+-        float fontWidth = Mathf.Max(40, text.Length * (critical ? 12 : 8));
++        float fontWidth = Mathf.Max(40, text.Length * 8);
+         var rect = new Rect((point.x - fontWidth / 2f) * zoom,
+             (point.y - 14f - 18f * age) * zoom, fontWidth * zoom, 26f * zoom);
+         try
+         {
+             GUI.color = new Color(0.12f, 0.02f, 0.045f, opacity);
+             GUI.Label(new Rect(rect.x + zoom, rect.y + zoom, rect.width, rect.height), text, damageStyle);
+-            GUI.color = critical ? new Color(1f, 0.85f, 0.17f, opacity) : new Color(1f, 0.53f, 0.49f, opacity);
++            GUI.color = new Color(1f, 0.53f, 0.49f, opacity);
+             GUI.Label(rect, text, damageStyle);
+         }
+         finally
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -770,7 +770,7 @@
+         {
+             Mob mob = actor.mob;
+             if (mob.hp <= 0 || mob.blindEff || mob.isFreez || actor.target == null || now < actor.sleepUntil
+-                || (actor.normalBossSkill != 0 && (mob.sleepEff || mob.isMafuba)))
++                || (actor.normalBossSkill != 0 && (mob.sleepEff || mob.isMafuba || LocalTraining.TeleportSwordCasting)))
+             {
+                 actor.warningUntil = 0f;
+                 return;
+@@ -1124,7 +1124,8 @@
+                     BeginWarning(actor, target, now);
+                     continue;
+                 }
+-                if (actor.damage <= 0 || (mob.isBoss && (mob.sleepEff || mob.isMafuba))) continue;
++                // The blackout hides other actors and disables dodge input: do not queue a hidden normal shot.
++                if (actor.damage <= 0 || (mob.isBoss && (mob.sleepEff || mob.isMafuba || LocalTraining.TeleportSwordCasting))) continue;
+                 LocalWorldCatalog.BossAttack attack = null;
+                 if (actor.boss != null && actor.boss.attacks.Length > 0)
+                 {
