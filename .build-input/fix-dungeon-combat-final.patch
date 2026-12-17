@@ -1,0 +1,884 @@
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1,4 +1,5 @@
+ using System;
++using System.Collections.Generic;
+ using UnityEngine;
+ 
+ namespace Game1
+@@ -132,6 +133,9 @@
+         }
+         internal static bool WorldReady => pendingMap == null;
+         internal static int HostilesRemaining => actors?.HostilesRemaining ?? 0;
++        internal static bool DungeonRosterReady => actors?.DungeonRosterReady == true;
++        internal static OfflineDungeons.StageState DungeonStageFor(int mapId) => dungeons?.StageFor(mapId);
++        internal static void MarkDungeonDirty() => dungeons?.MarkDirty();
+         internal static OfflineAdventureData.Phase[] BossRules => adventure.phases;
+ 
+         internal static void OpenBag(bool sale = false)
+@@ -305,6 +309,8 @@
+                 economy = null;
+                 campaign = null;
+                 dungeons = null;
++                actors = null;
++                LocalWorldActors.ResetOverworldBossMemory();
+                 swordVolley.Stop();
+                 ClearImperialSword();
+                 dodge.Reset(newGame: true);
+@@ -488,6 +494,7 @@
+ 
+         private static void EnterMap(LocalWorldCatalog.Map map, int x, int y)
+         {
++            actors?.RememberOverworldBosses();
+             dodge.Reset(newGame: false);
+             ResetRuntimeCombat(false);
+             ClearImperialSword();
+@@ -749,13 +756,19 @@
+ 
+         internal static bool Travel(int mapId) => QueueTravel(LocalWorldCatalog.FindMap(mapId), 120, 0);
+ 
+-        private static bool QueueTravel(LocalWorldCatalog.Map map, int x, int y)
++        private static bool QueueTravel(LocalWorldCatalog.Map map, int x, int y, bool throughPortal = false)
+         {
+             if (map == null || !map.configOk || Flying || pendingMap != null) return false;
+             if (InDungeon && !dungeons.AllowsTravel(map.id))
+             {
+-                OfflineEconomy.Message("Qua ải hoặc rời phó bản trước khi đổi map.");
+-                return false;
++                int routeMap = dungeons.RouteDestination(map.id, throughPortal);
++                LocalWorldCatalog.Map destination = map.id == routeMap ? map : LocalWorldCatalog.FindMap(routeMap);
++                if (destination == null || !dungeons.TryMove(destination.id))
++                {
++                    OfflineEconomy.Message(dungeons.TravelHint());
++                    return false;
++                }
++                if (destination != map) { map = destination; x = 120; y = 0; }
+             }
+             pendingMap = map;
+             pendingPosition = new Vector2Int(x, y);
+@@ -769,7 +782,7 @@
+             {
+                 if (!gate.Contains(x, y, 0)) continue;
+                 if (gate.enter != 0 && !(gate.minY == 0 && (TileMap.isInAirMap() || currentMap.id == 47))) continue;
+-                if (!QueueTravel(LocalWorldCatalog.FindMap(gate.mapId), gate.x, gate.y))
++                if (!QueueTravel(LocalWorldCatalog.FindMap(gate.mapId), gate.x, gate.y, throughPortal: true))
+                     canTravelAt = Focus.Clock + 1f;
+                 return;
+             }
+@@ -792,7 +805,7 @@
+             {
+                 if (portal.Contains(player.cx, player.cy, 26))
+                 {
+-                    QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
++                    QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
+                     return;
+                 }
+             }
+@@ -813,7 +826,7 @@
+             Char player = Char.myCharz();
+             if (portal.Contains(player.cx, player.cy, 16))
+             {
+-                QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
++                QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
+             }
+             else
+             {
+@@ -827,7 +840,7 @@
+                 {
+                     if (currentMap != origin || pendingMap != null) return;
+                     if (portal.Contains(player.cx, player.cy, 48))
+-                        QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
++                        QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
+                     else OfflineEconomy.Message("Chưa tới cổng. Hãy đến gần hơn.");
+                 });
+             }
+@@ -1285,23 +1298,23 @@
+             economy.PickLoot(itemMapId);
+         }
+ 
+-        internal static (long potential, long power) ApplyLocalHit(Mob target, Skill skill, Char attacker,
++        internal static void ApplyLocalHit(Mob target, Skill skill, Char attacker,
+             long? imperialHit = null, bool imperialCritical = false)
+         {
+             if (!playing || target.hp <= 0 || !actors.Contains(target)
+                 || (!attacker.me && disciple?.IsDisciple(attacker) != true))
+             {
+-                return default;
++                return;
+             }
+             if (attacker.me && attacker.cHP == 1 && HasCharm(OfflineEconomy.Immortality))
+             {
+                 OfflineEconomy.Message("Bùa Bất Tử: hồi máu để đánh tiếp.");
+-                return default;
+-            }
+-            if (target.isBoss && !attacker.me && !MayAssist(target)) return default;
++                return;
++            }
++            if (target.isBoss && !attacker.me && !MayAssist(target)) return;
+             MarkMeleeAura(attacker, skill);
+             long damage = imperialHit ?? CalculateLocalDamage(attacker, skill);
+-            if (WaitingForRevive) return default;
++            if (WaitingForRevive) return;
+             if (attacker.me && empowered && damage > 0)
+             {
+                 damage = AddPositive(damage, damage);
+@@ -1319,12 +1332,12 @@
+             target.updateHp_bar();
+             if (imperialHit.HasValue) ShowImperialDamage(target, damage, imperialCritical);
+             else GameScr.startFlyText(damage.ToString(), target.x, target.y - target.h, 0, -1, 2);
+-            if (actors.RecordDrill(target,attacker,damageDealt)) return default;
++            if (actors.RecordDrill(target,attacker,damageDealt)) return;
+             actors.RegisterHit(target, attacker, target.hp == 0);
+             if (target.hp > 0)
+             {
+                 target.setInjure();
+-                return default;
++                return;
+             }
+ 
+             if (target==chainBoss) ResetBossChain();
+@@ -1336,7 +1349,7 @@
+             // The dungeon multiplier replaces the start-screen mode for TN/SM only.
+             bool dungeonEnemy = realEnemy && InDungeon && WorldReady && dungeons.AllowsTravel(TileMap.mapID);
+             int progressionMultiplier = dungeonEnemy ? OfflineDungeons.ProgressionMultiplier : gemMultiplier;
+-            var progression = AwardDefeatProgression(target, attacker, progressionMultiplier);
++            AwardDefeatProgression(target, attacker, progressionMultiplier);
+             string bossKey = actors.BossKey(target);
+             if (target.isBoss && realEnemy)
+             {
+@@ -1359,10 +1372,9 @@
+             campaign.Defeat(TileMap.mapID, target.templateId, bossKey, dungeons.Arena);
+             campaign.CheckStats();
+             Save();
+-            return progression;
+-        }
+-
+-        private static (long potential, long power) AwardDefeatProgression(Mob target, Char attacker, int multiplier)
++        }
++
++        private static void AwardDefeatProgression(Mob target, Char attacker, int multiplier)
+         {
+             Char player = Char.myCharz();
+             long oldPotential = player.cTiemNang, oldPower = player.cPower;
+@@ -1371,8 +1383,6 @@
+             player.cPower = AddPositive(oldPower, gain);
+             player.cTiemNang = AddPositive(oldPotential, gain);
+             disciple?.GainPower(gain);
+-            // Return the actual increments, not the theoretical gain if a stat is capped.
+-            return (player.cTiemNang - oldPotential, player.cPower - oldPower);
+         }
+ 
+         private static long CalculateLocalDamage(Char attacker, Skill skill)
+@@ -1461,11 +1471,10 @@
+ 
+         // Local actions use one authoritative timer and one damage application per cast.
+         private static Skill runtimeSkill;
+-        private static Mob runtimeTarget;
+         private const short ChargeMs = 550, BeamMs = 470;
+         private static long runtimeImpact;
+         private static float transformedUntil, formStarted, meleeAuraUntil;
+-        private static int runtimeDirection, runtimeMap, runtimeX, runtimeY, transformedBonus;
++        private static int runtimeDirection, runtimeMap, transformedBonus;
+         private static bool runtimeHit;
+         private static bool IsRuntimeAttack(int id) => id == 24;
+         internal static void MarkMeleeAura(Char player, Skill skill)
+@@ -1481,7 +1490,6 @@
+                 Char.myCharz().cvx = Char.myCharz().cvy = 0;
+             }
+             runtimeSkill = null;
+-            runtimeTarget = null;
+             runtimeHit = false;
+             if (resetForm) meleeAuraUntil = 0f;
+             if (resetForm) transformedUntil = 0f;
+@@ -1523,8 +1531,7 @@
+             if (id != 27)
+             {
+                 bool InRange(Mob m) => m != null && m.hp > 0 && actors.Contains(m)
+-                    && global::System.Math.Abs(m.x - player.cx) <= skill.dx + 16
+-                    && global::System.Math.Abs(m.y - player.cy) <= skill.dy + 12;
++                    && SuperKameHits(player.cx, player.cy, m.x < player.cx ? -1 : 1, TileMap.pxw / 2, m);
+                 if (InRange(player.mobFocus)) target = player.mobFocus;
+                 if (target == null)
+                 {
+@@ -1536,7 +1543,6 @@
+                         if (distance < nearest) { target = m; nearest = distance; }
+                     }
+                 }
+-                if (target == null) { OfflineEconomy.Message("Chọn mục tiêu trong tầm đánh."); return true; }
+             }
+             if (id == 24 && (player.dart != null || player.skillPaint != null)) return true;
+             if (id == 27)
+@@ -1562,16 +1568,13 @@
+             player.cvx = player.cvy = 0;
+             player.mobFocus = target;
+             player.charFocus = null;
+-            runtimeDirection = target.x >= player.cx ? 1 : -1;
++            runtimeDirection = target == null ? (player.cdir < 0 ? -1 : 1) : (target.x >= player.cx ? 1 : -1);
+             player.cdir = runtimeDirection;
+             runtimeSkill = skill;
+-            runtimeTarget = target;
+             runtimeImpact = now + ChargeMs;
+             bool airborne = !TileMap.tileTypeAt(player.cx, player.cy, 2);
+             player.SetSkillPaint_NEW(24, airborne, 1, 0, (sbyte)runtimeDirection, ChargeMs, -1, (sbyte)skill.point);
+             runtimeMap = TileMap.mapID;
+-            runtimeX = target.x;
+-            runtimeY = target.y - Mathf.Max(8, target.h / 2);
+             runtimeHit = false;
+             return true;
+         }
+@@ -1741,24 +1744,46 @@
+             GameScr.gI().doFire(true,true);
+         }
+ 
++        private static bool SuperKameHits(int originX, int originY, int direction, int length, Mob mob)
++        {
++            int distance = (mob.x - originX) * direction;
++            const int halfHeight = 20;
++            int beamY = originY - 3;
++            return distance >= 0 && distance <= length
++                && mob.y >= beamY - halfHeight
++                && mob.y - Mathf.Max(8, mob.h) <= beamY + halfHeight;
++        }
++
++        private static void HitSuperKame(Char caster, Skill skill, int direction, int length)
++        {
++            int originX = caster.cx, originY = caster.cy;
++            var targets = new List<Mob>();
++            var seen = new HashSet<Mob>();
++            for (int i = 0; i < GameScr.vMob.size(); i++)
++            {
++                if (GameScr.vMob.elementAt(i) is Mob mob && mob.hp > 0 && actors.Contains(mob)
++                    && SuperKameHits(originX, originY, direction, length, mob) && seen.Add(mob))
++                    targets.Add(mob);
++            }
++            // Snapshot before applying hits: a boss can spawn reinforcements as a side effect.
++            targets.Sort((a, b) => direction * a.x.CompareTo(b.x));
++            foreach (Mob mob in targets) ApplyLocalHit(mob, skill, caster);
++        }
++
+         private static void TickRuntimeCombat(Char player)
+         {
+             if (runtimeSkill == null) return;
+             if (TileMap.mapID != runtimeMap || !CanCastImperial(player))
+             { ResetRuntimeCombat(false); return; }
+-            if (!runtimeHit && runtimeTarget!=null && runtimeTarget.hp>0 && actors.Contains(runtimeTarget))
+-            {
+-                runtimeX=runtimeTarget.x;
+-                runtimeY=runtimeTarget.y-Mathf.Max(8,runtimeTarget.h/2);
+-            }
+             if (!runtimeHit && mSystem.currentTimeMillis() >= runtimeImpact)
+             {
+                 runtimeHit = true;
+                 player.cdir = runtimeDirection;
+-                var aim = new Point { x = runtimeX, y = runtimeY };
++                int endX = Mathf.Clamp(player.cx + runtimeDirection * (TileMap.pxw / 2), 0, TileMap.pxw - 1);
++                int length = global::System.Math.Abs(endX - player.cx);
++                var aim = new Point { x = endX, y = player.cy - 3 };
+                 player.SetSkillPaint_STT(1, 24, aim, BeamMs, (short)runtimeSkill.dy, 0, null, -1, (sbyte)runtimeSkill.point);
+-                if (runtimeTarget != null && runtimeTarget.hp > 0 && actors.Contains(runtimeTarget))
+-                    ApplyLocalHit(runtimeTarget, runtimeSkill, player);
++                HitSuperKame(player, runtimeSkill, runtimeDirection, length);
+             }
+             if (!player.isPaintNewSkill) ResetRuntimeCombat(false);
+         }
+@@ -1869,6 +1894,7 @@
+             disciple?.Save();
+             economy?.Save();
+             campaign?.Save();
++            dungeons?.SaveDay();
+             PlayerPrefs.Save();
+             NroSaveCopy.ExportCurrent("Game1");
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalImperialSword.cs
+@@ -20,7 +20,7 @@
+             internal Mob target;
+             internal Vector2Int origin, sky, impact, landing;
+             internal int oldPose, direction = 1, pulses;
+-            internal long attack, potentialGain, powerGain;
++            internal long attack;
+             internal float started;
+             internal bool aimed, landed, ascended;
+         }
+@@ -42,18 +42,9 @@
+ 
+         private static void ClearImperialSword()
+         {
+-            FinishImperial();
++            imperial = null;
+             imperialTargets.Clear();
+             imperialDamage.Clear();
+-        }
+-
+-        private static void FinishImperial()
+-        {
+-            ImperialCast cast = imperial;
+-            imperial = null;
+-            if (!playing || cast == null || (cast.potentialGain == 0 && cast.powerGain == 0)) return;
+-            OfflineEconomy.Message("Nhất Kiếm: +" + NinjaUtil.getMoneys(cast.potentialGain) +
+-                " TN, +" + NinjaUtil.getMoneys(cast.powerGain) + " SM");
+         }
+ 
+         internal static bool TryCastImperialSword(Char player, Skill skill)
+@@ -149,7 +140,7 @@
+                     player.cf = cast.oldPose;
+                     if (player.cHP > 0) SetImperialPosition(player, cast.origin);
+                 }
+-                FinishImperial();
++                imperial = null;
+                 return;
+             }
+             float age = now - cast.started;
+@@ -203,7 +194,7 @@
+                 if (ImperialTargetAlive(cast.target)) HitWithImperial(cast.target, player, cast, cast.skill.damage);
+                 Save();
+             }
+-            if (age >= ImperialSwordVisual.End) FinishImperial();
++            if (age >= ImperialSwordVisual.End) imperial = null;
+         }
+ 
+         private static void SetImperialPosition(Char player, Vector2Int at)
+@@ -227,9 +218,7 @@
+             bool critical = player.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < player.cCriticalFull;
+             decimal normal = global::System.Math.Max(1m, decimal.Floor((decimal)cast.attack * percent / 100));
+             decimal damage = critical ? decimal.Floor(normal * (200 + economy.CriticalBonus) / 100m) : normal;
+-            var gain = ApplyLocalHit(mob, cast.skill, player, (long)global::System.Math.Min(long.MaxValue, damage), critical);
+-            cast.potentialGain = AddPositive(cast.potentialGain, gain.potential);
+-            cast.powerGain = AddPositive(cast.powerGain, gain.power);
++            ApplyLocalHit(mob, cast.skill, player, (long)global::System.Math.Min(long.MaxValue, damage), critical);
+         }
+ 
+         private static void ShowImperialDamage(Mob mob, long damage, bool critical)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -26,6 +26,7 @@
+             internal float blastTime = float.NegativeInfinity;
+             internal string nextPhase;
+             internal string rootBoss;
++            internal string dungeonSpawn;
+             internal bool reinforced;
+             internal Char target;
+             internal bool engaged;
+@@ -37,6 +38,157 @@
+         private static readonly LocalWorldCatalog.EntityCatalog Definitions = LocalWorldCatalog.Entities;
+         private const int BossTemplateStart = 85;
+         private readonly List<Actor> actors = new List<Actor>();
++        private readonly OfflineDungeons.StageState dungeonStage;
++
++        private bool IsRequired(Actor actor) =>
++            actor != drill && (actor.damage > 0 || actor.mob.isBoss) &&
++            actor.mob.templateId != 0 && actor.mob.templateId != 82;
++
++        // Potaufeu's entry map is deliberately empty; the encounter is in the next map.
++        internal bool DungeonRosterReady => dungeonStage != null &&
++            (actors.Exists(IsRequired) || dungeonStage.route == 8 && dungeonStage.map == 139);
++
++        private static void RestoreHP(Actor actor, long hp)
++        {
++            actor.mob.hp = global::System.Math.Max(0L, global::System.Math.Min(hp, actor.mob.maxHp));
++            if (actor.mob.hp == 0) actor.mob.startDie();
++            actor.mob.updateHp_bar();
++        }
++
++        private bool RestoreDungeonBosses()
++        {
++            if (dungeonStage?.bosses == null || dungeonStage.bosses.Count == 0) return false;
++            bool restored = false;
++            foreach (OfflineDungeons.BossState saved in dungeonStage.bosses)
++            {
++                if (saved == null || saved.maxHp <= 0L || IsRemovedBoss(saved.key)) continue;
++                int index = Array.FindIndex(Definitions.bosses, boss => boss.key == saved.key);
++                if (index < 0) continue;
++                Actor actor = CreateBoss(Definitions.bosses[index], index, actors.Count, new Vector2Int(saved.x, saved.y));
++                actor.mob.maxHp = saved.maxHp;
++                actor.damage = saved.damage;
++                actor.rootBoss = saved.root;
++                actor.reinforced = saved.reinforced;
++                RestoreHP(actor, saved.hp);
++                if (actor.mob.hp == 0 && saved.next != null && !IsRemovedBoss(saved.next) &&
++                    Array.Exists(Definitions.bosses, boss => boss.key == saved.next))
++                {
++                    actor.nextPhase = saved.next;
++                    actor.respawnAt = LocalTraining.Focus.Clock + 2f;
++                }
++                Add(actor);
++                restored = true;
++            }
++            return restored;
++        }
++
++        private void SaveDungeonActor(Actor actor, bool died)
++        {
++            if (dungeonStage == null || !IsRequired(actor)) return;
++            if (actor.boss == null)
++            {
++                // Ordinary surviving mobs do not need a snapshot; native bosses keep wounded HP too.
++                if (actor.dungeonSpawn == null || (!died && !actor.mob.isBoss)) return;
++                var state = dungeonStage.mobs.Find(mob => mob != null && mob.key == actor.dungeonSpawn);
++                if (state == null)
++                {
++                    state = new OfflineDungeons.MobState { key = actor.dungeonSpawn };
++                    dungeonStage.mobs.Add(state);
++                }
++                state.hp = actor.mob.hp;
++            }
++            else
++            {
++                // Preserve the exact roster, including summoned children and the pending next boss phase.
++                dungeonStage.bosses = new List<OfflineDungeons.BossState>();
++                foreach (Actor active in actors)
++                {
++                    if (active.boss == null || !IsRequired(active)) continue;
++                    dungeonStage.bosses.Add(new OfflineDungeons.BossState
++                    {
++                        key = active.boss.key, root = active.rootBoss, next = active.nextPhase,
++                        hp = active.mob.hp, maxHp = active.mob.maxHp, damage = active.damage,
++                        x = active.spawnX, y = active.spawnY, reinforced = active.reinforced
++                    });
++                }
++            }
++            LocalTraining.MarkDungeonDirty();
++        }
++        private readonly int overworldMap;
++        private readonly bool rememberBosses;
++        private static readonly Dictionary<int, List<BossMemory>> OverworldBosses = new Dictionary<int, List<BossMemory>>();
++
++        private sealed class BossMemory
++        {
++            internal string key, root, next;
++            internal long hp, maxHp, damage;
++            internal int x, y, slot, template;
++            internal float respawn;
++            internal bool reinforced;
++        }
++
++        internal static void ResetOverworldBossMemory() => OverworldBosses.Clear();
++
++        private static bool IsRemovedBoss(string key) => key == "BROLY" || key == "SUPER_BROLY"
++            || key == "SUPER_BROLY_RED" || key == "BROLYKHOINGUYEN";
++
++        internal void RememberOverworldBosses()
++        {
++            if (!rememberBosses) return;
++            var saved = new List<BossMemory>();
++            foreach (Actor actor in actors)
++            {
++                if (actor == drill || (actor.boss == null && !actor.mob.isBoss) || IsRemovedBoss(actor.boss?.key)) continue;
++                saved.Add(new BossMemory
++                {
++                    key = actor.boss?.key, root = actor.rootBoss, next = actor.nextPhase,
++                    slot = actor.mob.mobId, template = actor.mob.templateId,
++                    hp = actor.mob.hp, maxHp = actor.mob.maxHp, damage = actor.damage,
++                    x = actor.spawnX, y = actor.spawnY, respawn = actor.respawnAt,
++                    reinforced = actor.reinforced
++                });
++            }
++            OverworldBosses[overworldMap] = saved;
++        }
++
++        private bool RestoreOverworldBosses()
++        {
++            if (!rememberBosses || !OverworldBosses.TryGetValue(overworldMap, out var saved)) return false;
++            foreach (BossMemory boss in saved)
++            {
++                if (boss.key == null)
++                {
++                    // Catalog mobs are inserted in a deterministic order before ambient bosses.
++                    if (boss.slot >= 0 && boss.slot < actors.Count)
++                    {
++                        Actor native = actors[boss.slot];
++                        if (native.mob.isBoss && native.boss == null && native.mob.templateId == boss.template
++                            && native.spawnX == boss.x && native.spawnY == boss.y)
++                            ApplyBossMemory(native, boss);
++                    }
++                    continue;
++                }
++                int index = Array.FindIndex(Definitions.bosses, item => item.key == boss.key && !IsRemovedBoss(item.key));
++                if (index < 0) continue;
++                Actor actor = CreateBoss(Definitions.bosses[index], index, actors.Count, new Vector2Int(boss.x, boss.y));
++                ApplyBossMemory(actor, boss);
++                Add(actor);
++            }
++            return true;
++        }
++
++        private static void ApplyBossMemory(Actor actor, BossMemory boss)
++        {
++            actor.mob.maxHp = boss.maxHp;
++            actor.mob.hp = boss.hp;
++            actor.damage = boss.damage;
++            actor.rootBoss = boss.root;
++            actor.nextPhase = boss.next;
++            actor.respawnAt = boss.respawn;
++            actor.reinforced = boss.reinforced;
++            if (boss.hp <= 0) actor.mob.startDie();
++            actor.mob.updateHp_bar();
++        }
+ 
+         internal int HostilesRemaining
+         {
+@@ -45,7 +197,7 @@
+                 int remaining = 0;
+                 foreach (Actor actor in actors)
+                 {
+-                    if (actor!=drill && (actor.damage > 0 || actor.mob.isBoss) && (actor.mob.hp > 0 || actor.nextPhase != null)) remaining++;
++                    if (IsRequired(actor) && (actor.mob.hp > 0 || actor.nextPhase != null)) remaining++;
+                 }
+                 return remaining;
+             }
+@@ -84,6 +236,9 @@
+ 
+         internal LocalWorldActors(LocalWorldCatalog.Map map)
+         {
++            overworldMap = map.id;
++            rememberBosses = !LocalTraining.InDungeon;
++            dungeonStage = LocalTraining.DungeonStageFor(map.id);
+             foreach (int previous in LoadedSprites)
+             {
+                 MobTemplate template = Mob.arrMobTemplate[previous];
+@@ -112,10 +267,7 @@
+                     : new Npc(GameScr.vNpc.size(), 0, point.x, point.y, spawn.typeId, spawn.avatar);
+                 GameScr.vNpc.addElement(npc);
+             }
+-            foreach (LocalWorldCatalog.Spawn spawn in map.mobs)
+-            {
+-                AddMob(spawn);
+-            }
++            for (int i = 0; i < map.mobs.Length; i++) AddMob(map.mobs[i], i);
+ 
+             if(map.id==42)
+             {
+@@ -133,10 +285,11 @@
+                 }
+             }
+             int bossPosition = 0;
+-            for (int i = 0; i < Definitions.bosses.Length; i++)
++            bool restoredBosses = RestoreOverworldBosses() || RestoreDungeonBosses();
++            for (int i = 0; !restoredBosses && i < Definitions.bosses.Length; i++)
+             {
+                 LocalWorldCatalog.BossDefinition boss = Definitions.bosses[i];
+-                if ((boss.dungeon == 0 || boss.dungeon == LocalTraining.DungeonId)
++                if (!IsRemovedBoss(boss.key) && (boss.dungeon == 0 || boss.dungeon == LocalTraining.DungeonId)
+                     && Array.IndexOf(boss.maps, map.id) >= 0 && !AppearsWithParent(boss.key, map.id))
+                 {
+                     int column = 56 + (bossPosition * 133 + 84) % global::System.Math.Max(48, TileMap.pxw - 112);
+@@ -169,7 +322,7 @@
+             LoadedSprites.Add(id);
+         }
+ 
+-        private void AddMob(LocalWorldCatalog.Spawn spawn)
++        private void AddMob(LocalWorldCatalog.Spawn spawn, int catalogIndex)
+         {
+             int id = spawn.typeId;
+             Vector2Int point = spawn.y == 0
+@@ -208,12 +361,20 @@
+             mob.level = (sbyte)(dungeonLevel == 110 && id != 0 && id != 82 ? dungeonLevel : spawn.level);
+             if (elite) mob.levelBoss = 1;
+             mob.isBusyAttackSomeOne = false;
+-            Add(new Actor
++            var actor = new Actor
+             {
+                 mob = mob, spawnX = point.x, spawnY = point.y, respawnSeconds = isBoss ? 20 : 4,
+                 damage = id == 0 || id == 82 ? 0 : damage,
+                 fixedSprite = fixedSprite
+-            });
++            };
++            if (dungeonStage != null && IsRequired(actor))
++            {
++                // An index disambiguates identical spawns without depending on the live Mob ID.
++                actor.dungeonSpawn = catalogIndex + ":" + id + ":" + spawn.level + ":" + spawn.x + ":" + spawn.y;
++                var saved = dungeonStage.mobs.Find(state => state != null && state.key == actor.dungeonSpawn);
++                if (saved != null) RestoreHP(actor, saved.hp);
++            }
++            Add(actor);
+         }
+ 
+         private static bool AppearsWithParent(string key, int mapId)
+@@ -298,19 +459,21 @@
+                         {
+                             string key = summon.children[i];
+                             int bossIndex = Array.FindIndex(Definitions.bosses, boss => boss.key == key);
+-                            if (bossIndex < 0 || actors.Exists(other => other.boss?.key == key && other.mob.hp > 0)) continue;
++                            if (bossIndex < 0 || IsRemovedBoss(key) || actors.Exists(other => other.boss?.key == key && other.mob.hp > 0)) continue;
+                             int x = Mathf.Clamp(actor.mob.x + 40 + i * 28, 24, TileMap.pxw - 24);
+                             AddBoss(Definitions.bosses[bossIndex], bossIndex, new Vector2Int(x, actor.mob.y));
+                         }
+                     }
+                 }
++                SaveDungeonActor(actor, false);
+                 return;
+             }
+             actor.engaged = false;
+             actor.sleepUntil = actor.warningUntil = 0f;
+             actor.target = null;
+             var phase = actor.boss == null ? null : Array.Find(LocalTraining.BossRules, rule => rule.afterDefeat && rule.boss == actor.boss.key);
+-            if (phase != null)
++            if (phase != null && phase.children.Length > 0 && !IsRemovedBoss(phase.children[0]) &&
++                Array.Exists(Definitions.bosses, boss => boss.key == phase.children[0]))
+             {
+                 actor.nextPhase = phase.children[0];
+                 actor.respawnAt = LocalTraining.Focus.Clock + 2f;
+@@ -320,6 +483,7 @@
+                 actor.nextPhase = actor.rootBoss;
+                 actor.respawnAt = LocalTraining.Focus.Clock + RespawnDelay(actor);
+             }
++            SaveDungeonActor(actor, true);
+         }
+ 
+         // Boss thật hồi sinh ngẫu nhiên 10-30 phút; quái thường và mộc nhân giữ nguyên.
+@@ -701,7 +865,7 @@
+                 {
+                     if (actor.nextPhase != null)
+                     {
+-                        int index = Array.FindIndex(Definitions.bosses, boss => boss.key == actor.nextPhase);
++                        int index = Array.FindIndex(Definitions.bosses, boss => boss.key == actor.nextPhase && !IsRemovedBoss(boss.key));
+                         if (index >= 0)
+                         {
+                             Actor next = CreateBoss(Definitions.bosses[index], index, mob.mobId,
+@@ -716,10 +880,17 @@
+                                     break;
+                                 }
+                             }
++                            SaveDungeonActor(next, false);
+                             OfflineEconomy.Message(next.boss.name + " xuất hiện.");
+                             continue;
+                         }
+                         actor.nextPhase = null;
++                        if (dungeonStage != null)
++                        {
++                            actor.respawnAt = 0f;
++                            SaveDungeonActor(actor, true);
++                            continue;
++                        }
+                     }
+                     actor.reinforced = false;
+                     actor.nextSpecial = 0f;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -1,11 +1,41 @@
+ using System;
++using System.Collections.Generic;
+ using UnityEngine;
+ 
+ namespace Game1
+ {
+     internal sealed class OfflineDungeons
+     {
+-        internal const int ProgressionMultiplier = 5;
++        internal const int ProgressionMultiplier = 3;
++        private const string DayKey = "nro-v2-dungeon-daily-Game1";
++        [Serializable] internal sealed class MobState
++        {
++            public string key;
++            public long hp;
++        }
++        [Serializable] internal sealed class BossState
++        {
++            public string key, root, next;
++            public long hp, maxHp, damage;
++            public int x, y;
++            public bool reinforced;
++        }
++        [Serializable] internal sealed class StageState
++        {
++            public string key;
++            public int route, map;
++            public bool cleared;
++            public List<MobState> mobs = new List<MobState>();
++            public List<BossState> bosses;
++        }
++        [Serializable] private sealed class DayState
++        {
++            public int day;
++            public List<string> finished = new List<string>();
++            public List<StageState> stages = new List<StageState>();
++        }
++        private DayState daily;
++        private bool dirty;
+         private readonly OfflineAdventureData.Dungeon[] available;
+         private readonly OfflineEconomy wallet;
+         private OfflineAdventureData.Dungeon current;
+@@ -17,6 +47,94 @@
+         {
+             this.available = available;
+             this.wallet = wallet;
++            string saved = PlayerPrefs.GetString(DayKey);
++            try { if (!string.IsNullOrEmpty(saved)) daily = JsonUtility.FromJson<DayState>(saved); }
++            catch (ArgumentException) { /* A bad optional dungeon journal must not block the character save. */ }
++            RefreshDay();
++        }
++
++        private void RefreshDay()
++        {
++            DateTime now = DateTime.Now;
++            int today = now.Year * 1000 + now.DayOfYear; // Same local-day reset as daily quests.
++            if (daily == null || daily.day != today)
++            {
++                daily = new DayState { day = today };
++                dirty = true;
++            }
++            daily.finished = daily.finished ?? new List<string>();
++            daily.stages = daily.stages ?? new List<StageState>();
++        }
++
++        internal void MarkDirty() => dirty = true;
++
++        internal void SaveDay()
++        {
++            if (!dirty) return;
++            PlayerPrefs.SetString(DayKey, JsonUtility.ToJson(daily));
++            dirty = false;
++        }
++
++        private static string RouteKey(OfflineAdventureData.Dungeon route) => route.id + ":" + route.level;
++
++        private string StageKey(int index) => RouteKey(current) + ":" + index + ":" + current.maps[index];
++
++        private StageState SavedStage(int index) => daily.stages.Find(step => step != null && step.key == StageKey(index));
++
++        internal StageState StageFor(int mapId)
++        {
++            if (!Running || !AllowsTravel(mapId)) return null;
++            StageState state = SavedStage(stage);
++            if (state == null)
++            {
++                state = new StageState { key = StageKey(stage), route = current.id, map = mapId };
++                daily.stages.Add(state);
++            }
++            state.mobs = state.mobs ?? new List<MobState>();
++            return state;
++        }
++
++        private bool MarkStageCleared(int enemies)
++        {
++            if (!LocalTraining.WorldReady || !LocalTraining.DungeonRosterReady || enemies != 0 ||
++                !AllowsTravel(TileMap.mapID)) return false;
++            StageState state = StageFor(TileMap.mapID);
++            if (state == null) return false;
++            if (!state.cleared) { state.cleared = true; dirty = true; }
++            return true;
++        }
++
++        internal int RouteDestination(int request, bool throughPortal)
++        {
++            int index = Array.IndexOf(current.maps, request);
++            // Some original portals point later in the route or skip disconnected ải.
++            return throughPortal && index > stage + 1 ? current.maps[stage + 1] : request;
++        }
++
++        internal bool TryMove(int destination)
++        {
++            if (!Running || cleared || !LocalTraining.WorldReady || !LocalTraining.DungeonRosterReady ||
++                !AllowsTravel(TileMap.mapID) || LocalTraining.ImperialCasting ||
++                Time.realtimeSinceStartup >= deadline || Char.myCharz().cHP <= 0) return false;
++            int index = Array.IndexOf(current.maps, destination);
++            if (index < 0 || index == stage) return false;
++            if (index > stage)
++            {
++                if (index != stage + 1 || !MarkStageCleared(LocalTraining.HostilesRemaining)) return false;
++            }
++            else if (SavedStage(index)?.cleared != true) return false;
++            // The caller has already validated the destination and can queue it now.
++            stage = index;
++            canAdvance = false;
++            return true;
++        }
++
++        internal string TravelHint()
++        {
++            if (!LocalTraining.DungeonRosterReady) return "Chưa tải đủ quái của ải. Thử vào lại phó bản.";
++            if (LocalTraining.ImperialCasting) return "Đợi Nhất Kiếm kết thúc.";
++            if (LocalTraining.HostilesRemaining > 0) return "Còn " + LocalTraining.HostilesRemaining + " địch phải hạ trong ải.";
++            return "Ải đã sạch. Mở Phó bản → Qua ải hoặc Rời phó bản.";
+         }
+ 
+         internal bool Running => current != null;
+@@ -100,13 +218,20 @@
+         private void Start(OfflineAdventureData.Dungeon dungeon)
+         {
+             if (Running || Char.myCharz().cHP <= 0) return;
++            RefreshDay();
++            if (daily.finished.Contains(RouteKey(dungeon)))
++            {
++                OfflineEconomy.Message("Đã vượt " + dungeon.name + " hôm nay. Ngày mai có thể vào lại.");
++                return;
++            }
++            if (dungeon.maps == null || dungeon.maps.Length == 0) return;
+             exitMap = TileMap.mapID;
+             current = dungeon;
+             deadline = Time.realtimeSinceStartup + dungeon.time;
+             stage = 0;
+             canAdvance = false;
+             cleared = false;
+-            LocalTraining.Travel(dungeon.maps[0]);
++            if (!LocalTraining.Travel(dungeon.maps[0])) { AbortForRescue(); return; }
+             OfflineEconomy.Message("Đã mở " + Title(dungeon) + " · Hạ địch nhận TN/SM x" + ProgressionMultiplier);
+         }
+ 
+@@ -123,12 +248,18 @@
+                 Exit();
+                 return;
+             }
+-            if (canAdvance || enemies > 0) return;
++            if (canAdvance || !MarkStageCleared(enemies)) return;
+             if (stage + 1 == current.maps.Length)
+             {
+                 cleared = true;
+-                wallet.Credit(current.reward);
+-                OfflineEconomy.Message("Đã vượt " + current.name + " · +" + current.reward + " Ngọc Xanh");
++                string routeKey = RouteKey(current);
++                if (!daily.finished.Contains(routeKey))
++                {
++                    daily.finished.Add(routeKey);
++                    dirty = true;
++                    wallet.Credit(current.reward);
++                    OfflineEconomy.Message("Đã vượt " + current.name + " · +" + current.reward + " Ngọc Xanh");
++                }
+                 LocalTraining.Save();
+                 if (GameScr.vItemMap.size() == 0) Exit();
+                 else OfflineEconomy.Message("Nhặt đồ trước khi rời phó bản.");
+@@ -136,16 +267,15 @@
+             else
+             {
+                 canAdvance = true;
+-                OfflineEconomy.Message("Đã xong ải. Mở Phó bản → Qua ải.");
++                LocalTraining.Save();
++                OfflineEconomy.Message("Đã xong ải. Qua cổng hoặc chọn Phó bản → Qua ải.");
+             }
+         }
+ 
+         private void NextStage()
+         {
+-            if (!Running || !canAdvance) return;
+-            stage++;
+-            canAdvance = false;
+-            LocalTraining.Travel(current.maps[stage]);
++            if (!Running || stage + 1 >= current.maps.Length) return;
++            LocalTraining.Travel(current.maps[stage + 1]);
+         }
+ 
+         internal void AbortForRescue()
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Effect_End.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Effect_End.cs
+@@ -675,7 +675,7 @@
+ 		private void upd_Skill_Kamex10()
+ 		{
+ 			fSpeed++;
+-			w += 20;
++			w += LocalTraining.IsPlaying && charUse.me ? global::System.Math.Max(20, vMax / 5) : 20;
+ 			if (w > vMax)
+ 			{
+ 				w = vMax;
+@@ -709,6 +709,12 @@
+ 		{
+ 			if (fra_skill != null)
+ 			{
++				if (LocalTraining.IsPlaying && charUse.me && w > 0)
++				{
++					int glow = h / 2 + 4;
++					g.setColor(0x6DA4FF, 0.28f);
++					g.fillRect(x, y - glow, w, glow * 2);
++				}
+ 				g.setClip(x, y - h / 2, w, h);
+ 				Fill_Rect_Img(g, fra_skill[0], fra_skill[1], fra_skill[2], nFrame[f], x, y, vMax);
+ 				GameCanvas.resetTransGameScr(g);
