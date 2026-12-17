@@ -1,0 +1,844 @@
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game1/Char.cs b/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Char.cs	2026-12-17 07:54:00.476539636 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Char.cs	2026-12-17 07:54:00.481970338 +0000
+@@ -5698,6 +5698,7 @@
+ 		{
+             if (me && isPaintBag && statusMe != 14) LocalTraining.DodgePose(ref cf, ref cdir);
+             if (me && isPaintBag && statusMe != 14) LocalTraining.PaintBack(g, cx, cy, cdir);
++            else if (!me && isPet && isPaintBag && statusMe != 14) LocalTraining.PaintDiscipleBack(this, g, cx, cy, cdir);
+             bool silver = me && isPaintBag && statusMe != 14 && LocalTraining.SilverForm &&
+                 GameScr.parts != null && GameScr.parts.Length > 2411;
+             if (me && isPaintBag && (statusMe == 1 || statusMe == 6) && skillPaint == null)
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs b/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs	2026-12-17 07:54:00.728031661 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs	2026-12-17 07:54:00.729233021 +0000
+@@ -55,7 +55,7 @@
+             pet.damFrom1000TiemNang = 1;
+             pet.expForOneAdd = 100;
+             pet.cStamina = pet.cMaxStamina = 1000;
+-            pet.arrItemBody = new Item[6];
++            pet.arrItemBody = new Item[10];
+             pet.arrPetSkill = new Skill[LockedText.Length];
+             pet.isMonkey = 0;
+             pet.skillPaint = null;
+@@ -64,6 +64,7 @@
+             pet.cPower = StartingPower;
+             pet.cTiemNang = 0;
+             pet.petStatus = Follow;
++            economy.BindDiscipleGear(pet.arrItemBody);
+             Restore();
+             for (int i = 0; i < SkillOrder.Length; i++)
+             {
+@@ -76,6 +77,7 @@
+             }
+             UpdateSkills();
+             UpdateAppearance();
++            economy.SyncDisciplePet(pet);
+             owner.havePet = true;
+             SyncVisibility();
+         }
+@@ -146,6 +148,16 @@
+             pet.cDamFull = pet.cDamGoc * factor;
+             pet.cDefull = pet.cDefGoc;
+             pet.cCriticalFull = pet.cCriticalGoc;
++            economy.ApplyDiscipleGear(pet);
++        }
++
++        internal void RefreshGear()
++        {
++            RefreshStats();
++            pet.cHP = global::System.Math.Min(pet.cHP, pet.cHPFull);
++            pet.cMP = global::System.Math.Min(pet.cMP, pet.cMPFull);
++            UpdateAppearance();
++            economy.SyncDisciplePet(pet);
+         }
+ 
+         internal static long Cost(Char unit, int stat, int count)
+@@ -192,15 +204,15 @@
+ 
+         internal bool IsDisciple(Char target) => target == pet;
+ 
+-        internal void GainPower(int multiplier)
++        internal void GainPower(long gain)
+         {
+             if (pet.petStatus == Home)
+             {
+                 return;
+             }
+-            int nextSlot = Array.FindIndex(UnlockPower, threshold => threshold > pet.cPower);
+-            long gain = nextSlot < 0 ? 1000000L : (UnlockPower[nextSlot] - UnlockPower[nextSlot - 1] + 49) / 50;
+-            gain *= multiplier;
++            // Đệ nhận đúng lượng tiềm năng/sức mạnh mà nhân vật vừa nhận được.
++            if (gain <= 0) return;
++            gain = global::System.Math.Min(gain, long.MaxValue / 2);
+             if (LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm)) gain *= 2;
+             pet.cPower += global::System.Math.Min(gain, long.MaxValue - pet.cPower);
+             pet.cTiemNang += global::System.Math.Min(gain, long.MaxValue - pet.cTiemNang);
+@@ -232,6 +244,7 @@
+                 pet.head = CreateCharScr.hairIDOld[0][0];
+                 pet.body = CreateCharScr.defaultBody[0];
+                 pet.leg = CreateCharScr.defaultLeg[0];
++                economy.ApplyDiscipleOutfit(pet);
+             }
+         }
+ 
+@@ -417,9 +430,11 @@
+                 return;
+             }
+ 
+-            bool attack = pet.petStatus == Attack || LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm);
+-            Mob target = attack ? FindTarget() : (pet.petStatus == Protect ? threat : null);
+-            if (!IsLiveTarget(target))
++            // Chế độ Tấn công: đệ chạy khắp map đánh quái thường, không đánh boss.
++            bool roam = pet.petStatus == Attack;
++            bool attack = roam || LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm);
++            Mob target = attack ? FindTarget(roam) : (pet.petStatus == Protect ? threat : null);
++            if (!IsLiveTarget(target, roam))
+             {
+                 MoveTo(owner.cx - owner.cdir * 32, owner.cy, now);
+                 return;
+@@ -434,20 +449,22 @@
+             {
+                 return;
+             }
+-            MoveTo(target.x + (pet.cx <= target.x ? -24 : 24), target.y, now);
++            int goalX = target.x + (pet.cx <= target.x ? -24 : 24);
++            MoveTo(pet.cx + Mathf.Clamp(goalX - pet.cx, -90, 90), target.y, now);
+         }
+ 
+-        private Mob FindTarget()
++        private Mob FindTarget(bool roam)
+         {
+             Mob nearest = null;
+-            int best = 200;
++            int best = roam ? int.MaxValue : 200;
++            Char origin = roam ? pet : owner;
+             for (int i = 0; i < GameScr.vMob.size(); i++)
+             {
+-                if (!(GameScr.vMob.elementAt(i) is Mob candidate) || candidate.hp <= 0 || !LocalTraining.MayAssist(candidate))
++                if (!(GameScr.vMob.elementAt(i) is Mob candidate) || candidate.hp <= 0 || candidate.isBoss || !LocalTraining.MayAssist(candidate))
+                 {
+                     continue;
+                 }
+-                int dist = global::System.Math.Abs(candidate.x - owner.cx) + global::System.Math.Abs(candidate.y - owner.cy);
++                int dist = global::System.Math.Abs(candidate.x - origin.cx) + global::System.Math.Abs(candidate.y - origin.cy);
+                 if (dist < best)
+                 {
+                     nearest = candidate;
+@@ -457,10 +474,10 @@
+             return nearest;
+         }
+ 
+-        private bool IsLiveTarget(Mob target)
++        private bool IsLiveTarget(Mob target, bool roam)
+         {
+-            return target != null && target.hp > 0 && LocalTraining.MayAssist(target) && GameScr.vMob.contains(target) &&
+-                global::System.Math.Abs(target.x - owner.cx) + global::System.Math.Abs(target.y - owner.cy) <= 240;
++            return target != null && target.hp > 0 && !(roam && target.isBoss) && LocalTraining.MayAssist(target) && GameScr.vMob.contains(target) &&
++                (roam || global::System.Math.Abs(target.x - owner.cx) + global::System.Math.Abs(target.y - owner.cy) <= 240);
+         }
+ 
+         private void MoveTo(int x, int y, float now)
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs	2026-12-17 07:54:00.672539648 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs	2026-12-17 07:54:00.677802885 +0000
+@@ -115,6 +115,14 @@
+             if (playing) economy.PaintBack(g, x, y, direction);
+         }
+         internal static bool MayAssist(Mob mob) => !mob.isBoss || (actors != null && actors.Engaged(mob));
++
++        internal static void RefreshDiscipleGear() => disciple?.RefreshGear();
++        internal static bool CanDiscipleWear(Item item) => playing && economy != null && disciple != null && economy.CanWearOnDisciple(item);
++        internal static void PaintDiscipleBack(Char target, mGraphics g, int x, int y, int direction)
++        {
++            if (playing && economy != null && disciple != null && disciple.IsDisciple(target))
++                economy.PaintDiscipleBack(g, x, y, direction);
++        }
+         internal static bool WorldReady => pendingMap == null;
+         internal static int HostilesRemaining => actors?.HostilesRemaining ?? 0;
+         internal static OfflineAdventureData.Phase[] BossRules => adventure.phases;
+@@ -801,12 +809,15 @@
+             else
+             {
+                 GameScr.gI().auto = 0;
+-                player.currentMovePoint = new MovePoint((portal.minX + portal.maxX) / 2, portal.maxY);
++                int gateX = (portal.minX + portal.maxX) / 2;
++                int gateY = portal.maxY > portal.minY + 24 ? (portal.minY + portal.maxY) / 2 : portal.maxY;
++                player.cdir = player.cx <= gateX ? 1 : -1;
++                player.currentMovePoint = new MovePoint(gateX, gateY);
+                 var origin = currentMap;
+                 player.endMovePointCommand = new Command(string.Empty, () =>
+                 {
+                     if (currentMap != origin || pendingMap != null) return;
+-                    if (portal.Contains(player.cx, player.cy, 36))
++                    if (portal.Contains(player.cx, player.cy, 48))
+                         QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
+                     else OfflineEconomy.Message("Chưa tới cổng. Hãy đến gần hơn.");
+                 });
+@@ -1309,7 +1320,7 @@
+             gain = (long)global::System.Math.Min(long.MaxValue, (decimal)gain * multiplier);
+             player.cPower = AddPositive(player.cPower, gain);
+             player.cTiemNang = AddPositive(player.cTiemNang, gain);
+-            disciple?.GainPower(multiplier);
++            disciple?.GainPower(gain);
+             string bossKey = actors.BossKey(target);
+             if (target.isBoss && realEnemy)
+             {
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs	2026-12-17 07:54:00.467392489 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs	2026-12-17 07:54:00.468869425 +0000
+@@ -318,10 +318,17 @@
+             else if (!LocalTraining.InDungeon)
+             {
+                 actor.nextPhase = actor.rootBoss;
+-                actor.respawnAt = LocalTraining.Focus.Clock + actor.respawnSeconds;
++                actor.respawnAt = LocalTraining.Focus.Clock + RespawnDelay(actor);
+             }
+         }
+ 
++        // Boss thật hồi sinh ngẫu nhiên 10-30 phút; quái thường và mộc nhân giữ nguyên.
++        private static float RespawnDelay(Actor actor)
++        {
++            bool realBoss = actor.mob.isBoss && actor.boss?.key != "ARU_TRAINER";
++            return realBoss ? UnityEngine.Random.Range(600f, 1800f) : actor.respawnSeconds;
++        }
++
+         internal bool IsHeld(Mob target)
+         {
+             if (target.hp <= 0 || !Contains(target)) return false;
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs	2026-12-17 07:54:00.597204385 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs	2026-12-17 07:54:00.598419920 +0000
+@@ -156,6 +156,139 @@
+                 mGraphics.HCENTER | mGraphics.VCENTER);
+         }
+ 
++        private Item[] discipleGear;
++
++        internal void BindDiscipleGear(Item[] gear)
++        {
++            discipleGear = gear;
++            try { RestoreItems(wallet.petBody, gear); }
++            catch (Exception error)
++            {
++                UnityEngine.Debug.LogException(error);
++                Array.Clear(gear, 0, gear.Length);
++            }
++        }
++
++        private int DiscipleSlot(Item item)
++        {
++            int slot = EquipmentSlot(item);
++            return slot == 5 || slot == BackSlot || slot == PetSlot ? slot : -1;
++        }
++
++        internal bool CanWearOnDisciple(Item item) => item != null && discipleGear != null && DiscipleSlot(item) >= 0;
++
++        internal void EquipDisciple(int bagIndex)
++        {
++            if (!LocalTraining.HasDisciple || discipleGear == null) { Message("Chưa có đệ tử."); return; }
++            if (LocalTraining.DiscipleFused) { Message("Hãy tách hợp thể trước."); return; }
++            if (bagIndex < 0 || bagIndex >= player.arrItemBag.Length) return;
++            Item item = player.arrItemBag[bagIndex];
++            if (item == null) return;
++            int slot = DiscipleSlot(item);
++            if (slot < 0) { Message("Món này không mặc cho đệ tử được."); return; }
++            Char pet = Char.myPetz();
++            if (pet.cPower < item.powerRequire || (item.template.gender != 3 && item.template.gender != pet.cgender))
++            {
++                Message("Đệ tử chưa đủ điều kiện trang bị.");
++                return;
++            }
++            player.arrItemBag[bagIndex] = discipleGear[slot];
++            discipleGear[slot] = item;
++            item.indexUI = slot;
++            if (player.arrItemBag[bagIndex] != null) player.arrItemBag[bagIndex].indexUI = bagIndex;
++            LocalTraining.RefreshDiscipleGear();
++            Message("Đã mặc " + item.template.name + " cho đệ tử.");
++            LocalTraining.Save();
++        }
++
++        internal void UnequipDisciple(Item item)
++        {
++            if (discipleGear == null || item == null) return;
++            int slot = Array.IndexOf(discipleGear, item);
++            if (slot < 0) return;
++            if (LocalTraining.DiscipleFused) { Message("Hãy tách hợp thể trước."); return; }
++            int free = Array.FindIndex(player.arrItemBag, entry => entry == null);
++            if (free < 0) { Message("Hành trang đã đầy."); return; }
++            discipleGear[slot] = null;
++            player.arrItemBag[free] = item;
++            item.indexUI = free;
++            LocalTraining.RefreshDiscipleGear();
++            LocalTraining.Save();
++        }
++
++        internal void ApplyDiscipleGear(Char pet)
++        {
++            if (discipleGear == null) return;
++            int attack = 0, health = 0, mana = 0, crit = 0;
++            long addDamage = 0, addHealth = 0, addMana = 0, addArmor = 0;
++            for (int slot = 0; slot < discipleGear.Length; slot++)
++            {
++                Item item = discipleGear[slot];
++                if (item == null || item.itemOption == null) continue;
++                foreach (ItemOption option in item.itemOption)
++                {
++                    if (option == null || option.optionTemplate == null) continue;
++                    int id = option.optionTemplate.id;
++                    if (slot == BackSlot || slot == PetSlot)
++                    {
++                        switch (id)
++                        {
++                            case 50: attack += option.param; break;
++                            case 77: health += option.param; break;
++                            case 103: mana += option.param; break;
++                        }
++                    }
++                    else if (slot == 5)
++                    {
++                        long value = id == 22 || id == 23 ? option.param * 1000L : option.param;
++                        switch (id)
++                        {
++                            case 0: addDamage += value; break;
++                            case 6:
++                            case 22: addHealth += value; break;
++                            case 7:
++                            case 23: addMana += value; break;
++                            case 14: crit += (int)value; break;
++                            case 47: addArmor += value; break;
++                        }
++                    }
++                }
++            }
++            pet.cHPFull = AddPercent(pet.cHPFull + addHealth, health);
++            pet.cMPFull = AddPercent(pet.cMPFull + addMana, mana);
++            pet.cDamFull = AddPercent(pet.cDamFull + addDamage, attack);
++            pet.cDefull += addArmor;
++            pet.cCriticalFull += crit;
++        }
++
++        internal void ApplyDiscipleOutfit(Char pet)
++        {
++            if (discipleGear != null) ApplyOutfit(pet, discipleGear[5]);
++        }
++
++        internal void SyncDisciplePet(Char pet)
++        {
++            Item item = discipleGear == null ? null : discipleGear[PetSlot];
++            if (item == null || !accessories.TryGetValue(item.template.id, out Accessory look))
++            {
++                pet.petFollow = null;
++                return;
++            }
++            if (pet.petFollow != null && pet.petFollow.smallID == look.sprite) return;
++            var follow = new PetFollow { smallID = (short)look.sprite, cmx = pet.cx, cmy = pet.cy - 40 };
++            follow.SetImg(look.sprite, Enumerable.Range(0, look.frames).ToArray(), look.width, look.height);
++            pet.petFollow = follow;
++        }
++
++        internal void PaintDiscipleBack(mGraphics graphics, int x, int y, int direction)
++        {
++            Item item = discipleGear == null ? null : discipleGear[BackSlot];
++            if (item == null || !accessories.TryGetValue(item.template.id, out Accessory look)) return;
++            int frame = GameCanvas.gameTick / 4 % look.back.Length;
++            SmallImage.drawSmallImage(graphics, look.back[frame], x - direction * 5, y - 14, direction == 1 ? 0 : 2,
++                mGraphics.HCENTER | mGraphics.VCENTER);
++        }
++
+         internal long CharmGain(long value)
+         {
+             int bonus = 0;
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs	2026-12-17 07:54:00.503198522 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs	2026-12-17 07:54:00.504444329 +0000
+@@ -21,6 +21,8 @@
+             public long beanReadyAt;
+             public bool gotEarring, gotCapsule, grantedTest, gotTrainer;
+             public int clothMask;
++            public int kitVersion;
++            public Owned[] petBody;
+             public long trainingMs;
+             public bool trainingOn;
+         }
+@@ -152,9 +154,12 @@
+                 wallet.grantedTest=true;
+             }
+             int[] ids={145,157,169,181,49};
++            // Bản cũ có thể đã đánh dấu "đã tặng" mà đồ không còn. Lần đầu lên bản này, kiểm tra lại từng món.
++            bool recheck=wallet.kitVersion<1;
+             for(int slot=0;slot<ids.Length;slot++)
+             {
+-                if((wallet.clothMask & (1<<slot))!=0) continue;
++                if(HasStarterPiece(ids[slot])) { wallet.clothMask|=1<<slot; continue; }
++                if(!recheck && (wallet.clothMask & (1<<slot))!=0) continue;
+                 Item[] dst=player.arrItemBody;
+                 int index=slot;
+                 if(dst[slot]!=null)
+@@ -174,6 +179,14 @@
+                 dst[index]=gift;
+                 wallet.clothMask|=1<<slot;
+             }
++            wallet.kitVersion=1;
++        }
++        private bool HasStarterPiece(int offerId)
++        {
++            foreach (var slots in new[] {player.arrItemBody,player.arrItemBag,player.arrItemBox})
++                foreach (Item item in slots)
++                    if (item!=null && item.itemId==offerId && progress.TryGetValue(item,out GearProgress st) && st.starter) return true;
++            return false;
+         }
+         private static void AdaptStarter(Item item)
+         {
+@@ -337,6 +350,7 @@
+             wallet.bag = SaveItems(player.arrItemBag);
+             wallet.body = SaveItems(player.arrItemBody);
+             wallet.box = SaveItems(player.arrItemBox);
++            if (discipleGear != null) wallet.petBody = SaveItems(discipleGear);
+             PlayerPrefs.SetString(saveKey, JsonUtility.ToJson(wallet));
+         }
+ 
+@@ -838,6 +852,10 @@
+                     player.setPartOld();
+                     return true;
+                 case 2002: if (body >= 0) Unequip(body); return true;
++                case 2006: UnequipDisciple(item); return true;
++                case 2090:
++                    if (bag >= 0) EquipDisciple(bag); else Message("Hãy đưa món đồ vào hành trang trước.");
++                    return true;
+                 case 2003:
+                     if (bag >= 0) Discard(1, bag); else if (body >= 0) Discard(0, body);
+                     return true;
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs b/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs	2026-12-17 07:54:00.660539647 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs	2026-12-17 07:54:00.666267558 +0000
+@@ -6692,6 +6692,7 @@
+                 worn ? "Tháo" : OfflineEconomy.IsPorata(obj.template.id)
+                 ? (LocalTraining.DiscipleFused ? "Tách" : "Hợp thể") : OfflineEconomy.IsCapsule(obj.template.id) ? "Bay" : "Sử dụng";
+             menu.addElement(new Command(label,this,worn ? 2002 : 2001,obj));
++            if(!worn && LocalTraining.CanDiscipleWear(obj)) menu.addElement(new Command("Mặc cho đệ",this,2090,obj));
+             menu.addElement(new Command("Chi tiết",()=>ShowDetails(obj,0)));
+             if(!worn && GameCanvas.panel.type==1) menu.addElement(new Command("Bán",this,3002,obj));
+             if(!worn) menu.addElement(new Command("Bỏ",this,2003,obj));
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game2/Char.cs b/Assets/Scripts/Assembly-CSharp/Game2/Char.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game2/Char.cs	2026-12-17 07:54:00.907756822 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game2/Char.cs	2026-12-17 07:54:00.909461012 +0000
+@@ -5708,6 +5708,7 @@
+ 		{
+             if (me && isPaintBag && statusMe != 14) LocalTraining.DodgePose(ref cf, ref cdir);
+             if (me && isPaintBag && statusMe != 14) LocalTraining.PaintBack(g, cx, cy, cdir);
++            else if (!me && isPet && isPaintBag && statusMe != 14) LocalTraining.PaintDiscipleBack(this, g, cx, cy, cdir);
+             bool silver = me && isPaintBag && statusMe != 14 && LocalTraining.SilverForm &&
+                 GameScr.parts != null && GameScr.parts.Length > 2411;
+             if (me && isPaintBag && (statusMe == 1 || statusMe == 6) && skillPaint == null)
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game2/LocalDisciple.cs b/Assets/Scripts/Assembly-CSharp/Game2/LocalDisciple.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game2/LocalDisciple.cs	2026-12-17 07:54:01.304553528 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game2/LocalDisciple.cs	2026-12-17 07:54:01.305766273 +0000
+@@ -55,7 +55,7 @@
+             pet.damFrom1000TiemNang = 1;
+             pet.expForOneAdd = 100;
+             pet.cStamina = pet.cMaxStamina = 1000;
+-            pet.arrItemBody = new Item[6];
++            pet.arrItemBody = new Item[10];
+             pet.arrPetSkill = new Skill[LockedText.Length];
+             pet.isMonkey = 0;
+             pet.skillPaint = null;
+@@ -64,6 +64,7 @@
+             pet.cPower = StartingPower;
+             pet.cTiemNang = 0;
+             pet.petStatus = Follow;
++            economy.BindDiscipleGear(pet.arrItemBody);
+             Restore();
+             for (int i = 0; i < SkillOrder.Length; i++)
+             {
+@@ -76,6 +77,7 @@
+             }
+             UpdateSkills();
+             UpdateAppearance();
++            economy.SyncDisciplePet(pet);
+             owner.havePet = true;
+             SyncVisibility();
+         }
+@@ -146,6 +148,16 @@
+             pet.cDamFull = pet.cDamGoc * factor;
+             pet.cDefull = pet.cDefGoc;
+             pet.cCriticalFull = pet.cCriticalGoc;
++            economy.ApplyDiscipleGear(pet);
++        }
++
++        internal void RefreshGear()
++        {
++            RefreshStats();
++            pet.cHP = global::System.Math.Min(pet.cHP, pet.cHPFull);
++            pet.cMP = global::System.Math.Min(pet.cMP, pet.cMPFull);
++            UpdateAppearance();
++            economy.SyncDisciplePet(pet);
+         }
+ 
+         internal static long Cost(Char unit, int stat, int count)
+@@ -192,15 +204,15 @@
+ 
+         internal bool IsDisciple(Char target) => target == pet;
+ 
+-        internal void GainPower(int multiplier)
++        internal void GainPower(long gain)
+         {
+             if (pet.petStatus == Home)
+             {
+                 return;
+             }
+-            int nextSlot = Array.FindIndex(UnlockPower, threshold => threshold > pet.cPower);
+-            long gain = nextSlot < 0 ? 1000000L : (UnlockPower[nextSlot] - UnlockPower[nextSlot - 1] + 49) / 50;
+-            gain *= multiplier;
++            // Đệ nhận đúng lượng tiềm năng/sức mạnh mà nhân vật vừa nhận được.
++            if (gain <= 0) return;
++            gain = global::System.Math.Min(gain, long.MaxValue / 2);
+             if (LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm)) gain *= 2;
+             pet.cPower += global::System.Math.Min(gain, long.MaxValue - pet.cPower);
+             pet.cTiemNang += global::System.Math.Min(gain, long.MaxValue - pet.cTiemNang);
+@@ -232,6 +244,7 @@
+                 pet.head = CreateCharScr.hairIDOld[0][0];
+                 pet.body = CreateCharScr.defaultBody[0];
+                 pet.leg = CreateCharScr.defaultLeg[0];
++                economy.ApplyDiscipleOutfit(pet);
+             }
+         }
+ 
+@@ -417,9 +430,11 @@
+                 return;
+             }
+ 
+-            bool attack = pet.petStatus == Attack || LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm);
+-            Mob target = attack ? FindTarget() : (pet.petStatus == Protect ? threat : null);
+-            if (!IsLiveTarget(target))
++            // Chế độ Tấn công: đệ chạy khắp map đánh quái thường, không đánh boss.
++            bool roam = pet.petStatus == Attack;
++            bool attack = roam || LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm);
++            Mob target = attack ? FindTarget(roam) : (pet.petStatus == Protect ? threat : null);
++            if (!IsLiveTarget(target, roam))
+             {
+                 MoveTo(owner.cx - owner.cdir * 32, owner.cy, now);
+                 return;
+@@ -434,20 +449,22 @@
+             {
+                 return;
+             }
+-            MoveTo(target.x + (pet.cx <= target.x ? -24 : 24), target.y, now);
++            int goalX = target.x + (pet.cx <= target.x ? -24 : 24);
++            MoveTo(pet.cx + Mathf.Clamp(goalX - pet.cx, -90, 90), target.y, now);
+         }
+ 
+-        private Mob FindTarget()
++        private Mob FindTarget(bool roam)
+         {
+             Mob nearest = null;
+-            int best = 200;
++            int best = roam ? int.MaxValue : 200;
++            Char origin = roam ? pet : owner;
+             for (int i = 0; i < GameScr.vMob.size(); i++)
+             {
+-                if (!(GameScr.vMob.elementAt(i) is Mob candidate) || candidate.hp <= 0 || !LocalTraining.MayAssist(candidate))
++                if (!(GameScr.vMob.elementAt(i) is Mob candidate) || candidate.hp <= 0 || candidate.isBoss || !LocalTraining.MayAssist(candidate))
+                 {
+                     continue;
+                 }
+-                int dist = global::System.Math.Abs(candidate.x - owner.cx) + global::System.Math.Abs(candidate.y - owner.cy);
++                int dist = global::System.Math.Abs(candidate.x - origin.cx) + global::System.Math.Abs(candidate.y - origin.cy);
+                 if (dist < best)
+                 {
+                     nearest = candidate;
+@@ -457,10 +474,10 @@
+             return nearest;
+         }
+ 
+-        private bool IsLiveTarget(Mob target)
++        private bool IsLiveTarget(Mob target, bool roam)
+         {
+-            return target != null && target.hp > 0 && LocalTraining.MayAssist(target) && GameScr.vMob.contains(target) &&
+-                global::System.Math.Abs(target.x - owner.cx) + global::System.Math.Abs(target.y - owner.cy) <= 240;
++            return target != null && target.hp > 0 && !(roam && target.isBoss) && LocalTraining.MayAssist(target) && GameScr.vMob.contains(target) &&
++                (roam || global::System.Math.Abs(target.x - owner.cx) + global::System.Math.Abs(target.y - owner.cy) <= 240);
+         }
+ 
+         private void MoveTo(int x, int y, float now)
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game2/LocalTraining.cs b/Assets/Scripts/Assembly-CSharp/Game2/LocalTraining.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game2/LocalTraining.cs	2026-12-17 07:54:01.258468054 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game2/LocalTraining.cs	2026-12-17 07:54:01.259554557 +0000
+@@ -115,6 +115,14 @@
+             if (playing) economy.PaintBack(g, x, y, direction);
+         }
+         internal static bool MayAssist(Mob mob) => !mob.isBoss || (actors != null && actors.Engaged(mob));
++
++        internal static void RefreshDiscipleGear() => disciple?.RefreshGear();
++        internal static bool CanDiscipleWear(Item item) => playing && economy != null && disciple != null && economy.CanWearOnDisciple(item);
++        internal static void PaintDiscipleBack(Char target, mGraphics g, int x, int y, int direction)
++        {
++            if (playing && economy != null && disciple != null && disciple.IsDisciple(target))
++                economy.PaintDiscipleBack(g, x, y, direction);
++        }
+         internal static bool WorldReady => pendingMap == null;
+         internal static int HostilesRemaining => actors?.HostilesRemaining ?? 0;
+         internal static OfflineAdventureData.Phase[] BossRules => adventure.phases;
+@@ -801,12 +809,15 @@
+             else
+             {
+                 GameScr.gI().auto = 0;
+-                player.currentMovePoint = new MovePoint((portal.minX + portal.maxX) / 2, portal.maxY);
++                int gateX = (portal.minX + portal.maxX) / 2;
++                int gateY = portal.maxY > portal.minY + 24 ? (portal.minY + portal.maxY) / 2 : portal.maxY;
++                player.cdir = player.cx <= gateX ? 1 : -1;
++                player.currentMovePoint = new MovePoint(gateX, gateY);
+                 var origin = currentMap;
+                 player.endMovePointCommand = new Command(string.Empty, () =>
+                 {
+                     if (currentMap != origin || pendingMap != null) return;
+-                    if (portal.Contains(player.cx, player.cy, 36))
++                    if (portal.Contains(player.cx, player.cy, 48))
+                         QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
+                     else OfflineEconomy.Message("Chưa tới cổng. Hãy đến gần hơn.");
+                 });
+@@ -1309,7 +1320,7 @@
+             gain = (long)global::System.Math.Min(long.MaxValue, (decimal)gain * multiplier);
+             player.cPower = AddPositive(player.cPower, gain);
+             player.cTiemNang = AddPositive(player.cTiemNang, gain);
+-            disciple?.GainPower(multiplier);
++            disciple?.GainPower(gain);
+             string bossKey = actors.BossKey(target);
+             if (target.isBoss && realEnemy)
+             {
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game2/LocalWorldActors.cs b/Assets/Scripts/Assembly-CSharp/Game2/LocalWorldActors.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game2/LocalWorldActors.cs	2026-12-17 07:54:00.892539661 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game2/LocalWorldActors.cs	2026-12-17 07:54:00.897885855 +0000
+@@ -318,10 +318,17 @@
+             else if (!LocalTraining.InDungeon)
+             {
+                 actor.nextPhase = actor.rootBoss;
+-                actor.respawnAt = LocalTraining.Focus.Clock + actor.respawnSeconds;
++                actor.respawnAt = LocalTraining.Focus.Clock + RespawnDelay(actor);
+             }
+         }
+ 
++        // Boss thật hồi sinh ngẫu nhiên 10-30 phút; quái thường và mộc nhân giữ nguyên.
++        private static float RespawnDelay(Actor actor)
++        {
++            bool realBoss = actor.mob.isBoss && actor.boss?.key != "ARU_TRAINER";
++            return realBoss ? UnityEngine.Random.Range(600f, 1800f) : actor.respawnSeconds;
++        }
++
+         internal bool IsHeld(Mob target)
+         {
+             if (target.hp <= 0 || !Contains(target)) return false;
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game2/OfflineAccessories.cs b/Assets/Scripts/Assembly-CSharp/Game2/OfflineAccessories.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game2/OfflineAccessories.cs	2026-12-17 07:54:01.004058156 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game2/OfflineAccessories.cs	2026-12-17 07:54:01.005565877 +0000
+@@ -156,6 +156,139 @@
+                 mGraphics.HCENTER | mGraphics.VCENTER);
+         }
+ 
++        private Item[] discipleGear;
++
++        internal void BindDiscipleGear(Item[] gear)
++        {
++            discipleGear = gear;
++            try { RestoreItems(wallet.petBody, gear); }
++            catch (Exception error)
++            {
++                UnityEngine.Debug.LogException(error);
++                Array.Clear(gear, 0, gear.Length);
++            }
++        }
++
++        private int DiscipleSlot(Item item)
++        {
++            int slot = EquipmentSlot(item);
++            return slot == 5 || slot == BackSlot || slot == PetSlot ? slot : -1;
++        }
++
++        internal bool CanWearOnDisciple(Item item) => item != null && discipleGear != null && DiscipleSlot(item) >= 0;
++
++        internal void EquipDisciple(int bagIndex)
++        {
++            if (!LocalTraining.HasDisciple || discipleGear == null) { Message("Chưa có đệ tử."); return; }
++            if (LocalTraining.DiscipleFused) { Message("Hãy tách hợp thể trước."); return; }
++            if (bagIndex < 0 || bagIndex >= player.arrItemBag.Length) return;
++            Item item = player.arrItemBag[bagIndex];
++            if (item == null) return;
++            int slot = DiscipleSlot(item);
++            if (slot < 0) { Message("Món này không mặc cho đệ tử được."); return; }
++            Char pet = Char.myPetz();
++            if (pet.cPower < item.powerRequire || (item.template.gender != 3 && item.template.gender != pet.cgender))
++            {
++                Message("Đệ tử chưa đủ điều kiện trang bị.");
++                return;
++            }
++            player.arrItemBag[bagIndex] = discipleGear[slot];
++            discipleGear[slot] = item;
++            item.indexUI = slot;
++            if (player.arrItemBag[bagIndex] != null) player.arrItemBag[bagIndex].indexUI = bagIndex;
++            LocalTraining.RefreshDiscipleGear();
++            Message("Đã mặc " + item.template.name + " cho đệ tử.");
++            LocalTraining.Save();
++        }
++
++        internal void UnequipDisciple(Item item)
++        {
++            if (discipleGear == null || item == null) return;
++            int slot = Array.IndexOf(discipleGear, item);
++            if (slot < 0) return;
++            if (LocalTraining.DiscipleFused) { Message("Hãy tách hợp thể trước."); return; }
++            int free = Array.FindIndex(player.arrItemBag, entry => entry == null);
++            if (free < 0) { Message("Hành trang đã đầy."); return; }
++            discipleGear[slot] = null;
++            player.arrItemBag[free] = item;
++            item.indexUI = free;
++            LocalTraining.RefreshDiscipleGear();
++            LocalTraining.Save();
++        }
++
++        internal void ApplyDiscipleGear(Char pet)
++        {
++            if (discipleGear == null) return;
++            int attack = 0, health = 0, mana = 0, crit = 0;
++            long addDamage = 0, addHealth = 0, addMana = 0, addArmor = 0;
++            for (int slot = 0; slot < discipleGear.Length; slot++)
++            {
++                Item item = discipleGear[slot];
++                if (item == null || item.itemOption == null) continue;
++                foreach (ItemOption option in item.itemOption)
++                {
++                    if (option == null || option.optionTemplate == null) continue;
++                    int id = option.optionTemplate.id;
++                    if (slot == BackSlot || slot == PetSlot)
++                    {
++                        switch (id)
++                        {
++                            case 50: attack += option.param; break;
++                            case 77: health += option.param; break;
++                            case 103: mana += option.param; break;
++                        }
++                    }
++                    else if (slot == 5)
++                    {
++                        long value = id == 22 || id == 23 ? option.param * 1000L : option.param;
++                        switch (id)
++                        {
++                            case 0: addDamage += value; break;
++                            case 6:
++                            case 22: addHealth += value; break;
++                            case 7:
++                            case 23: addMana += value; break;
++                            case 14: crit += (int)value; break;
++                            case 47: addArmor += value; break;
++                        }
++                    }
++                }
++            }
++            pet.cHPFull = AddPercent(pet.cHPFull + addHealth, health);
++            pet.cMPFull = AddPercent(pet.cMPFull + addMana, mana);
++            pet.cDamFull = AddPercent(pet.cDamFull + addDamage, attack);
++            pet.cDefull += addArmor;
++            pet.cCriticalFull += crit;
++        }
++
++        internal void ApplyDiscipleOutfit(Char pet)
++        {
++            if (discipleGear != null) ApplyOutfit(pet, discipleGear[5]);
++        }
++
++        internal void SyncDisciplePet(Char pet)
++        {
++            Item item = discipleGear == null ? null : discipleGear[PetSlot];
++            if (item == null || !accessories.TryGetValue(item.template.id, out Accessory look))
++            {
++                pet.petFollow = null;
++                return;
++            }
++            if (pet.petFollow != null && pet.petFollow.smallID == look.sprite) return;
++            var follow = new PetFollow { smallID = (short)look.sprite, cmx = pet.cx, cmy = pet.cy - 40 };
++            follow.SetImg(look.sprite, Enumerable.Range(0, look.frames).ToArray(), look.width, look.height);
++            pet.petFollow = follow;
++        }
++
++        internal void PaintDiscipleBack(mGraphics graphics, int x, int y, int direction)
++        {
++            Item item = discipleGear == null ? null : discipleGear[BackSlot];
++            if (item == null || !accessories.TryGetValue(item.template.id, out Accessory look)) return;
++            int frame = GameCanvas.gameTick / 4 % look.back.Length;
++            SmallImage.drawSmallImage(graphics, look.back[frame], x - direction * 5, y - 14, direction == 1 ? 0 : 2,
++                mGraphics.HCENTER | mGraphics.VCENTER);
++        }
++
+         internal long CharmGain(long value)
+         {
+             int bonus = 0;
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game2/OfflineEconomy.cs b/Assets/Scripts/Assembly-CSharp/Game2/OfflineEconomy.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game2/OfflineEconomy.cs	2026-12-17 07:54:00.927929786 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game2/OfflineEconomy.cs	2026-12-17 07:54:00.929114268 +0000
+@@ -21,6 +21,8 @@
+             public long beanReadyAt;
+             public bool gotEarring, gotCapsule, grantedTest, gotTrainer;
+             public int clothMask;
++            public int kitVersion;
++            public Owned[] petBody;
+             public long trainingMs;
+             public bool trainingOn;
+         }
+@@ -152,9 +154,12 @@
+                 wallet.grantedTest=true;
+             }
+             int[] ids={145,157,169,181,49};
++            // Bản cũ có thể đã đánh dấu "đã tặng" mà đồ không còn. Lần đầu lên bản này, kiểm tra lại từng món.
++            bool recheck=wallet.kitVersion<1;
+             for(int slot=0;slot<ids.Length;slot++)
+             {
+-                if((wallet.clothMask & (1<<slot))!=0) continue;
++                if(HasStarterPiece(ids[slot])) { wallet.clothMask|=1<<slot; continue; }
++                if(!recheck && (wallet.clothMask & (1<<slot))!=0) continue;
+                 Item[] dst=player.arrItemBody;
+                 int index=slot;
+                 if(dst[slot]!=null)
+@@ -174,6 +179,14 @@
+                 dst[index]=gift;
+                 wallet.clothMask|=1<<slot;
+             }
++            wallet.kitVersion=1;
++        }
++        private bool HasStarterPiece(int offerId)
++        {
++            foreach (var slots in new[] {player.arrItemBody,player.arrItemBag,player.arrItemBox})
++                foreach (Item item in slots)
++                    if (item!=null && item.itemId==offerId && progress.TryGetValue(item,out GearProgress st) && st.starter) return true;
++            return false;
+         }
+         private static void AdaptStarter(Item item)
+         {
+@@ -337,6 +350,7 @@
+             wallet.bag = SaveItems(player.arrItemBag);
+             wallet.body = SaveItems(player.arrItemBody);
+             wallet.box = SaveItems(player.arrItemBox);
++            if (discipleGear != null) wallet.petBody = SaveItems(discipleGear);
+             PlayerPrefs.SetString(saveKey, JsonUtility.ToJson(wallet));
+         }
+ 
+@@ -838,6 +852,10 @@
+                     player.setPartOld();
+                     return true;
+                 case 2002: if (body >= 0) Unequip(body); return true;
++                case 2006: UnequipDisciple(item); return true;
++                case 2090:
++                    if (bag >= 0) EquipDisciple(bag); else Message("Hãy đưa món đồ vào hành trang trước.");
++                    return true;
+                 case 2003:
+                     if (bag >= 0) Discard(1, bag); else if (body >= 0) Discard(0, body);
+                     return true;
+diff -ruN a/Assets/Scripts/Assembly-CSharp/Game2/Panel.cs b/Assets/Scripts/Assembly-CSharp/Game2/Panel.cs
+--- a/Assets/Scripts/Assembly-CSharp/Game2/Panel.cs	2026-12-17 07:54:01.246239014 +0000
++++ b/Assets/Scripts/Assembly-CSharp/Game2/Panel.cs	2026-12-17 07:54:01.248767401 +0000
+@@ -6692,6 +6692,7 @@
+                 worn ? "Tháo" : OfflineEconomy.IsPorata(obj.template.id)
+                 ? (LocalTraining.DiscipleFused ? "Tách" : "Hợp thể") : OfflineEconomy.IsCapsule(obj.template.id) ? "Bay" : "Sử dụng";
+             menu.addElement(new Command(label,this,worn ? 2002 : 2001,obj));
++            if(!worn && LocalTraining.CanDiscipleWear(obj)) menu.addElement(new Command("Mặc cho đệ",this,2090,obj));
+             menu.addElement(new Command("Chi tiết",()=>ShowDetails(obj,0)));
+             if(!worn && GameCanvas.panel.type==1) menu.addElement(new Command("Bán",this,3002,obj));
+             if(!worn) menu.addElement(new Command("Bỏ",this,2003,obj));
