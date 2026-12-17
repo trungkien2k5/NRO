@@ -741,3 +741,59 @@
          PlayerPrefs.SetInt(t+"-counter",r.counter);
          PlayerPrefs.SetInt(t+"-mob-multiplier",r.multiplier);
          PlayerPrefs.Save();
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineCampaign.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineCampaign.cs
+@@ -27,6 +27,7 @@
+             string saved = PlayerPrefs.GetString(saveKey);
+             progress = string.IsNullOrEmpty(saved) ? new Progress() : JsonUtility.FromJson<Progress>(saved) ?? new Progress();
+             progress.quest = Mathf.Clamp(progress.quest, 0, data.quests.Length);
++            SkipSocialQuests();
+             if (Quest != null)
+             {
+                 progress.step = Mathf.Clamp(progress.step, 0, Quest.steps.Length - 1);
+@@ -39,6 +40,36 @@
+         private OfflineAdventureData.Quest Quest => progress.quest < data.quests.Length ? data.quests[progress.quest] : null;
+         private OfflineAdventureData.Step Step => Quest?.steps[progress.step];
+         private OfflineAdventureData.Daily Daily => Array.Find(data.side, task => task.id == progress.dailyId);
++
++        private static bool IsSocialQuest(int id)
++        {
++            switch (id)
++            {
++                // Original story requirements, keyed by source ID, not translated display text.
++                case 12: // Join a guild with enough members.
++                case 13: // First guild mission, with a teammate.
++                case 15: // Second guild mission, with two guildmates.
++                case 16: // Challenge other human players (previously emulated by the offline arena).
++                case 25: // Android story branch requiring two guildmates.
++                case 27: // Android story branch requiring two guildmates.
++                case 28: // Cell story branch requiring two guildmates.
++                    return true;
++                default:
++                    return false;
++            }
++        }
++
++        private void SkipSocialQuests()
++        {
++            // Existing campaign saves store an array index, not a quest ID. Never compact
++            // or reorder the catalog: a save on a retained quest keeps its exact place.
++            while (Quest != null && IsSocialQuest(Quest.id))
++            {
++                progress.quest++;
++                progress.step = 0;
++                progress.count = 0;
++            }
++        }
+ 
+         internal void Save() => PlayerPrefs.SetString(saveKey, JsonUtility.ToJson(progress));
+ 
+@@ -72,6 +103,8 @@
+                     var finished = Quest;
+                     progress.quest++;
+                     progress.step = 0;
++                    // Skip without finishing these records: only the quest actually played is paid.
++                    SkipSocialQuests();
+                     player.cPower += global::System.Math.Min(finished.power, long.MaxValue - player.cPower);
+                     player.cTiemNang += global::System.Math.Min(finished.potential, long.MaxValue - player.cTiemNang);
+                     wallet.Credit(10);
