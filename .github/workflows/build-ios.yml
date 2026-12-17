@@ -2,9 +2,6 @@ name: Build iPhone IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/ios-runtime-maintenance]
-    paths: ['.build-input/project.zip', '.build-input/project.part-*', '.github/workflows/build-ios.yml', '.github/maintenance.py']
 
 permissions:
   contents: read
@@ -15,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Free disk space (Unity docker image rất nặng)
         shell: bash
@@ -36,98 +33,15 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare the Unity project
+      - name: Verify and extract the offline Unity project
         shell: bash
         run: |
           set -euo pipefail
-          package="$RUNNER_TEMP/nro-unity-project.zip"
-          if [[ -f .build-input/project.zip ]]; then
-            cp .build-input/project.zip "$package"
-          else
-            cat .build-input/project.part-* > "$package"
-          fi
-          echo "dcd4684e7ee33c30549199bc3b717090918630d747486a2e11ccfe2264bda691  $package" | sha256sum -c -
-          mkdir -p unity
-          unzip -q "$package" -d unity
-          test -f unity/ProjectSettings/ProjectVersion.txt
-
-      - name: Apply offline runtime maintenance
-        shell: bash
-        run: python3 .github/maintenance.py unity
-
-      - name: Verify offline world and resolve System.Math in both clients
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd unity
-          python3 - <<'PY'
-          import json, pathlib, re
-          assets = pathlib.Path("Assets")
-          resources = assets / "Resources"
-          maps = json.loads((resources / "BundledGameData/world_catalog.json").read_text())["maps"]
-          ids = {m["id"] for m in maps if m["configOk"] and m["width"] > 0 and m["height"] > 0}
-          assert len(ids) == 163
-          assert all((resources / f"res/mymap/{i}.bytes").stat().st_size > 0 for i in ids)
-          assert all(p["mapId"] in ids for m in maps for p in m["portals"])
-          start = next(m for m in maps if m["id"] == 0)
-          assert start["npcs"] and {p["mapId"] for p in start["portals"]} == {1,21,42}
-          assert len(list((resources / "res/x4/smallimage").glob("Small*.png"))) > 1000
-          for client in ["Game1", "Game2"]:
-              root = assets / "Scripts" / "Assembly-CSharp" / client
-              training = (root / "LocalTraining.cs").read_text()
-              for required in ["SmallImage.InitOfflineCache()", "new LocalWorldActors(map)", "new Waypoint(", "AddGohanSkills"]:
-                  assert required in training, required
-              for source in [*root.glob("Local*.cs"), *root.glob("Offline*.cs")]:
-                  code = source.read_text()
-                  fixed = re.sub(r"(?<![\w.:])Math\.(?=(?:Abs|Min|Max|Pow|Sign)\s*\()", "global::System.Math.", code)
-                  if fixed != code:
-                      source.write_text(fixed)
-          print("Verified offline world", len(ids), "maps and", sum(len(m["portals"]) for m in maps), "portals")
-          import json
-          from pathlib import Path
-          catalog = Path("Assets/Resources/BundledGameData/world_catalog.json")
-          data = json.loads(catalog.read_text())
-          maps = {m["id"]:m for m in data["maps"]}
-          # Map 111 uses a 52-column grid. Align its sole exit with the right edge.
-          gate, = maps[111]["portals"]
-          assert gate["mapId"] == 47 and maps[111]["width"] == 52
-          gate.update(minX=1224, maxX=1248, minY=312, maxY=336, x=60, y=336)
-          for m in maps.values():
-              for p in m["portals"]:
-                  assert 0 <= p["minX"] <= p["maxX"] <= m["width"] * 24
-                  assert 0 <= p["minY"] <= p["maxY"] <= m["height"] * 24
-                  dest = maps[p["mapId"]]
-                  assert 0 <= p["x"] < dest["width"] * 24 and 0 <= p["y"] < dest["height"] * 24
-          catalog.write_text(json.dumps(data, ensure_ascii=False, separators=(",",":")))
-          for client in ["Game1", "Game2"]:
-              root = assets / "Scripts" / "Assembly-CSharp" / client
-              char = root / "Char.cs"
-              code = char.read_text()
-              code = code.replace("private bool sealed;", "private bool mafubaSealed;").replace("=> sealed", "=> mafubaSealed")
-              assert "private bool mafubaSealed;" in code
-              char.write_text(code)
-          # Use the same native pixel dimensions as the verified character parts.
-          art = resources / "res/x4"
-          template = (art / "smallimage/Small1743.png.meta").read_text()
-          settings = template[template.index("TextureImporter:"):]
-          assert "nPOTScale: 0" in settings and "enableMipMap: 0" in settings
-          count = 0
-          for folder in ["smallimage", "bg", "t"]:
-              for meta in (art / folder).glob("*.png.meta"):
-                  original = meta.read_text()
-                  if "TextureImporter:" not in original:
-                      assert re.fullmatch(r"fileFormatVersion: 2\nguid: [a-f0-9]{32}\s*", original)
-                      meta.write_text(original.rstrip() + "\n" + settings)
-                      count += 1
-          print("Applied native image dimensions to", count, "textures")
-          PY
-
-      - name: Cache Unity Library
-        uses: actions/cache@v4
-        with:
-          path: unity/Library
-          key: Library-iOS-${{ hashFiles('.build-input/**', '.github/maintenance.py') }}
-          restore-keys: Library-iOS-
+          cat .build-input/project.part-* > "$RUNNER_TEMP/nro.zip"
+          echo "ddc1023e6d62f89028946683cb0b1b9d1e8beca003486fb8ec81692cfeca5959  $RUNNER_TEMP/nro.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/nro.zip" -d unity
+          test -s unity/Assets/StreamingAssets/NroData.bin
+          rm "$RUNNER_TEMP/nro.zip"
 
       - name: Export the Unity Xcode project
         uses: game-ci/unity-builder@v4
@@ -152,7 +66,7 @@ jobs:
           test -d build/iOS/NRO/Unity-iPhone.xcodeproj
           tar -czf xcode-project.tar.gz -C build/iOS NRO
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: NRO-xcode-project
           path: xcode-project.tar.gz
@@ -165,7 +79,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: NRO-xcode-project
 
@@ -184,6 +98,10 @@ jobs:
           export_dir="build/iOS/NRO"
           project="$export_dir/Unity-iPhone.xcodeproj"
           derived_data="$RUNNER_TEMP/nro-xcode"
+          /usr/libexec/PlistBuddy -c "Delete :UIFileSharingEnabled" "$export_dir/Info.plist" || true
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$export_dir/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :LSSupportsOpeningDocumentsInPlace" "$export_dir/Info.plist" || true
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$export_dir/Info.plist"
           xcodebuild -project "$project" -scheme Unity-iPhone \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$derived_data" CODE_SIGNING_ALLOWED=NO build
@@ -196,16 +114,20 @@ jobs:
           fi
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
           test -x "$app/$executable"
+          pack="$(find "$app" -type f -name NroData.bin -print -quit)"
+          test -n "$pack"
+          test "$(stat -f %z "$pack")" = 417720423
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
           package="$RUNNER_TEMP/nro-package"
           mkdir -p "$package/Payload" artifacts
           ditto "$app" "$package/Payload/$(basename "$app")"
-          ditto -c -k --keepParent "$package/Payload" artifacts/NRO-Gohan-offline.ipa
-          unzip -tq artifacts/NRO-Gohan-offline.ipa
+          ditto -c -k --keepParent "$package/Payload" artifacts/NRO-Offline.ipa
+          unzip -tq artifacts/NRO-Offline.ipa
 
       - name: Save IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: NRO-iOS-runtime-maintenance
-          path: artifacts/NRO-Gohan-offline.ipa
+          name: NRO-Offline-IPA
+          path: artifacts/NRO-Offline.ipa
           if-no-files-found: error
 
