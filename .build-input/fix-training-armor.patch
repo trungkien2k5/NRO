@@ -797,3 +797,240 @@
                      player.cPower += global::System.Math.Min(finished.power, long.MaxValue - player.cPower);
                      player.cTiemNang += global::System.Math.Min(finished.potential, long.MaxValue - player.cTiemNang);
                      wallet.Credit(10);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
+@@ -184,11 +184,18 @@
+             return true;
+         }
+ 
++        internal static bool PlayerPetGroundIdle(Char owner)
++        {
++            return LocalTraining.IsPlaying && owner != null && owner.me && owner.statusMe == 1
++                && owner.cvx == 0 && owner.cvy == 0 && !owner.isFlyUp && !owner.isMount && !owner.isTeleport
++                && TileMap.tileTypeAt(owner.cx, owner.cy + 1, 2);
++        }
++
+         private sealed class SpiritFlight
+         {
+             private UnityEngine.Vector2 position;
+             private float seen = -999f;
+-            internal void Follow(mGraphics g,int k,int x,int y,int dir)
++            internal void Follow(mGraphics g,int k,int x,int y,int dir,bool groundIdle)
+             {
+                 var target = new UnityEngine.Vector2(x-dir*29, y-46);
+                 float now=LocalTraining.Focus.Clock;
+@@ -197,7 +204,7 @@
+                 else
+                     position=UnityEngine.Vector2.Lerp(position,target,1f-UnityEngine.Mathf.Exp(-12f*(now-seen)));
+                 seen=now;
+-                SpiritArt.Paint(g,k,UnityEngine.Mathf.RoundToInt(position.x),UnityEngine.Mathf.RoundToInt(position.y),dir);
++                SpiritArt.Paint(g,k,UnityEngine.Mathf.RoundToInt(position.x),UnityEngine.Mathf.RoundToInt(position.y),dir,still:groundIdle);
+             }
+         }
+         private readonly SpiritFlight playerSpirit=new SpiritFlight(), discipleSpirit=new SpiritFlight();
+@@ -213,7 +220,7 @@
+                 bool onDisciple = equipment==discipleGear;
+                 Char wearer=onDisciple ? Char.myPetz() : player;
+                 if(wearer!=null && x==wearer.cx && global::System.Math.Abs(y-wearer.cy)<15)
+-                    (onDisciple ? discipleSpirit : playerSpirit).Follow(g,petId,x,y,dir);
++                    (onDisciple ? discipleSpirit : playerSpirit).Follow(g,petId,x,y,dir,!onDisciple && PlayerPetGroundIdle(wearer));
+                 else SpiritArt.Paint(g,petId,x-dir*23,y-35,dir);
+             }
+             return wing;
+@@ -334,12 +341,13 @@
+                 cache[k,f]=tex;
+                 return tex;
+             }
+-            internal static void Paint(mGraphics g,int k,int x,int y,int side,bool icon=false)
++            internal static void Paint(mGraphics g,int k,int x,int y,int side,bool icon=false,bool still=false)
+             {
+                 if (UnityEngine.Event.current==null || UnityEngine.Event.current.type!=UnityEngine.EventType.Repaint) return;
+                 float z=mGraphics.zoomLevel;
+-                int f=icon?0:(GameCanvas.gameTick/4)%12;
+-                if(k>=3 && !icon) y+=Wave(f*UnityEngine.Mathf.PI/6,2);
++                bool freezeBeast=still && k>=3;
++                int f=icon||freezeBeast?0:(GameCanvas.gameTick/4)%12;
++                if(k>=3 && !icon && !freezeBeast) y+=Wave(f*UnityEngine.Mathf.PI/6,2);
+                 float scale=z*(icon?(k < 3 ? .136f : .32f):.5f);
+                 var pos=new UnityEngine.Vector2((x+g.getTranslateX())*z,(y+g.getTranslateY())*z);
+                 var color=UnityEngine.GUI.color; var matrix=UnityEngine.GUI.matrix;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
+@@ -1603,7 +1603,7 @@
+ 						petFollow.cmtoX = TileMap.pxw - 100;
+ 					}
+ 				}
+-				petFollow.update();
++				petFollow.update(OfflineEconomy.PlayerPetGroundIdle(this));
+ 			}
+ 			if (!me && cHP <= 0 && clanID != -100 && statusMe != 14 && statusMe != 5)
+ 			{
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Assets/src/g/PetFollow.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Assets/src/g/PetFollow.cs
+@@ -41,6 +41,7 @@
+ 		private int[] frame = new int[4] { 0, 1, 2, 1 };
+ 
+ 		private int count;
++		private bool still;
+ 
+ 		public PetFollow()
+ 		{
+@@ -62,7 +63,7 @@
+ 		{
+ 			int w = 32;
+ 			int h = 32;
+-			int num = ((GameCanvas.gameTick % 10 > 5) ? 1 : 0);
++			int num = ((!still && GameCanvas.gameTick % 10 > 5) ? 1 : 0);
+ 			if (fimg > 0)
+ 			{
+ 				w = wimg;
+@@ -72,9 +73,16 @@
+ 			SmallImage.drawSmallImage(g, smallID, f, cmx, cmy + 3 + num, w, h, (dir != 1) ? 2 : 0, StaticObj.VCENTER_HCENTER);
+ 		}
+ 
+-		public void update()
++		public void update(bool groundIdle = false)
+ 		{
+ 			moveCamera();
++			still = groundIdle;
++			if (still)
++			{
++				count = 0;
++				f = frame.Length == 0 ? 0 : frame[0];
++				return;
++			}
+ 			if (GameCanvas.gameTick % 3 == 0)
+ 			{
+ 				f = frame[count];
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -62,6 +62,7 @@
+             }
+             InstallSpirits(shopData);
+             InstallShopBoosts(shopData);
++            InstallGrowthBoards(shopData);
+             offers = shopData.offers.ToDictionary(offer => offer.id);
+             orderedOffers = shopData.offers.ToArray();
+             accessories = OfflineAdventureData.Load<AccessoryCatalog>("offline_accessories").entries.ToDictionary(entry => entry.item);
+@@ -246,7 +247,7 @@
+             if (!wallet.boardGiven)
+             {
+                 wallet.boardGiven = new[] {player.arrItemBody, player.arrItemBag, player.arrItemBox}
+-                    .Any(items => Array.Exists(items, IsBoard));
++                    .Any(items => Array.Exists(items, IsLegacyBoard));
+                 if (!wallet.boardGiven && FindRoom(out Item[] dest, out int pos))
+                 {
+                     dest[pos] = CreateItem(offers[507], 1);
+@@ -266,8 +267,36 @@
+             return index >= 0;
+         }
+ 
+-        internal static bool IsBoard(Item item) => item != null && item.template != null &&
++        private const int GrowthBoardOfferStart = 350001;
++        private const int GrowthBoardPercent = 100;
++        // Actual bundled mounts: Ván bay thần tài, Cân đẩu vân ngũ sắc, Chổi bay Phù Thủy.
++        private static readonly short[] GrowthBoards = { 2108, 733, 743 };
++
++        private static void InstallGrowthBoards(OfflineAdventureData.Shops data)
++        {
++            var regular = Array.Find(data.offers, offer => offer.id == 507);
++            var growth = new List<OfflineAdventureData.Offer>();
++            for (int i = 0; i < GrowthBoards.Length; i++)
++            {
++                short template = GrowthBoards[i];
++                if (!Array.Exists(data.items, item => item.id == template)) continue;
++                growth.Add(new OfflineAdventureData.Offer
++                {
++                    id = GrowthBoardOfferStart + i, item = template, npc = 16, tab = 19,
++                    category = "Phụ kiện", price = regular?.price ?? 50,
++                    options = new[] { new OfflineAdventureData.Option { id = 101, value = GrowthBoardPercent } }
++                });
++            }
++            data.offers = data.offers.Concat(growth).ToArray();
++        }
++
++        private static bool IsLegacyBoard(Item item) => item?.template != null &&
+             (item.template.id == 348 || item.template.id == 351);
++        internal static bool IsGrowthBoard(Item item) => item?.template != null &&
++            Array.IndexOf(GrowthBoards, item.template.id) >= 0;
++        internal static bool IsBoard(Item item) => IsLegacyBoard(item) || IsGrowthBoard(item);
++        private int EquippedGrowthBoardBonus => player.arrItemBody != null && player.arrItemBody.Length > 6 &&
++            IsGrowthBoard(player.arrItemBody[6]) ? GrowthBoardPercent : 0;
+ 
+         internal int FilledStars(Item item, out int sockets)
+         {
+@@ -782,6 +811,9 @@
+                 item.indexUI = slot;
+                 if (player.arrItemBag[index] != null) player.arrItemBag[index].indexUI = index;
+                 ApplyEquipment();
++                if (slot == 6 && (IsGrowthBoard(item) || IsGrowthBoard(player.arrItemBag[index])) &&
++                    (player.isMount || player.isStartMount || player.isEndMount))
++                    player.isHaveMount = player.checkHaveMount();
+                 if (slot == TrainingArmorSlot)
+                     Message("Đã mặc " + item.template.name + " · -" + TrainingArmorRankPercent(item.template.id) + "% Sức đánh.");
+             }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+@@ -284,7 +284,7 @@
+ 
+         internal int SocketDrain => redCount * 5;
+         internal int DrainBonus => SocketDrain + (HongLien.Worn(player)?10:0);
+-        internal int GrowthBonus => redCount * 20 - starterCount * 10 + (HongLien.Worn(player)?200:0);
++        internal int GrowthBonus => redCount * 20 - starterCount * 10 + (HongLien.Worn(player)?200:0) + EquippedGrowthBoardBonus;
+         internal int AttackBonus => attackCount * 3;
+         internal long BoostGain(long value, bool petBonus=false) => AddPercent(value, GrowthBonus + (petBonus?200:0));
+ 
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
+@@ -60,17 +60,20 @@
+                     Quaternion.identity,new Vector3(dir<0?-scale:scale,scale,1));
+                 float elapsed=t-p.hongStrike;
+                 bool air=p.isMount||p.isFlyUp||p.statusMe==3||p.statusMe==4||p.statusMe==6||p.statusMe==10||LocalTraining.IsImperialMoving(p);
++                // The costume's regular air frames already include a flying sword.
++                // Use the upright body on a real mount so its chosen sprite is not covered.
++                bool airPose=air && !(!compact && p.isMount && p.WearsGrowthBoard);
+                 bool hit=p.skillPaint!=null||p.isPaintNewSkill||(p.hongStrike>0 && elapsed<.28f);
+                 bool run=p.statusMe==2 && !air;
+                 bool idle=!run&&!hit&&!air;
+                 float beat=Mathf.Sin(t*Mathf.PI);
+-                int frame=hit?16+Mathf.Min(3,(int)(Mathf.Max(0,elapsed)*14)):air?12+(int)(t*7)%4:run?8+(int)(t*12)%4:(int)(t*4)%8;
+-                float h=air?80:run||hit?72:67;
+-                float cy=idle?-35+beat*1.3f:air?-39+beat:-35;
++                int frame=hit?16+Mathf.Min(3,(int)(Mathf.Max(0,elapsed)*14)):airPose?12+(int)(t*7)%4:run?8+(int)(t*12)%4:(int)(t*4)%8;
++                float h=airPose?80:run||hit?72:67;
++                float cy=idle?-35+beat*1.3f:airPose?-39+beat:-35;
+                 float size=idle?110+beat*3:87;
+                 Draw(fx,0,0,cy,size,size,t*30,idle?1:.57f);
+                 if(idle) Draw(fx,1,0,-1,89+beat*4,22+beat*2,0,.94f);
+-                Draw(body,frame,air?-6:-4,cy,h,h);
++                Draw(body,frame,airPose?-6:-4,cy,h,h);
+                 for(int i=0;i<(idle?12:5);i++)
+                 {
+                     float u=Mathf.Repeat(t*.25f+i*.381966f,1);
+@@ -100,6 +103,8 @@
+ 	{
+ 		internal bool hongDisciple;
+         internal float hongStrike;
++        internal bool WearsGrowthBoard => me && LocalTraining.IsPlaying && arrItemBody != null
++            && arrItemBody.Length > 6 && OfflineEconomy.IsGrowthBoard(arrItemBody[6]);
+         public string xuStr;
+ 
+ 		public string luongStr;
+@@ -4156,7 +4161,7 @@
+ 
+ 		public void paintMount1(mGraphics g)
+ 		{
+-            if(HongLien.Worn(this) && HongLien.Ready()) return;
++            if(!WearsGrowthBoard && HongLien.Worn(this) && HongLien.Ready()) return;
+ 			if (xMount <= GameScr.cmx || xMount >= GameScr.cmx + GameCanvas.w)
+ 			{
+ 				return;
+@@ -4268,7 +4273,7 @@
+ 
+ 		public void paintMount2(mGraphics g)
+ 		{
+-            if(HongLien.Worn(this) && HongLien.Ready()) return;
++            if(!WearsGrowthBoard && HongLien.Worn(this) && HongLien.Ready()) return;
+ 			if (xMount <= GameScr.cmx || xMount >= GameScr.cmx + GameCanvas.w)
+ 			{
+ 				return;
