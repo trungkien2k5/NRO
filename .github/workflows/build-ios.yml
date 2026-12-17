@@ -49,6 +49,7 @@ jobs:
           for update in Game1 TrangBi Porata-Train Kiem-Hiep Tu-Tien Hong-Lien; do
             bash ".build-input/NRO-$update.sh" "$PWD/unity"
           done
+          patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-forge-damage.patch
           test ! -d unity/Assets/Scripts/Assembly-CSharp/Game2
           test -s unity/Assets/Resources/HongLien.bytes
           test -s unity/Assets/Resources/LienFX.bytes

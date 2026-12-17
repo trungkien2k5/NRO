@@ -1,0 +1,120 @@
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -845,8 +845,7 @@
+                 {
+                     int id = option.optionTemplate.id;
+                     long value = id == 22 || id == 23 ? option.param * 1000L : option.param;
+-                    if (value > 0 && state.level > 0 && IsEquipmentStat(id))
+-                        value += (value * state.level * 5 + 99) / 100;
++                    if (IsEquipmentStat(id)) value += UpgradeStatBonus(value, state.level);
+                     switch (id)
+                     {
+                         case 0: player.cDamFull += value; break;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+@@ -113,6 +113,40 @@
+         {
+             return option == 0 || option == 6 || option == 7 || option == 14
+                 || option == 22 || option == 23 || option == 47;
++        }
++
++        private static long UpgradeStatBonus(long value, int level)
++        {
++            return value > 0 && level > 0 ? (value * level * 5 + 99) / 100 : 0L;
++        }
++
++        private int GearLevel(Item item)
++        {
++            return item != null && progress.TryGetValue(item, out GearProgress state) ? state.level : 0;
++        }
++
++        internal string GearOptionText(Item item, ItemOption option)
++        {
++            if (option.optionTemplate.id != 0) return option.getOptionString();
++            long bonus = UpgradeStatBonus(option.param, GearLevel(item));
++            if (bonus == 0) return option.getOptionString();
++            string value = NinjaUtil.getMoneys(option.param + bonus);
++            return NinjaUtil.Replace(option.optionTemplate.name, "#", value) + " (+" + NinjaUtil.getMoneys(bonus) + ")";
++        }
++
++        internal string ForgeDamageText(Item item)
++        {
++            long baseDamage = 0, bonus = 0;
++            int level = GearLevel(item);
++            foreach (ItemOption option in item.itemOption)
++            {
++                if (option?.optionTemplate?.id != 0) continue;
++                baseDamage += option.param;
++                bonus += UpgradeStatBonus(option.param, level);
++            }
++            if (baseDamage <= 0) return "";
++            return "SĐ " + NinjaUtil.getMoneys(baseDamage + bonus) +
++                (bonus > 0 ? " (+" + NinjaUtil.getMoneys(bonus) + ")" : "");
+         }
+ 
+         internal static bool CanUpgrade(Item item)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1565,6 +1565,8 @@
+ 
+         [Serializable] private class Portrait { public int head_id,avatar_id; }
+         [Serializable] private class Portraits { public Portrait[] entries; }
++        internal static string GearOptionText(Item item, ItemOption option) =>
++            playing && economy != null ? economy.GearOptionText(item, option) : option.getOptionString();
+         internal static string CrystalText(Item item) => playing && economy != null ? economy.CrystalText(item) : "";
+         internal static int GearDrain => playing && economy != null ? economy.SocketDrain : 0;
+         internal static int GearGrowth => playing && economy != null ? economy.GrowthBonus : 0;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGearScreen.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGearScreen.cs
+@@ -188,6 +188,11 @@
+             int right = x + 7 + half;
+             int first = footer - 47;
+             int second = footer - 24;
++            string damage = economy.ForgeDamageText(slot.item);
++            if (damage.Length > 0 && first >= 99)
++                Label(g, mFont.tahoma_7b_dark, damage, x + 6, 87, width - 12);
++            if (first >= 111)
++                Label(g, mFont.tahoma_7b_dark, slot.equipped ? "Đang mặc" : "Trong túi", x + 6, 99, width - 12);
+             Button(g, x + 4, first, half, 21, state.level < OfflineEconomy.MaxGearLevel
+                 ? "Nâng " + OfflineEconomy.UpgradeChance(state) + "%" : "Tối đa +7", Blush,
+                 OfflineEconomy.CanUpgrade(slot.item) && state.level < OfflineEconomy.MaxGearLevel
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
+@@ -1782,7 +1782,7 @@
+                             }
+                             continue;
+                         }
+-                        empty = item.itemOption[k].getOptionString();
++                        empty = LocalTraining.GearOptionText(item, item.itemOption[k]);
+                         if (!empty.Equals(string.Empty) && item.itemOption[k].optionTemplate.id != 72)
+                         {
+                             if (item.itemOption[k].optionTemplate.id == 102)
+@@ -6684,7 +6684,7 @@
+                 int space=mFont.tahoma_7.getWidth(suffix)+5;
+                 mFont.tahoma_7_green.drawString(g,FitLine(obj.template.name,wScroll-31-space),xScroll+30,y,0);
+                 mFont.tahoma_7b_dark.drawString(g,suffix,xScroll+wScroll-3,y,mFont.RIGHT);
+-                string sub=obj.itemOption!=null && obj.itemOption.Length>0 ? obj.itemOption[0].getOptionString() : obj.template.description;
++                string sub=obj.itemOption!=null && obj.itemOption.Length>0 ? LocalTraining.GearOptionText(obj,obj.itemOption[0]) : obj.template.description;
+                 if(!shop && obj.template.id==521) sub=LocalTraining.CardTime(obj);
+                 if (!shop && LocalTraining.CrystalText(obj).Length > 0) sub = LocalTraining.CrystalText(obj);
+                 mFont.tahoma_7_blue.drawString(g,FitLine(sub,wScroll-33),xScroll+30,y+11,0);
+@@ -6723,7 +6723,7 @@
+             if(obj.template.id==521) info.Add(LocalTraining.CardTime(obj));
+             else if(bonus.Length==0 && !string.IsNullOrEmpty(obj.info) && obj.info!=obj.template.description) info.Add(obj.info);
+             if(obj.itemOption!=null) foreach(var opt in obj.itemOption)
+-                if(opt!=null && opt.optionTemplate!=null) info.Add(opt.getOptionString());
++                if(opt!=null && opt.optionTemplate!=null) info.Add(LocalTraining.GearOptionText(obj,opt));
+             var lines=new List<string>();
+             foreach(var line in info) lines.AddRange(mFont.tahoma_7.splitFontArray(line,155));
+             int n=Mathf.Min(5,lines.Count-page);
+@@ -6828,8 +6828,8 @@
+ Char equippedPlayer = Char.myCharz();
+ string[] summary = {
+     "HP +" + totalHP + "%  KI +" + totalMP + "%",
+-    "SĐ +" + totalDame + "%  CM " + equippedPlayer.cCriticalFull + "%",
+-    "ST chí mạng " + (200 + totalDameCM) + "%",
++    "SĐ " + NinjaUtil.getMoneys(equippedPlayer.cDamFull) + " (+" + totalDame + "%)",
++    "CM " + equippedPlayer.cCriticalFull + "%  STCM " + (200 + totalDameCM) + "%",
+     "Hút HP " + totalHutHP + "%  KI " + totalHutMP + "%",
+     "TN/SM +" + LocalTraining.GearGrowth + "%",
+     "K.choáng " + (khangtdhs ? "Có" : "-") + "  Lạnh " + (chonglanh ? "Có" : "-")
