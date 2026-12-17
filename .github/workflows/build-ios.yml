@@ -40,6 +40,10 @@ jobs:
           cat .build-input/project.part-* > "$RUNNER_TEMP/nro.zip"
           echo "ddc1023e6d62f89028946683cb0b1b9d1e8beca003486fb8ec81692cfeca5959  $RUNNER_TEMP/nro.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/nro.zip" -d unity
+          cat .build-input/ultra.part-0{0,1,2,3} > "$RUNNER_TEMP/ultra.zip"
+          echo "93d21391af505bf3e3fd1cd6fdf9e31443d97798f259bb2fe83c344e354a00af  $RUNNER_TEMP/ultra.zip" | sha256sum -c -
+          unzip -oq "$RUNNER_TEMP/ultra.zip" -d unity
+          test -s unity/Assets/Resources/Instinct/B.png
           test -s unity/Assets/StreamingAssets/NroData.bin
           rm "$RUNNER_TEMP/nro.zip"
 
