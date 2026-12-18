@@ -10962,3 +10962,2009 @@ p.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+
     (s.replace('\n','\r\n') if b'\r\n' in raw else s).encode())
 print('NRO #20 nine real lighting bends; matching jagged reflection and thicker cyan, gold and red forks')
 PY_NRO_LIGHTNING_ZIGZAG
+
+# Offline Đại hội: ladder and live arena, version-3 state.
+python3 - <<'PY_NRO_LADDER_BASE'
+from pathlib import Path
+from hashlib import sha256
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+e={
+'NroCupRules.cs':'18d3b93d92be5f842d032f454e46ce39a45479979302c10a88941017e2ddf693',
+'NroCupBridge.cs':'880f9887e01ee051c0f8c64110617ddbc29ea3e390b3a2c7302ca2099a16864a',
+'NroCupUi.cs':'be66f9d1413b7f8a049358a54145d99ceb60461de08d14ff6a4d444a376e6547',
+}
+for name,wanted in e.items():
+ p=g/name
+ if not p.is_file() or sha256(p.read_bytes()).hexdigest()!=wanted: raise SystemExit('Ranked ladder only replaces exact 94ab0b1 emitted '+name)
+
+
+PY_NRO_LADDER_BASE
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupRules.cs <<'CS_NRO_REPLACE_NroCupRules'
+using System;
+using System.Collections.Generic;
+using M=global::System.Math;
+
+namespace Game1
+{
+    internal static partial class NroCup
+    {
+        internal const int SeasonDays=7, Exchanges=9, MaxLosses=3;
+        internal const string PlayerId="player";
+        internal const int SessionMs=3600000, BoutMs=45000, ExchangeMs=5000;
+        private const int MaxRoster=25, ContactMs=3000;
+        private const long Hour=TimeSpan.TicksPerHour;
+        private const long DayTicks=TimeSpan.TicksPerDay;
+        [Serializable] public sealed class Fighter
+        {
+            // Legacy bracket fields retained for reading prior save records.
+            public string id,name; public long power; public int look,body,leg,wins,margin,seed,training;
+        }
+        [Serializable] public sealed class Match
+        {
+            public int a=-1,b=-1,winner=-1,scoreA,scoreB,played,seed;
+            public bool walkover,draw;
+            public int[] attacksA=new int[Exchanges],attacksB=new int[Exchanges],hpA=new int[Exchanges],hpB=new int[Exchanges];
+        }
+        [Serializable] public sealed class Honor { public int season,points; public string id,name; }
+        [Serializable] public sealed class SeasonRow { public string id,name; public int points,wins,bonus,days; }
+        [Serializable] public sealed class State
+        {
+            public int version,firstDay,season,day,rank,lastPayDay=-1,lastPayRank,lastPayAmount;
+            public long pending;
+            public bool joined,hasPlayed; // v1 import markers, not used to qualify ladder play
+            public string lastNotice;
+            public Fighter[] entrants;
+            public Match[] matches;
+            public Honor[] history=new Honor[0];
+            public SeasonRow[] ledger=new SeasonRow[0];
+            public int[] ladder;
+            public int losses,completed,serial,drawMask,snapshotDay=-1;
+            public long highTicks,deadline;
+            public bool active;
+            public string owner;
+            public bool running,queuedDefense;
+            public int liveMs,boutStartMs,boutKind,sessionNo,sessionDay,boutSerial,previousA=-1,previousB=-1;
+            public int queued=-1,queueWait,choice=-1,playerInputs;
+        }
+        internal static int DayKey(DateTime utc) => (int)((utc.Ticks+7L*Hour)/DayTicks);
+        internal static DateTime CutoffUtc(int day) => new DateTime(day*DayTicks+13L*Hour,DateTimeKind.Utc);
+        internal static int RewardForRank(int rank) => rank==1?300:rank>=2&&rank<=5?100:rank>=6&&rank<=10?50:0;
+        internal static bool ClockAllowed(State s,DateTime utc) => s!=null && DayKey(utc)>=s.day && utc.Ticks>=s.highTicks;
+        internal static int IndexMine(State s)=>s?.entrants==null?-1:Array.FindIndex(s.entrants,f=>f!=null&&f.id==PlayerId);
+        internal static int[] StandingOrder(State s)=>s?.ladder==null?new int[0]:(int[])s.ladder.Clone();
+        static int Mix(int seed,int n,int salt)
+        {
+            unchecked{
+                uint u=(uint)seed+0x9e3779b9u*(uint)(n+1)+(uint)salt*0x85ebca6bu;
+                u=(u^(u>>16))*0x21f0aaadu;u=(u^(u>>15))*0x735a2d97u;return (int)((u^(u>>15))&0x7fffffff);
+            }
+        }
+        static int Hash(string id)
+        {
+            unchecked{uint h=2166136261u;foreach(char c in id)h=(h^c)*16777619u;return (int)(h&0x7fffffff);}
+        }
+        static SeasonRow Row(State s,string id,string name)
+        {
+            foreach(var r in s.ledger)if(r.id==id){r.name=name;return r;}
+            var entry=new SeasonRow{id=id,name=name};
+            Array.Resize(ref s.ledger,s.ledger.Length+1);s.ledger[s.ledger.Length-1]=entry;return entry;
+        }
+        static List<Fighter> Unique(Fighter[] roster)
+        {
+            var all=new List<Fighter>();
+            if(roster==null)return all;
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var f in roster)if(f!=null&&!string.IsNullOrEmpty(f.id)&&seen.Add(f.id))all.Add(f);
+            all.Sort((a,b)=>{
+                if(a.id==PlayerId)return b.id==PlayerId?0:-1;if(b.id==PlayerId)return 1;
+                return string.CompareOrdinal(a.id,b.id);
+            });
+            if(all.Count>MaxRoster)all.RemoveRange(MaxRoster,all.Count-MaxRoster);
+            return all;
+        }
+        internal static bool RosterReady(Fighter[] roster)
+        {
+            var all=Unique(roster);return all.Count>=11 && all[0].id==PlayerId;
+        }
+        static void Refresh(State s,Fighter[] roster,bool first)
+        {
+            var all=Unique(roster);
+            if(first){
+                s.entrants=new Fighter[all.Count];
+                s.ladder=new int[all.Count];
+                for(int i=0;i<all.Count;i++){s.entrants[i]=new Fighter{id=all[i].id};s.ladder[i]=i;}
+            }
+            foreach(var f in s.entrants){
+                var raw=all.Find(a=>a.id==f.id);
+                if(raw==null)continue; // keep identities/positions even if a later catalog omits one
+                var r=Row(s,raw.id,raw.name);
+                f.name=string.IsNullOrWhiteSpace(raw.name)?raw.id:raw.name;
+                f.training=f.id==PlayerId?0:r.bonus;f.power=(long)M.Min((100m+f.training)*M.Max(1L,raw.power)/100m,long.MaxValue);
+                f.look=raw.look;f.body=raw.body;f.leg=raw.leg;f.seed=Hash(f.id);
+            }
+        }
+        static void Rank(State s){s.rank=Array.IndexOf(s.ladder,IndexMine(s))+1;}
+        static void Promote(State s,int winner,int loser)
+        {
+            int a=Array.IndexOf(s.ladder,winner),b=Array.IndexOf(s.ladder,loser);
+            if(a>b&&b>=0){s.ladder[a]=loser;s.ladder[b]=winner;}
+        }
+        internal static State Create(DateTime utc,Fighter[] roster) => CreateCore(utc,roster);
+        static State CreateCore(DateTime utc,Fighter[] roster)
+        {
+            if(!RosterReady(roster))return null;
+            int day=DayKey(utc);
+            var s=new State{version=3,firstDay=day,day=day,season=1,highTicks=utc.Ticks};
+            Refresh(s,roster,true);
+            Array.Sort(s.ladder,(x,y)=>{
+                if(x==0)return y==0?0:1;if(y==0)return -1;
+                int c=s.entrants[y].power.CompareTo(s.entrants[x].power);
+                return c!=0?c:string.CompareOrdinal(s.entrants[x].id,s.entrants[y].id);
+            });
+            ResetRing(s);
+            Rank(s);
+            // An already-past cutoff for a new profile is not an opportunity to invent a reward.
+            if(utc>=CutoffUtc(day))s.snapshotDay=day;
+            return s;
+        }
+        static void ResetRing(State s)
+        {
+            s.matches=new[]{new Match(),new Match()};
+            s.running=false;s.boutKind=0;s.liveMs=s.boutStartMs=s.boutSerial=0;
+            s.previousA=s.previousB=s.queued=s.choice=-1;
+            s.queueWait=s.playerInputs=0;s.queuedDefense=false;
+        }
+        internal static bool CanChallenge(int challengerRank,int targetRank)
+            =>challengerRank>targetRank&&targetRank>0&&challengerRank-targetRank<=(challengerRank<=15?2:3);
+        static int Place(State s,int entrant)=>Array.IndexOf(s.ladder,entrant)+1;
+        static bool Eligible(State s,int rival,bool defense)
+        {
+            if(rival<0||rival>=s.entrants.Length||(s.drawMask&(1<<rival))!=0)return false;
+            int other=Place(s,rival);
+            return defense?s.rank==1&&CanChallenge(other,1):CanChallenge(s.rank,other);
+        }
+        internal static int[] Available(State s,bool defense=false)
+        {
+            if(s==null||!s.running||s.active||s.queued>=0||s.losses>=MaxLosses)return new int[0];
+            var found=new List<int>(3);
+            for(int i=0;i<s.ladder.Length;i++)if(Eligible(s,s.ladder[i],defense))found.Add(s.ladder[i]);
+            if(!defense)found.Reverse();
+            return found.ToArray();
+        }
+        internal static bool StartLive(State s,DateTime utc)
+        {
+            if(!ClockAllowed(s,utc)||s.running||s.active)return false;
+            ResetRing(s);s.running=true;s.highTicks=utc.Ticks;
+            if(s.sessionNo<int.MaxValue)s.sessionNo++;s.sessionDay=s.day;
+            s.lastNotice="Đã mở đài trực tiếp · 60 phút.";
+            StartAi(s);
+            return s.running;
+        }
+        static void StartAi(State s)
+        {
+            int count=s.ladder.Length, mine=IndexMine(s), fallbackA=-1,fallbackB=-1;
+            // A cyclic rank-space scan guarantees every stable rank eventually gets a turn.
+            int first=(int)(((long)s.day+s.sessionNo*5L+s.boutSerial*7L)%count);
+            for(int n=0;n<count;n++){
+                int pos=(first+n)%count, a=s.ladder[pos];if(a==mine||pos==0)continue;
+                int reach=M.Min(pos,pos+1<=15?2:3), bias=Mix(s.day+s.sessionNo,s.boutSerial,a)%reach;
+                for(int k=0;k<reach;k++){
+                    int b=s.ladder[pos-1-((bias+k)%reach)];if(b==mine)continue;
+                    if(fallbackA<0){fallbackA=a;fallbackB=b;}
+                    if((a==s.previousA&&b==s.previousB)||(a==s.previousB&&b==s.previousA))continue;
+                    SetAi(s,a,b);return;
+                }
+            }
+            if(fallbackA>=0)SetAi(s,fallbackA,fallbackB);
+            else {s.running=false;s.boutKind=0;s.queued=-1;s.queueWait=0;s.queuedDefense=false;}
+        }
+        static void SetAi(State s,int a,int b)
+        {
+            s.boutKind=1;s.boutStartMs=s.liveMs;s.previousA=a;s.previousB=b;
+            s.matches[1]=new Match{a=a,b=b,seed=Mix(s.day^s.sessionNo,s.boutSerial,Hash(s.entrants[a].id)^Hash(s.entrants[b].id))};
+            if(s.queued>=0)s.queueWait=1;
+        }
+        internal static bool Queue(State s,int rival,bool defense,DateTime utc)
+        {
+            if(!ClockAllowed(s,utc)||Array.IndexOf(Available(s,defense),rival)<0)return false;
+            s.queued=rival;s.queueWait=1;s.queuedDefense=defense;
+            s.highTicks=utc.Ticks;
+            s.lastNotice="Đã ghi danh. Chờ cặp trên đấu xong.";
+            return true;
+        }
+        internal static bool Withdraw(State s,DateTime utc)
+        {
+            if(!ClockAllowed(s,utc)||s.queued<0)return false;
+            s.queued=-1;s.queueWait=0;s.queuedDefense=false;s.highTicks=utc.Ticks;
+            s.lastNotice="Đã rời hàng chờ. Không mất lượt.";
+            return true;
+        }
+        static void BeginPlayer(State s,int rival,string session)
+        {
+            if(s.serial<int.MaxValue)s.serial++;
+            s.matches[0]=new Match{a=IndexMine(s),b=rival,seed=Mix(s.day,s.serial,Hash(s.entrants[rival].id))};
+            s.boutKind=2;s.boutStartMs=s.liveMs;
+            s.active=true;s.owner=session;s.choice=-1;s.playerInputs=0;
+            s.lastNotice="Đến lượt của bạn: "+s.entrants[rival].name+".";
+        }
+        static bool Ended(Match m)=>m.winner>=0||m.draw||m.walkover;
+        static int Outcome(int a,int b)=>a==b?0:((a+1)%3==b?1:-1);
+        static int Ai(State s,Match m,bool left)
+        {
+            var f=s.entrants[left?m.a:m.b];int sample=Mix(m.seed,m.played,left?3:7)%100;
+            int style=Hash(f.id)%3;
+            if(m.played>0&&sample<23+M.Min(24,f.training/3)){
+                int previous=left?m.attacksB[m.played-1]:m.attacksA[m.played-1];
+                return (previous+2)%3;
+            }
+            return sample<51?style:Mix(m.seed,m.played,left?11:13)%3;
+        }
+        static int Hit(int move,int outcome,int edge,int noise)
+            =>M.Max(1,(move==2?8:move==1?15:12)+(outcome>0?10:outcome<0?-8:0)+edge+noise);
+        static void Step(State s,Match m,int a,int b,bool legacy=false,bool live=false)
+        {
+            int i=m.played;int result=Outcome(a,b);
+            double ratio=M.Log10((double)s.entrants[m.a].power)-M.Log10((double)s.entrants[m.b].power);
+            int edge=(int)M.Round(M.Max(-6.0,M.Min(6.0,2.0*ratio)))+
+                M.Min(6,s.entrants[m.a].training/10)-M.Min(6,s.entrants[m.b].training/10);
+            int da=Hit(a,result,edge,Mix(m.seed,i,19)%5-2),db=Hit(b,-result,-edge,Mix(m.seed,i,23)%5-2);
+            if(result>0&&a==2)db=0;if(result<0&&b==2)da=0;
+            m.attacksA[i]=a;m.attacksB[i]=b;
+            m.scoreA=live?m.scoreA+da:M.Min(100,m.scoreA+da);m.scoreB=live?m.scoreB+db:M.Min(100,m.scoreB+db);
+            m.hpA[i]=live?M.Max(i<Exchanges-1?1:0,100-m.scoreB*100/150):100-m.scoreB;
+            m.hpB[i]=live?M.Max(i<Exchanges-1?1:0,100-m.scoreA*100/150):100-m.scoreA;
+            m.played++;
+            if((!live&&(m.scoreA>=100||m.scoreB>=100))||m.played>=Exchanges){
+                if(m.scoreA!=m.scoreB)m.winner=m.scoreA>m.scoreB?m.a:m.b;
+                else if(!legacy)m.draw=true;
+                else m.winner=da!=db?(da>db?m.a:m.b):(s.entrants[m.a].seed<s.entrants[m.b].seed?m.a:m.b);
+            }
+        }
+        internal static bool PlayRound(State s,int choice,DateTime utc,string session)
+        {
+            if(!ClockAllowed(s,utc)||!s.active||s.boutKind!=2||s.owner!=session||choice<0||choice>2||
+               s.choice>=0||(s.liveMs-s.boutStartMs)%ExchangeMs>=ContactMs)return false;
+            var m=s.matches[0];if(Ended(m)||m.played!=(s.liveMs-s.boutStartMs)/ExchangeMs)return false;
+            s.choice=choice;s.playerInputs++;s.highTicks=utc.Ticks;s.lastNotice="";
+            return true;
+        }
+        static void ResolvePlayer(State s,DateTime utc)
+        {
+            if(!s.active)return; // abandoned earlier; leave old result on the board until the bell
+            if(s.playerInputs==0){Forfeit(s,utc,"Hết 45 giây không ra đòn");return;}
+            var m=s.matches[0];int oldRank=s.rank;
+            s.completed=M.Min(1000000,s.completed+1);s.active=false;s.owner=null;s.deadline=0;
+            if(m.draw){
+                s.drawMask|=1<<m.b;
+                s.lastNotice="Hòa: không đổi hạng hoặc lượt thua. Đổi đối thủ hôm nay.";
+            }else if(m.winner==m.a){
+                Promote(s,m.a,m.b);Rank(s);
+                s.entrants[m.a].wins=M.Min(1000000,s.entrants[m.a].wins+1);
+                s.lastNotice=s.rank<oldRank?"Thắng, lên #"+s.rank+".":"Thắng, giữ #"+s.rank+".";
+            }else{
+                Lose(s,m);s.lastNotice="Thua · "+s.losses+"/"+MaxLosses+" hôm nay · hạng #"+s.rank+".";
+            }
+        }
+        static void ResolveAi(State s)
+        {
+            var m=s.matches[1];if(m.winner<0)return;
+            int loser=m.winner==m.a?m.b:m.a;
+            s.entrants[m.winner].wins=M.Min(1000000,s.entrants[m.winner].wins+1);
+            Promote(s,m.winner,loser);Rank(s);
+        }
+        static void AdvanceRing(State s,int elapsed,DateTime end,string owner,bool present)
+        {
+            while(s.running&&elapsed>0){
+                int old=s.liveMs-s.boutStartMs;
+                int advance=M.Min(elapsed,BoutMs-old);
+                if(advance<=0)break;
+                int next=old+advance;
+                var m=s.matches[s.boutKind==2?0:1];
+                if(s.boutKind==1||s.active){
+                    while(!Ended(m)&&m.played<Exchanges&&next>=m.played*ExchangeMs+ContactMs){
+                        int a=s.boutKind==1?Ai(s,m,true):
+                            (s.choice>=0&&m.played==old/ExchangeMs?s.choice:2);
+                        Step(s,m,a,Ai(s,m,false),false,true);
+                    }
+                }
+                if(old/ExchangeMs!=next/ExchangeMs)s.choice=-1;
+                s.liveMs+=advance;elapsed-=advance;
+                if(next<BoutMs)break;
+                if(s.boutKind==1)ResolveAi(s);
+                else if(s.boutKind==2)ResolvePlayer(s,end.AddMilliseconds(-elapsed));
+                s.boutSerial++;
+                if(s.liveMs>=SessionMs){
+                    if(s.queued>=0)s.lastNotice="Hết phiên, đã xóa ghi danh. Không mất lượt.";
+                    s.running=false;s.boutKind=0;s.queued=-1;s.queuedDefense=false;s.queueWait=0;break;
+                }
+                if(s.queued>=0){
+                    if(s.queueWait>0)s.queueWait--;
+                    if(!Eligible(s,s.queued,s.queuedDefense)||s.losses>=MaxLosses){
+                        s.queued=-1;s.queueWait=0;s.queuedDefense=false;
+                        s.lastNotice="Đối thủ đã đổi hạng, ghi danh đã hủy. Không mất lượt.";
+                    }else if(s.queueWait==0&&present&&!string.IsNullOrEmpty(owner)){
+                        int rival=s.queued;s.queued=-1;s.queuedDefense=false;
+                        BeginPlayer(s,rival,owner);continue;
+                    }
+                }
+                StartAi(s);
+            }
+        }
+        static readonly string[] Opening={"Ra đài đi, đừng trốn!","Cho xin cái hạng nào!","Giữ hạng nổi không?"},
+            Retort={"Khịa xong nhớ né nha!","Đợi đấy, tới lượt tao!","Đòn đó gãi ngứa à?"},
+            Narrow={"Sát nút rồi!","Có qua có lại hả!","Khó ăn phết!"},
+            Hurt={"Ối đau! Má ơi!","Ui, hạng tui tiêu rồi!","Khốn, hụt mất đòn!"},
+            Happy={"Tới công chuyện rồi!","Hết gáy nhé!","Ha! Đòn đó thấm chưa?"};
+        internal static string LiveBanter(State s,out int speaker)
+        {
+            speaker=-1;if(s==null||!s.running||s.boutKind!=1)return "";
+            var m=s.matches[1];int ms=s.liveMs-s.boutStartMs;
+            int ix=Mix(m.seed,ms/10000,71)%3;
+            if(ms>=300&&ms<3300){
+                speaker=m.a;return Opening[ix];
+            }
+            if(ms>=10600&&ms<13300&&m.played>=2){
+                speaker=m.b;return Retort[ix];
+            }
+            if(ms>=23600&&ms<26300&&m.played>=4){
+                bool trailing=m.scoreA>m.scoreB; speaker=trailing?m.b:m.a;
+                if(M.Abs(m.scoreA-m.scoreB)<7)return Narrow[ix];
+                return Hurt[ix];
+            }
+            if(ms>=43200&&m.played==Exchanges){
+                speaker=m.draw?m.b:m.winner;
+                return m.draw?"Hòa á? Cay thật chứ!":Happy[ix];
+            }
+            return "";
+        }
+        static void Lose(State s,Match m)
+        {
+            s.losses=M.Min(MaxLosses,s.losses+1);
+            Promote(s,m.b,m.a);Rank(s);
+        }
+        internal static bool Forfeit(State s,DateTime utc,string reason)
+        {
+            if(s==null||!s.active)return false;
+            var m=s.matches[0];
+            m.walkover=true;m.winner=m.b; s.active=false;s.owner=null;s.deadline=0;
+            Lose(s,m);
+            s.highTicks=M.Max(s.highTicks,utc.Ticks);
+            s.lastNotice=reason+" · tính 1 lượt thua ("+s.losses+"/"+MaxLosses+").";
+            return true;
+        }
+        static void Snapshot(State s)
+        {
+            if(s.snapshotDay>=s.day)return;
+            // The completed flag is only based on a resolved match with real player inputs,
+            // never spectating, selecting an opponent, idle timeout or abandonment.
+            int rank=s.completed>0?s.rank:0;
+            int reward=RewardForRank(rank);
+            s.snapshotDay=s.day;s.lastPayDay=s.day;s.lastPayRank=rank;s.lastPayAmount=reward;
+            s.pending=s.pending>long.MaxValue-reward?long.MaxValue:s.pending+reward;
+            for(int i=0;i<s.ladder.Length;i++){
+                var f=s.entrants[s.ladder[i]];if(f.id==PlayerId&&rank==0)continue;
+                var r=Row(s,f.id,f.name);r.days++;r.wins+=M.Min(6,f.wins);r.points+=s.ladder.Length-i+(i==0?4:0);
+            }
+        }
+        static void EndSeason(State s,int next)
+        {
+            SeasonRow champion=null;
+            foreach(var r in s.ledger)
+                if(r.days>0&&(champion==null||r.points>champion.points||
+                   (r.points==champion.points&&(r.wins>champion.wins||
+                    (r.wins==champion.wins&&string.CompareOrdinal(r.id,champion.id)<0)))))champion=r;
+            if(champion!=null){
+                var h=new Honor{season=s.season,id=champion.id,name=champion.name,points=champion.points};
+                Array.Resize(ref s.history,s.history.Length+1);s.history[s.history.Length-1]=h;
+            }
+            foreach(var r in s.ledger){
+                if(r.id!=PlayerId&&r.days>0)r.bonus=M.Min(150,r.bonus+2+M.Min(15,r.points/r.days*3/4));
+                r.wins=r.days=r.points=0;
+            }
+            s.season=next;
+        }
+        internal static bool Due(State s,DateTime utc,string session)
+        {
+            if(!ClockAllowed(s,utc))return false;
+            return DayKey(utc)>s.day||(s.snapshotDay<s.day&&utc>=CutoffUtc(s.day))||(s.active&&s.owner!=session);
+        }
+        internal static bool Sync(State s,DateTime utc,string session,Fighter[] roster)
+        {
+            if(!Due(s,utc,session))return false;
+            int currentDay=DayKey(utc);bool rolling=currentDay>s.day;
+            DateTime cutoff=CutoffUtc(s.day);
+            bool snapshot=(rolling||utc>=cutoff)&&s.snapshotDay<s.day;
+            // Offline absence has no fabricated rounds. A lost process forfeits an already
+            // started player match, but never alters the rank as-of a past 20:00.
+            if(s.active&&(rolling||s.owner!=session)&&utc<cutoff)
+                Forfeit(s,utc,rolling?"Qua ngày mới":"Đã thoát giữa trận");
+            if(snapshot)Snapshot(s);
+            if(s.active&&(rolling||s.owner!=session))Forfeit(s,utc,rolling?"Qua ngày mới":"Đã thoát giữa trận");
+            if(rolling){
+                int season=M.Max(s.season,(currentDay-s.firstDay)/SeasonDays+1);
+                if(season>s.season)EndSeason(s,season);
+                s.day=currentDay;s.completed=0;s.losses=0;s.drawMask=0;s.serial=0;
+                foreach(var f in s.entrants)f.wins=0;
+                if(RosterReady(roster))Refresh(s,roster,false);
+                ResetRing(s);Rank(s);
+                if(utc>=CutoffUtc(currentDay))s.snapshotDay=currentDay;
+            }
+            s.highTicks=utc.Ticks;return true;
+        }
+        internal static bool TickLive(State s,DateTime utc,string owner,Fighter[] roster,int elapsed,bool present)
+        {
+            if(!ClockAllowed(s,utc))return false;
+            // Real foreground slices only. Never give a resumed process a queued hour of results.
+            if(elapsed<0||elapsed>2500||utc.Ticks-s.highTicks>2500L*TimeSpan.TicksPerMillisecond)elapsed=0;
+            if(DayKey(utc)!=s.day||(s.active&&s.owner!=owner))elapsed=0;
+            elapsed=(int)M.Min(elapsed,M.Max(0,(utc.Ticks-s.highTicks)/TimeSpan.TicksPerMillisecond));
+            long cutoff=CutoffUtc(s.day).Ticks;
+            if(elapsed>0&&s.running&&s.snapshotDay<s.day&&utc.Ticks>=cutoff){
+                // Rank changes exactly at 20:00 are after the closing snapshot.
+                long start=utc.Ticks-elapsed*TimeSpan.TicksPerMillisecond;
+                int before=(int)M.Min(elapsed,M.Max(0,(cutoff-start-1)/TimeSpan.TicksPerMillisecond));
+                if(before>0){AdvanceRing(s,before,new DateTime(cutoff-1,DateTimeKind.Utc),owner,present);elapsed-=before;}
+            }
+            bool changed=Sync(s,utc,owner,roster);
+            if(elapsed>0&&s.running){AdvanceRing(s,elapsed,utc,owner,present);s.highTicks=utc.Ticks;return true;}
+            if(s.running&&utc.Ticks>s.highTicks){s.highTicks=utc.Ticks;return true;}
+            return changed;
+        }
+        internal static State UpgradeRanked(State s,DateTime utc,string owner,Fighter[] roster)
+        {
+            if(s==null||s.version!=2||s.entrants==null||s.matches==null||s.matches.Length<1)return null;
+            if(s.active){
+                if(!ClockAllowed(s,utc)||s.matches[0]==null||s.matches[0].b<0||s.matches[0].b>=s.entrants.Length)return null;
+                var cutoff=CutoffUtc(s.day);
+                if(utc>=cutoff&&s.snapshotDay<s.day&&M.Min(utc.Ticks,s.deadline)>cutoff.Ticks)Snapshot(s);
+                Forfeit(s,utc,"Phiên cũ đã đóng");
+            }
+            s.active=false;s.owner=null;s.deadline=0;ResetRing(s);s.version=3;
+            Sync(s,utc,owner,roster);
+            return s;
+        }
+        // A sealed v1 bracket can be present in older wallets at upgrade. Resolve
+        // only its remaining old receipt once; there is no v1 route or active UI.
+        static int LegacyAi(State s,Match m,bool left)
+        {
+            var f=s.entrants[left?m.a:m.b];int pattern=Mix(m.seed,m.played,left?3:7)%100;
+            uint h=2166136261u^47u;
+            unchecked{foreach(char c in f.id)h=(h^c)*16777619u;h^=h>>16;h*=2246822519u;h^=h>>13;h*=3266489917u;h^=h>>16;}
+            int style=(int)((h&0x7fffffff)%3);
+            if(m.played>0&&pattern<28+M.Min(22,f.training/3))
+                return ((left?m.attacksB[m.played-1]:m.attacksA[m.played-1])+2)%3;
+            return pattern<59?style:Mix(m.seed,m.played,left?11:13)%3;
+        }
+        static int LegacyReceipt(State source)
+        {
+            if(!source.hasPlayed||source.entrants==null||source.entrants.Length!=16||source.matches==null||source.matches.Length!=15)return 0;
+            const int count=16;
+            var copy=new State {entrants=new Fighter[count],matches=new Match[15]};
+            for(int i=0;i<count;i++){
+                var f=source.entrants[i];
+                if(f==null||string.IsNullOrEmpty(f.id)||f.power<1)return 0;
+                copy.entrants[i]=new Fighter{id=f.id,power=f.power,seed=f.seed,training=f.training,wins=f.wins,margin=f.margin};
+            }
+            for(int i=0;i<15;i++){
+                var m=source.matches[i];
+                if(m==null||m.a< -1||m.a>=count||m.b< -1||m.b>=count||m.winner< -1||m.winner>=count||
+                    m.played<0||m.played>Exchanges||m.attacksA==null||m.attacksA.Length!=Exchanges||m.attacksB==null||m.attacksB.Length!=Exchanges)return 0;
+                copy.matches[i]=new Match{a=m.a,b=m.b,winner=m.winner,seed=m.seed,played=m.played,
+                    scoreA=m.scoreA,scoreB=m.scoreB,attacksA=(int[])m.attacksA.Clone(),attacksB=(int[])m.attacksB.Clone()};
+            }
+            int me=IndexMine(copy);if(me<0)return 0;
+            for(int i=0;i<copy.matches.Length;i++){
+                var m=copy.matches[i];if(m.winner>=0)continue;
+                if(m.a<0||m.b<0)return 0;
+                if(m.a==me||m.b==me){
+                    m.winner=m.a==me?m.b:m.a;if(m.a==me)m.scoreB=100;else m.scoreA=100;
+                }else{
+                    while(m.played<Exchanges&&m.winner<0)Step(copy,m,LegacyAi(copy,m,true),LegacyAi(copy,m,false),true);
+                    if(m.winner<0)return 0;
+                }
+                copy.entrants[m.winner].wins++;
+                int spread=m.scoreA-m.scoreB;copy.entrants[m.a].margin+=spread;copy.entrants[m.b].margin-=spread;
+                if(i<14){
+                    int parent=i<8?8+i/2:i<12?12+(i-8)/2:14;
+                    if((i&1)==0)copy.matches[parent].a=m.winner;else copy.matches[parent].b=m.winner;
+                }
+            }
+            var player=copy.entrants[me];int rank=1;
+            foreach(var f in copy.entrants)
+                if(f.wins>player.wins||(f.wins==player.wins&&(f.margin>player.margin||
+                    (f.margin==player.margin&&f.seed<player.seed))))rank++;
+            return rank;
+        }
+        internal static State Migrate(State older,DateTime utc,Fighter[] roster)
+        {
+            if(older==null||older.version!=1||older.day<=0||older.day>3652057||older.lastPayDay>older.day)return null;
+            var s=CreateCore(utc,roster);if(s==null)return null;
+            s.pending=M.Max(0L,older.pending);s.highTicks=utc.Ticks;
+            s.firstDay=older.firstDay>0?M.Min(s.day,older.firstDay):s.day;
+            s.season=M.Max(1,older.season);
+            s.history=Array.FindAll(older.history??new Honor[0],h=>h!=null);
+            if(older.ledger!=null)foreach(var r in older.ledger)
+                if(r!=null&&!string.IsNullOrEmpty(r.id)){
+                    var fresh=Row(s,r.id,r.name);fresh.points=M.Max(0,r.points);fresh.wins=M.Max(0,r.wins);
+                    fresh.days=M.Max(0,r.days);fresh.bonus=M.Max(0,M.Min(150,r.bonus));
+                }
+            s.lastPayDay=older.lastPayDay<0?-1:older.lastPayDay+1;
+            s.lastPayRank=older.lastPayRank;s.lastPayAmount=older.lastPayAmount;
+            int previouslyPaid=s.lastPayDay, legacyRank=LegacyReceipt(older);
+            int carryRank=legacyRank>0?legacyRank:older.lastPayRank;
+            if(carryRank>0){
+                int start=M.Min(carryRank-1,s.ladder.Length-1);
+                int me=IndexMine(s),at=Array.IndexOf(s.ladder,me);
+                for(int i=at;i>start;i--)s.ladder[i]=s.ladder[i-1];
+                s.ladder[start]=me;
+            }
+            if(older.day>s.day){
+                s.day=older.day;s.highTicks=M.Max(s.highTicks,s.day*DayTicks-7L*Hour);
+                s.snapshotDay=M.Max(s.snapshotDay,previouslyPaid);
+            }
+            int legacyDue=older.day+1;
+            if(legacyRank>0&&legacyDue>previouslyPaid){
+                if(utc>=CutoffUtc(legacyDue)){
+                    int reward=RewardForRank(legacyRank);
+                    s.pending=s.pending>long.MaxValue-reward?long.MaxValue:s.pending+reward;
+                    s.lastPayDay=legacyDue;s.lastPayRank=legacyRank;s.lastPayAmount=reward;s.snapshotDay=M.Max(s.snapshotDay,legacyDue);
+                }else if(legacyDue==s.day){
+                    // Honour an earned legacy bracket result that has not reached its cutoff yet.
+                    s.completed=1;
+                }
+            }
+            s.snapshotDay=M.Max(s.snapshotDay,s.lastPayDay);
+            int nextSeason=(s.day-s.firstDay)/SeasonDays+1;
+            if(nextSeason>s.season)EndSeason(s,nextSeason);
+            Refresh(s,roster,false);
+            Rank(s);
+            s.lastNotice="Đã chuyển sang leo hạng. Giữ lịch sử mùa và ngọc chờ nhận.";
+            return s;
+        }
+    }
+}
+CS_NRO_REPLACE_NroCupRules
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupBridge.cs <<'CS_NRO_REPLACE_NroCupBridge'
+using System;
+using UnityEngine;
+using M=global::System.Math;
+
+namespace Game1
+{
+    internal static partial class NroCup
+    {
+        static readonly string ProcessSession=Guid.NewGuid().ToString("N");
+        static OfflineEconomy walletOwner;
+        static State basis,view;
+        static bool mustSave;
+        static double nextSample=-1,lastMono=-1,retryAt;
+        static long lastWall;
+        internal static State Current
+        {
+            get {
+                var w=LocalTraining.AchievementWallet;
+                var raw=w?.Tournament;
+                return raw==null||raw.version!=3?null:w==walletOwner&&object.ReferenceEquals(raw,basis)?view??raw:raw;
+            }
+        }
+        internal static int Mine()=>IndexMine(Current);
+        internal static int[] Standings()=>StandingOrder(Current);
+        internal static int[] Rivals()=>ClockAllowed(Current,DateTime.UtcNow)?Available(Current):new int[0];
+        internal static int[] Defenders()=>ClockAllowed(Current,DateTime.UtcNow)?Available(Current,true):new int[0];
+        static Fighter[] Roster()
+        {
+            var all=OfflineLivingWorld.GetRanking(); var roster=new Fighter[all.Length];
+            for(int i=0;i<all.Length;i++){
+                var x=all[i];var ch=x.IsPlayer?Char.myCharz():null;
+                roster[i]=new Fighter{id=x.Id,name=x.Name,power=x.Power,look=ch==null?x.Look:ch.head,
+                    body=ch==null?x.BodyPart:ch.body,leg=ch==null?x.LegPart:ch.leg};
+            }
+            return roster;
+        }
+        static State Copy(State s)=>JsonUtility.FromJson<State>(JsonUtility.ToJson(s));
+        static bool IsUsable(State s)
+        {
+            if(s==null||(s.version!=2&&s.version!=3)||s.firstDay<=0||s.day<s.firstDay||s.day>3652058||s.snapshotDay>s.day||
+                s.season<1||s.pending<0||s.highTicks<0||s.highTicks>DateTime.MaxValue.Ticks||
+                s.losses<0||s.losses>MaxLosses||s.completed<0||s.rank<1||
+                s.ledger==null||s.history==null||s.entrants==null||s.entrants.Length<11||s.entrants.Length>MaxRoster||
+                s.ladder==null||s.ladder.Length!=s.entrants.Length||s.matches==null||s.matches.Length!=(s.version==2?7:2)) return false;
+            var ids=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            int posMask=0;
+            foreach(var f in s.entrants)if(f==null||string.IsNullOrEmpty(f.id)||f.power<1||!ids.Add(f.id))return false;
+            foreach(int i in s.ladder){
+                if(i<0||i>=s.entrants.Length||(posMask&(1<<i))!=0)return false;
+                posMask|=1<<i;
+            }
+            if(s.rank>s.ladder.Length||s.entrants[s.ladder[s.rank-1]].id!=PlayerId)return false;
+            foreach(var r in s.ledger)if(r==null||string.IsNullOrEmpty(r.id))return false;
+            foreach(var m in s.matches){
+                if(m==null||m.played<0||m.played>Exchanges||m.a< -1||m.b< -1||m.a>=s.entrants.Length||m.b>=s.entrants.Length||
+                   m.winner< -1||m.winner>=s.entrants.Length||m.attacksA==null||m.attacksB==null||m.hpA==null||m.hpB==null||
+                   m.attacksA.Length!=Exchanges||m.attacksB.Length!=Exchanges||m.hpA.Length!=Exchanges||m.hpB.Length!=Exchanges)return false;
+                if(m.played>0&&(m.a<0||m.b<0||m.a==m.b))return false;
+                if(m.winner>=0&&m.winner!=m.a&&m.winner!=m.b)return false;
+            }
+            if(s.version==2)return !s.active||(s.matches[0].a==IndexMine(s)&&s.matches[0].b>=0&&!Ended(s.matches[0])&&
+                s.matches[0].played<Exchanges&&!string.IsNullOrEmpty(s.owner)&&s.deadline>s.highTicks);
+            return s.boutKind>=0&&s.boutKind<=2&&s.liveMs>=0&&s.liveMs<=SessionMs&&s.boutStartMs>=0&&
+                s.boutStartMs<=s.liveMs&&s.liveMs-s.boutStartMs<=BoutMs&&s.running==(s.boutKind!=0)&&
+                (!s.running||s.liveMs<SessionMs)&&s.queued>=-1&&s.queued<s.entrants.Length&&s.queued!=IndexMine(s)&&
+                (s.queued<0||s.boutKind==1)&&s.queueWait>=0&&s.queueWait<=1&&s.choice>=-1&&s.choice<=2&&
+                s.playerInputs>=0&&s.playerInputs<=Exchanges&&s.sessionNo>=0&&s.sessionDay>=0&&s.sessionDay<=s.day&&
+                (!s.active||(s.boutKind==2&&s.matches[0].a==IndexMine(s)&&s.matches[0].b>=0&&!string.IsNullOrEmpty(s.owner)))&&
+                (s.boutKind!=1||(s.matches[1].a>=0&&s.matches[1].b>=0&&s.matches[1].a!=s.matches[1].b));
+        }
+        static void Observe(OfflineEconomy w)
+        {
+            if(w==walletOwner&&object.ReferenceEquals(w?.Tournament,basis))return;
+            walletOwner=w;basis=w?.Tournament;view=null;mustSave=false;lastMono=-1;lastWall=0;nextSample=-1;
+        }
+        static bool Commit(OfflineEconomy w,State s,int award,out string msg)
+        {
+            msg="Chưa lưu được Đại hội.";
+            if(!IsUsable(s)||!w.CommitTournament(s,award,out msg))return false;
+            walletOwner=w;basis=s;view=null;mustSave=false;return true;
+        }
+        static bool Present()=>NroCupUi.IsOpen&&LocalTraining.IsPlaying&&(TileMap.mapID==52||TileMap.mapID==129);
+        internal static bool OpenOrSync()=>GetReady(DateTime.UtcNow,true);
+        static bool GetReady(DateTime utc,bool firstOpen)
+        {
+            var w=LocalTraining.AchievementWallet;
+            Observe(w);
+            if(w==null||!LocalTraining.CanCommitAchievementReward(w))return false;
+            if(basis==null||basis.version!=3){
+                State fresh;
+                if(basis==null||basis.version==0)fresh=Create(utc,Roster());
+                else if(basis.version==1)fresh=Migrate(basis,utc,Roster());
+                else if(basis.version==2&&IsUsable(basis))fresh=UpgradeRanked(Copy(basis),utc,ProcessSession,Roster());
+                else return false;
+                if(fresh!=null&&firstOpen&&fresh.sessionDay!=fresh.day)StartLive(fresh,utc);
+                return fresh!=null&&Commit(w,fresh,0,out _);
+            }
+            if(!TickCurrent(utc,0,Present()))return false;
+            var s=Current;
+            if(firstOpen&&s.sessionDay!=s.day&&ClockAllowed(s,utc)){
+                var next=Copy(s);
+                return StartLive(next,utc)&&Commit(w,next,0,out _);
+            }
+            return true;
+        }
+        static bool TickCurrent(DateTime utc,int elapsed,bool present,bool foregroundSample=false)
+        {
+            if(basis==null||basis.version!=3||walletOwner==null)return false;
+            if(!ClockAllowed(Current,utc))return true; // show fixed view, never progress/rewind it
+            if(mustSave){
+                if(!Commit(walletOwner,view,0,out _))return false;
+                elapsed=0; // don't count frame time while the necessary save was stalled
+            }
+            if(elapsed==0&&!Due(Current,utc,ProcessSession)&&
+                (!foregroundSample||!Current.running||utc.Ticks-Current.highTicks<=2500L*TimeSpan.TicksPerMillisecond))return true;
+            if(view==null){
+                if(!IsUsable(basis))return false;
+                view=Copy(basis);
+            }
+            if(!TickLive(view,utc,ProcessSession,DayKey(utc)>view.day?Roster():null,elapsed,present))return true;
+            bool hard=view.snapshotDay!=basis.snapshotDay||view.day!=basis.day||view.boutSerial!=basis.boutSerial||
+                view.active!=basis.active||view.running!=basis.running;
+            if(hard||view.liveMs-basis.liveMs>=15000){
+                mustSave=true;
+                return Commit(walletOwner,view,0,out _);
+            }
+            return true;
+        }
+        static bool Prepare(DateTime utc,out OfflineEconomy w,out State s,out string msg)
+        {
+            w=LocalTraining.AchievementWallet;s=null;msg="";
+            if(w==null||!GetReady(utc,false)){msg="Chưa lưu được Đại hội. Hãy thử lại khi bản đồ đã tải xong.";return false;}
+            if(!ClockAllowed(Current,utc)){msg="Đồng hồ đang sớm hơn lúc đã lưu. Không thể mở lại kỳ cũ.";return false;}
+            s=Copy(Current);return s!=null;
+        }
+        static bool SaveAction(OfflineEconomy w,State s,out string msg)
+        {
+            if(!Commit(w,s,0,out msg))return false;
+            msg=s.lastNotice??"";return true;
+        }
+        internal static bool StartSession(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!StartLive(s,utc)){msg="Đài đang có phiên thi đấu trực tiếp.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool BeginRanked(int rival,out string msg)=>Join(rival,false,out msg);
+        internal static bool BeginDefense(int rival,out string msg)=>Join(rival,true,out msg);
+        static bool Join(int rival,bool defense,out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(s.losses>=MaxLosses){msg="Đã thua đủ 3 trận. Đấu tiếp từ 00:00 giờ Việt Nam.";return false;}
+            if(!Queue(s,rival,defense,utc)){msg="Không thể ghi danh: kiểm tra phiên, hàng chờ và hạng đối thủ.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool CancelQueue(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!Withdraw(s,utc)){msg="Không còn tên trong hàng chờ.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool Fight(int match,int choice,out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(match!=0||!PlayRound(s,choice,utc,ProcessSession)){msg="Đã chốt đòn hoặc trận không còn hiệu lực.";return false;}
+            // Player inputs carry no payout/rank mutation until the 45s bell, so they
+            // need no whole-game export on every button tap. A cold quit still forfeits.
+            view=s;msg="";return true;
+        }
+        internal static bool Abandon(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!s.active){msg=s.lastNotice??"";return true;}
+            if(!Forfeit(s,utc,"Bỏ trận"))return false;
+            return SaveAction(w,s,out msg);
+        }
+        internal static string NextPayout()
+        {
+            var s=Current;if(s==null)return "20:00 giờ Việt Nam";
+            DateTime utc=DateTime.UtcNow,end=CutoffUtc(s.day);
+            if(s.snapshotDay>=s.day&&end<DateTime.MaxValue.AddDays(-1))end=end.AddDays(1);
+            var left=end-utc;
+            if(left.TotalSeconds<=0)return "Đang chốt 20:00";
+            return "20:00 giờ Việt Nam · còn "+(int)left.TotalHours+"g "+left.Minutes.ToString("00")+"p";
+        }
+        internal static string RemainingMatch()
+        {
+            var s=Current;if(s==null||!s.running)return "";
+            int left=M.Max(0,BoutMs-(s.liveMs-s.boutStartMs));
+            return ((left+999)/1000)+"s";
+        }
+        internal static bool Claim(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            long amount=s.pending;
+            if(amount<=0){msg="Không có thưởng chờ nhận. Chốt hạng 20:00 giờ Việt Nam.";return false;}
+            if(amount>int.MaxValue){msg="Phần thưởng vượt sức chứa của ví.";return false;}
+            s.pending=0;s.highTicks=utc.Ticks;
+            if(!Commit(w,s,(int)amount,out msg))return false;
+            msg="Đã nhận "+amount+" Ngọc Xanh.";return true;
+        }
+        internal static void Poll()
+        {
+            var w=LocalTraining.AchievementWallet;
+            Observe(w);
+            if(basis==null||w==null||!LocalTraining.IsPlaying)return;
+            double mono=Time.realtimeSinceStartupAsDouble;
+            if(mono<nextSample)return;
+            nextSample=mono+.08;
+            DateTime utc=DateTime.UtcNow;
+            double since=lastMono<0?0:mono-lastMono;
+            double wall=(utc.Ticks-lastWall)/(double)TimeSpan.TicksPerSecond;
+            int elapsed=since>0&&since<=2.5&&wall>0&&wall<=2.5&&M.Abs(since-wall)<.7?
+                (int)(M.Min(since,wall)*1000):0;
+            lastMono=mono;lastWall=utc.Ticks;
+            if(!LocalTraining.CanCommitAchievementReward(w))return;
+            if(mustSave&&mono<retryAt)return;
+            bool ok=basis.version==3?TickCurrent(utc,elapsed,Present(),true):
+                (basis.version==1||basis.version==2)&&GetReady(utc,false);
+            if(!ok)retryAt=mono+1;
+        }
+    }
+}
+CS_NRO_REPLACE_NroCupBridge
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupUi.cs <<'CS_NRO_REPLACE_NroCupUi'
+using System;
+using UnityEngine;
+namespace Game1
+{
+    // Read-only live floor plus the player’s queued/ranked controls. Fighters are private
+    // sprite copies; the cup rules are the sole source for hits, rank and rewards.
+    internal static class NroCupUi
+    {
+        static readonly Color Ink = new Color(.045f,.085f,.13f,1f), Card = new Color(.09f,.16f,.23f,1f),
+            Gold = new Color(.99f,.77f,.34f,1f), Teal = new Color(.23f,.86f,.78f,1f),
+            Red = new Color(1,.44f,.33f,1f), Ice = new Color(.89f,.95f,1f,1f);
+        static readonly string[] Tabs = {"Xếp hạng", "BXH", "Sàn đấu", "Vô địch", "Thưởng"};
+        static readonly string[] Actions = {"Đấm", "Chưởng", "Né"};
+        static GUIStyle text,title,middle,micro,btn,smallBtn;
+        static string notice="";
+        static int map,day,tab,page,duel=-1; 
+        static double nextSync, resultUntil;
+        enum ExitKind { None, Ladder, Close }
+        static ExitKind exitPrompt;
+        static bool open,seasonRanks,syncReady;
+        static NroCup.State cachedTable;static NroCup.SeasonRow[] seasonTable;
+        static int[] rankTable;
+        static void CacheRanks(NroCup.State s){
+            if(object.ReferenceEquals(cachedTable,s))return;
+            cachedTable=s;rankTable=NroCup.Standings();
+            seasonTable=System.Array.FindAll(s.ledger??new NroCup.SeasonRow[0],row=>row!=null&&row.days>0);
+            System.Array.Sort(seasonTable,(a,b)=>{
+                int c=b.points.CompareTo(a.points);if(c!=0)return c;
+                c=b.wins.CompareTo(a.wins);return c!=0?c:string.CompareOrdinal(a.id,b.id);
+            });
+        }
+        static readonly Char[] sprites=new Char[2];
+        static readonly int[] spriteKeys={-1,-1};
+        static readonly mGraphics brush=new mGraphics();
+        internal static bool IsOpen => open;
+        static bool Arena(int id) => id==52 || id==129;
+        internal static void Open()
+        {
+            if (!LocalTraining.IsPlaying || !Arena(TileMap.mapID) || NroPortableSaveMenu.BlocksGameplay ||
+                !LocalTraining.CanOpenSaveOverlay()) { OfflineEconomy.Message("Hãy dừng giao chiến trước khi mở đấu hạng."); return; }
+            if (!NroCup.OpenOrSync() || NroCup.Current==null) { OfflineEconomy.Message("Chưa mở được sổ đấu hạng."); return; }
+            LocalTraining.SyncTrainingClockForOverlay();
+            var s=NroCup.Current;
+            map=TileMap.mapID; day=s.day; open=syncReady=true; tab=page=0; nextSync=0; seasonRanks=false;
+            notice=s.lastNotice ?? ""; ClearStage(); CancelInput();
+            if(Queued(s))tab=2;
+            if (s.active && HasPlayerTape(s)) EnterPlayerStage();
+        }
+        static void CancelInput(){ if(Main.main!=null) Main.main.CancelInputForSaveOverlay(); }
+        static void ClearStage(){duel=-1; resultUntil=0; exitPrompt=ExitKind.None; sprites[0]=sprites[1]=null;spriteKeys[0]=spriteKeys[1]=-1;}
+        static void Close(){open=false;cachedTable=null;rankTable=null;seasonTable=null; ClearStage(); LocalTraining.SyncTrainingClockForOverlay(); CancelInput();}
+        static bool LiveRanked(NroCup.State s) => s!=null && s.active;
+        static bool HasPlayerTape(NroCup.State s) => s.matches!=null && s.matches.Length>0 && Ready(s,s.matches[0]);
+        static void FinishExit(ExitKind kind)
+        {
+            if (kind==ExitKind.Close) Close();
+            else { ClearStage(); tab=page=0; }
+        }
+        static void RequestExit(NroCup.State s,ExitKind kind)
+        {
+            if (LiveRanked(s)) { exitPrompt=kind; notice=""; return; }
+            FinishExit(kind);
+        }
+        static void ConfirmExit()
+        {
+            var kind=exitPrompt;
+            bool saved=NroCup.Abandon(out string msg);
+            var current=NroCup.Current;
+            if (saved || (current!=null && !current.active))
+            {
+                notice=msg ?? "";
+                if(kind==ExitKind.Close && notice.Length>0) OfflineEconomy.Message(notice);
+                FinishExit(kind);return;
+            }
+            // Keep the game on this decision surface until it can persist the forfeited match.
+            // Cancelling just returns to the same match; neither path exposes opponents.
+            notice=string.IsNullOrEmpty(msg)?"Chưa lưu được bỏ cuộc. Trận hạng vẫn đang giữ.":msg;
+        }
+        static void LeaveWorld()
+        {
+            if (LiveRanked(NroCup.Current))
+            {
+                bool saved=NroCup.Abandon(out string msg);
+                if (LocalTraining.IsPlaying)
+                    OfflineEconomy.Message(saved || !LiveRanked(NroCup.Current) ? msg : "Chưa lưu được bỏ cuộc. Trở lại Đại hội để tiếp tục hoặc bỏ trận.");
+            }
+            // A failed abandon keeps the persisted active match. Reopening always restores it;
+            // input in the new map is not trapped by this overlay.
+            Close();
+        }
+        static Rect R(float x,float y,float w,float h)=>new Rect(x,y,w,h);
+        static void Fill(Rect r,Color c)
+        {
+            if(Event.current.type!=EventType.Repaint||r.width<=0||r.height<=0)return;
+            var prev=GUI.color; GUI.color=c;GUI.DrawTexture(r,Texture2D.whiteTexture);GUI.color=prev;
+        }
+        static void Write(Rect r,string s,GUIStyle style,Color col)
+        {
+            var previous=GUI.contentColor; GUI.contentColor=col; GUI.Label(r,s,style);GUI.contentColor=previous;
+        }
+        static bool Button(Rect r,string s,bool enabled=true,bool small=false)
+        {
+            bool prev=GUI.enabled; GUI.enabled=prev&&enabled;
+            bool hit=GUI.Button(r,s,small?smallBtn:btn);GUI.enabled=prev;return hit;
+        }
+        static GUIStyle Style(GUIStyle basis,int size,TextAnchor anchor,bool bold)
+        {
+            var s=new GUIStyle(basis){fontSize=size,alignment=anchor,wordWrap=false,clipping=TextClipping.Clip,
+                fontStyle=bold?FontStyle.Bold:FontStyle.Normal};s.normal.textColor=Color.white;return s;
+        }
+        static void Styles()
+        {
+            if(text!=null)return;
+            text=Style(GUI.skin.label,14,TextAnchor.MiddleLeft,false);
+            micro=Style(text,12,TextAnchor.MiddleLeft,false);
+            title=Style(text,18,TextAnchor.MiddleLeft,true);
+            middle=Style(text,15,TextAnchor.MiddleCenter,true);
+            btn=Style(GUI.skin.button,14,TextAnchor.MiddleCenter,true);
+            smallBtn=Style(GUI.skin.button,12,TextAnchor.MiddleCenter,false);
+        }
+        static bool Valid(NroCup.State s,int idx) => s.entrants!=null&&idx>=0&&idx<s.entrants.Length&&s.entrants[idx]!=null;
+        static string Name(NroCup.State s,int idx) => Valid(s,idx)?s.entrants[idx].name:"Chờ đối thủ";
+        static bool Ready(NroCup.State s,NroCup.Match m) => m!=null&&Valid(s,m.a)&&Valid(s,m.b);
+        static double Clock=>Time.realtimeSinceStartupAsDouble;
+        internal static void Paint(float width,float height)
+        {
+            if(!open)return;
+            if(!LocalTraining.IsPlaying||TileMap.mapID!=map){LeaveWorld();return;}
+            // Gameplay FixedUpdate is paused underneath this modal; keep only the ring clock live.
+            if(Event.current.type==EventType.Repaint)NroCup.Poll();
+            double now=Clock;
+            if(now>=nextSync){nextSync=now+.8;syncReady=NroCup.OpenOrSync();}
+            var s=NroCup.Current;
+            if(s==null){Close();return;}
+            if(day!=s.day){
+                day=s.day; ClearStage();page=0;notice=s.lastNotice??"";
+                if (s.active && HasPlayerTape(s)) EnterPlayerStage();
+            }
+            // Restore a persisted active match, never allow a free exit to another opponent.
+            if(s.active && duel!=0 && HasPlayerTape(s)) EnterPlayerStage();
+            if(duel==0 && !s.active && syncReady && exitPrompt==ExitKind.None){
+                if(resultUntil<=0){resultUntil=now+3;notice=s.lastNotice??"";}
+                else if(now>=resultUntil){ClearStage();tab=page=0;}
+            }
+            Styles();
+            // A transient tiny safe-area report (rotation/resume) must not count as an escape
+            // nor dismiss this overlay. Render again once it has a usable size.
+            float w=Mathf.Min(610,width-8), h=Mathf.Min(409,height-8);
+            if(w<190||h<165)return;
+            float sc=Mathf.Min(1,Mathf.Min(w/397f,h/306f));
+            w/=sc;h/=sc;
+            Matrix4x4 old=GUI.matrix;
+            Fill(R(0,0,width,height),new Color(.014f,.026f,.045f,.92f));
+            GUI.BeginGroup(R((width-w*sc)/2,(height-h*sc)/2,w*sc,h*sc));
+            try
+            {
+                GUIUtility.ScaleAroundPivot(new Vector2(sc,sc),Vector2.zero);
+                Fill(R(0,0,w,h),Ink); Fill(R(0,0,4,h),Gold);
+                if(Button(R(w-65,6,58,32),"Đóng",exitPrompt==ExitKind.None)){RequestExit(s,ExitKind.Close);return;}
+                Write(R(13,5,w-83,32),"ĐẠI HỘI VÕ THUẬT   /   MÙA "+s.season,title,Gold);
+                if(exitPrompt!=ExitKind.None) { PaintExit(w,h);return; }
+                if(duel>=0) { PaintStage(s,w,h);return; }
+                float tw=(w-22)/Tabs.Length;
+                for(int i=0;i<Tabs.Length;i++){
+                    var r=R(11+i*tw,44,tw-3,34);
+                    if(Button(r,Tabs[i],true,true)){tab=i;page=0;notice="";}
+                    if(tab==i)Fill(R(r.x,r.yMax-3,r.width,3),Teal);
+                }
+                if(tab==0) Ladder(s,w,h); else if(tab==1) Rankings(s,w,h); else if(tab==2) LiveFloor(s,w,h);
+                else if(tab==3) Honors(s,w,h); else Rewards(s,w,h);
+                if(!syncReady) Write(R(13,h-34,w-26,30),"Chưa đồng bộ được dữ liệu. Các nút thay đổi trận đã khóa.",micro,Red);
+                else if(!string.IsNullOrEmpty(notice)) Write(R(13,h-34,w-26,30),notice,micro,Gold);
+            }
+            finally{GUI.matrix=old;GUI.EndGroup();}
+        }
+        static int Rows(float h) => Mathf.Clamp((int)((h-184)/35),2,6);
+        static void Pager(float w,float y,int length,int rows)
+        {
+            int max=global::System.Math.Max(0,(length-1)/rows);page=Mathf.Clamp(page,0,max);
+            if(Button(R(w-155,y,40,32),"‹",page>0))page--;
+            Write(R(w-113,y,58,32),(page+1)+"/"+(max+1),middle,Ice);
+            if(Button(R(w-56,y,44,32),"›",page<max))page++;
+        }
+        static void EnterPlayerStage()
+        {
+            ClearStage();duel=0;
+
+        }
+        static void PaintExit(float w,float h)
+        {
+            Fill(R(12,65,w-24,112),Card);
+            Write(R(20,76,w-40,29),"Rời trận đấu hạng?",middle,Gold);
+            Write(R(20,111,w-40,28),"Bỏ cuộc tính 1 trận thua và có thể tụt hạng.",middle,Ice);
+            if(!string.IsNullOrEmpty(notice)) Write(R(19,179,w-38,30),notice,micro,Red);
+            if(Button(R((w-272)/2,h-58,131,38),"Tiếp tục đấu")) exitPrompt=ExitKind.None;
+            if(Button(R((w-272)/2+141,h-58,131,38),"Bỏ cuộc")) ConfirmExit();
+        }
+        static void Ladder(NroCup.State s,float w,float h)
+        {
+            int limit=NroCup.MaxLosses;
+            Write(R(16,87,Mathf.Min(190,w/2),27),"Hạng của bạn: #"+s.rank,title,Gold);
+            Write(R(w-161,87,145,27),"Thua hôm nay: "+s.losses+"/"+limit,text,s.losses>=limit?Red:Teal);
+            bool blocked=s.losses>=limit;
+            bool queued=Queued(s);
+            Write(R(16,116,w-32,26),
+                queued?"Đã vào hàng chờ · qua Sàn đấu để xem trận đang đánh.":
+                blocked?"Đã thua 3 trận. Mở đấu lại lúc 00:00 giờ Việt Nam.":
+                s.rank==1?"Hạng #1 không chủ động thách đấu, chỉ nhận lời thủ hạng.":
+                s.rank<=15?"Top 15: thách đấu đối thủ cao hơn 1 hoặc 2 hạng.":"Ngoài top 15: thách đấu đối thủ cao hơn tối đa 3 hạng.",
+                micro,blocked?Red:Ice);
+            bool defense=s.rank==1;
+            var rivals=!blocked&&!s.active&&!queued?(defense?NroCup.Defenders():NroCup.Rivals()):null;
+            CacheRanks(s);
+            int count=rivals==null?0:rivals.Length;
+            for(int i=0;i<count&&i<3;i++){
+                int rival=rivals[i];if(!Valid(s,rival))continue;
+                float y=138+i*34; int rank=rankTable==null?-1:System.Array.IndexOf(rankTable,rival);
+                Fill(R(12,y,w-24,32),Card);
+                Write(R(19,y,70,32),rank<0?"–":"#"+(rank+1),middle,Gold);
+                Write(R(92,y,w-199,32),Name(s,rival),text,Ice);
+                if(Button(R(w-113,y,99,32),defense?"Nhận đấu":"Xếp hàng",syncReady)){
+                    bool accepted=defense?NroCup.BeginDefense(rival,out notice):NroCup.BeginRanked(rival,out notice);
+                    if(accepted){
+                        var fresh=NroCup.Current;
+                        if(fresh!=null && fresh.active && HasPlayerTape(fresh)) EnterPlayerStage();
+                        else {tab=2;page=0;}
+                    }
+                    return;
+                }
+            }
+            if(count==0&&!blocked&&!s.active&&!queued)
+                Write(R(17,147,w-34,33),defense?"Chưa có AI xin thách đấu.":"Hiện không có đối thủ hợp lệ.",text,Ice);
+            if(Button(R(13,h-67,138,34),queued?"Xem trong lúc chờ":"Sang sàn đấu",true,true)){tab=2;page=0;}
+        }
+
+        static bool Queued(NroCup.State s)=>s.queued>=0;
+        static string Duration(int ms)
+        {
+            int seconds=(global::System.Math.Max(0,ms)+999)/1000;
+            return (seconds/60).ToString("00")+":"+(seconds%60).ToString("00");
+        }
+        static int MatchMs(NroCup.State s)=>global::System.Math.Max(0,s.liveMs-s.boutStartMs);
+        static void LiveFloor(NroCup.State s,float w,float h)
+        {
+            var m=s.matches!=null&&s.matches.Length>1?s.matches[1]:null;
+            float top=109,bottom=h-86;
+            if(!s.running){
+                Fill(R(12,86,w-24,h-170),Card);
+                Write(R(19,101,w-38,32),"Phiên đấu đã khép lại",middle,Gold);
+                Write(R(18,140,w-36,32),"Mở phiên mới để xem AI đấu hoặc vào hàng chờ.",middle,Ice);
+                if(Button(R(15,h-76,155,36),"Mở phiên mới",syncReady)){
+                    NroCup.StartSession(out notice);
+                }
+                return;
+            }
+            Write(R(12,82,w*.53f,26),"● TRỰC TIẾP  /  PHIÊN "+s.sessionNo,micro,Teal);
+            Write(R(w-164,82,155,26),"Phiên còn "+Duration(NroCup.SessionMs-s.liveMs),micro,Gold);
+            if(s.boutKind==1&&Ready(s,m)){
+                int ms=MatchMs(s);
+                PaintLiveFight(s,m,w,top,bottom,ms);
+                Write(R(14,top+35,w-28,18),NroCup.RemainingMatch(),middle,Gold);
+                var banter=NroCup.LiveBanter(s,out int speaker);
+                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))
+                    Banter(w,top+54,speaker==m.a,banter);
+            }else {
+                PaintGround(w,top,bottom);
+                Fill(R(17,top+7,w-34,30),Ink);
+                Write(R(21,top+7,w-42,30),"Sàn đấu đang đổi lượt…",middle,Ice);
+            }
+            bool queued=Queued(s);
+            if(queued){
+                string name=Name(s,s.queued);
+                string seat=s.queuedDefense?"Thủ hạng với ":"Chờ đấu với ";
+                string status=seat+name+(s.queueWait>0?" · còn "+s.queueWait+" trận":" · sắp lên sàn");
+                Write(R(15,h-70,w-133,32),status,micro,Teal);
+                if(Button(R(w-116,h-70,104,34),"Hủy chờ",syncReady,true)) NroCup.CancelQueue(out notice);
+            } else{
+                Write(R(15,h-70,w-153,32),"Đang xem; AI đấu xong có thể đổi hạng.",micro,Teal);
+                if(Button(R(w-135,h-70,123,34),"Chọn đối thủ",true,true)){tab=0;page=0;notice="";}
+            }
+        }
+        static void Banter(float w,float y,bool left,string phrase)
+        {
+            float bw=global::System.Math.Min(184f,w*.43f),x=left?17:w-bw-17;
+            Fill(R(x+1,y+2,bw,20),new Color(.03f,.04f,.07f,.70f));
+            Fill(R(x,y,bw,19),new Color(.11f,.17f,.23f,.96f));
+            Fill(R(x,y,2,19),left?Teal:Gold);
+            Write(R(x+6,y,bw-9,19),phrase,micro,Ice);
+        }
+        static void PaintLiveFight(NroCup.State s,NroCup.Match m,float w,float top,float bottom,int ms)
+        {
+            int round=ms/NroCup.ExchangeMs, phase=ms%NroCup.ExchangeMs;
+            bool animate=round<m.played&&phase>=3000&&phase<4310;
+            PaintFight(s,m,w,top,bottom,animate?round:m.played,animate?(phase-3000)/1310f:1f,animate);
+        }
+
+        static void Rankings(NroCup.State s,float w,float h)
+        {
+            CacheRanks(s);
+            if(seasonRanks){
+                int rows=Rows(h),len=seasonTable.Length;
+                for(int j=0;j<rows&&page*rows+j<len;j++){
+                    int k=page*rows+j;var r=seasonTable[k];float y=85+j*35;
+                    Fill(R(12,y,w-24,32),Card);Write(R(22,y,52,32),"#"+(k+1),middle,Gold);
+                    Write(R(81,y,w-186,32),r.name,text,r.id==NroCup.PlayerId?Teal:Ice);
+                    Write(R(w-102,y,90,32),r.points+" điểm",text,Ice);
+                }
+                if(len==0)Write(R(14,96,w-28,36),"Điểm mùa cập nhật sau lần chốt hạng đầu tiên.",middle,Ice);
+                if(Button(R(14,h-75,135,32),"Xem BXH kỳ này",true,true)){seasonRanks=false;page=0;}
+                Pager(w,h-75,len,rows);return;
+            }
+            var ranks=rankTable;if(ranks==null)return;
+            int n=Rows(h);int top=page*n;int me=NroCup.Mine();
+            for(int j=0;j<n&&top+j<ranks.Length;j++){
+                int i=ranks[top+j]; if(!Valid(s,i))continue;var f=s.entrants[i];float y=85+j*35;
+                Fill(R(12,y,w-24,32),Card);Write(R(21,y,53,32),"#"+(top+j+1),middle,Gold);
+                Write(R(82,y,w-180,32),f.name+(i==me?"  (bạn)":""),text,i==me?Teal:Ice);
+                Write(R(w-97,y,83,32),f.wins+" thắng",text,Ice);
+            } 
+            if(Button(R(14,h-75,135,32),"Xem BXH cả mùa",true,true)){seasonRanks=true;page=0;}
+            Pager(w,h-75,ranks.Length,n);
+        }
+        static void Honors(NroCup.State s,float w,float h)
+        {
+            int count=s.history==null?0:s.history.Length,n=Rows(h);
+            for(int j=0;j<n&&j+page*n<count;j++){
+                var f=s.history[count-1-(j+page*n)];if(f==null)continue;float y=86+j*35;
+                Fill(R(12,y,w-24,32),Card);Write(R(21,y,103,32),"Mùa "+f.season,middle,Gold);
+                Write(R(130,y,w-149,32),f.name,text,Ice);
+            }
+            if(count==0)Write(R(18,100,w-36,48),"Chưa có mùa nào khép lại.",middle,Ice);
+            Write(R(14,h-76,w-172,34),NroCup.SeasonDays+" ngày / mùa",text,Teal);Pager(w,h-75,count,n);
+        }
+        static void Rewards(NroCup.State s,float w,float h)
+        {
+            float y=85,step=Mathf.Min(29,(h-168)/6);
+            Write(R(16,y,w-32,step),"20:00 mỗi tối · giờ Việt Nam",title,Gold);y+=step;
+            Write(R(16,y,w-32,step),"Top 1: 300 ngọc   •   Top 2–5: 100   •   Top 6–10: 50",micro,Ice);y+=step;
+            Write(R(16,y,w-32,step),"Hạng #"+s.rank+" · trận hạng hoàn thành hôm nay: "+s.completed,text,Teal);y+=step;
+            Write(R(16,y,w-32,step),"Cần hoàn thành ít nhất 1 trận hạng trước 20:00 trong ngày.",micro,Ice);y+=step;
+            Write(R(16,y,w-32,step),"Chốt tiếp: "+NroCup.NextPayout(),micro,Ice);y+=step;
+            if(s.lastPayDay>0)Write(R(16,y,w-32,step),"Lần chốt trước: "+(s.lastPayRank>0?"#"+s.lastPayRank:"Không đủ điều kiện")+" · "+s.lastPayAmount+" ngọc",micro,Ice);
+            if(Button(R(15,h-76,Mathf.Min(298,w-30),37),"Nhận "+s.pending+" ngọc xanh",syncReady&&s.pending>0))NroCup.Claim(out notice);
+        }
+        static readonly int[] Frames={0,7,15,17};
+        static int At(int[] a,int ix,int fallback)
+        {return a!=null&&ix>=0&&ix<a.Length?a[ix]:fallback;}
+        static int Hp(int[] log,int i)=>Mathf.Clamp(At(log,i,100),0,100);
+        static void PaintStage(NroCup.State s,float w,float h)
+        {
+            if(!HasPlayerTape(s)){ClearStage();return;}
+            var m=s.matches[0];
+            bool mine=s.active && s.boutKind==2;
+            int ms=MatchMs(s),phase=ms%NroCup.ExchangeMs;
+            float top=49,bottom=h-107;
+            if(mine){
+                PaintLiveFight(s,m,w,top,bottom,ms);
+                Write(R(18,top+35,w-36,22),NroCup.RemainingMatch(),middle,Gold);
+                var banter=NroCup.LiveBanter(s,out int speaker);
+                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))Banter(w,top+58,speaker==m.a,banter);
+            }else PaintFight(s,m,w,top,bottom,m.played,1,false);
+            string line=!syncReady&&!mine?"Đang lưu kết quả chính thức…":mine?(phase>=3000?"Đang giao đòn · chuẩn bị hiệp kế":
+                s.choice>=0?"Đã chọn "+Actions[Mathf.Clamp(s.choice,0,2)]+" cho hiệp "+(ms/NroCup.ExchangeMs+1):
+                "Chọn Đấm, Chưởng hoặc Né") : m.draw?"Hòa · giữ nguyên hạng":
+                m.walkover?"Trận kết thúc do bỏ cuộc hoặc hết giờ":
+                m.winner>=0?"Chiến thắng: "+Name(s,m.winner):"Không có kết quả";
+            Write(R(12,bottom,w-24,27),line,middle,mine?Ice:Gold);
+            if(!syncReady) Write(R(12,bottom+26,w-24,23),"Chưa đồng bộ được dữ liệu. Chờ lưu trước khi đấu tiếp.",micro,Red);
+            else if(!string.IsNullOrEmpty(notice)) Write(R(12,bottom+26,w-24,23),notice,micro,Ice);
+            else if(mine) Write(R(12,bottom+26,w-24,23),"Đòn khắc chế: Đấm > Chưởng > Né > Đấm.",micro,Ice);
+            if(Button(R(12,h-52,77,39),"‹ Trở lại",true,true)){
+                if(mine) RequestExit(s,ExitKind.Ladder);
+                else {ClearStage();tab=page=0;}
+                return;
+            }
+            if(mine){
+                float gap=4,bw=(w-110)/3;
+                for(int k=0;k<3;k++)if(Button(R(97+k*(bw+gap),h-52,bw,39),Actions[k],syncReady && phase<3000 && s.choice<0)){
+                    NroCup.Fight(0,k,out notice);
+                    // Don't dismiss a failed live choice. It must not expose another rival.
+                    return;
+                }
+            }
+        }
+        static void PaintFight(NroCup.State s,NroCup.Match m,float w,float top,float bottom,int i,float t,bool animate)
+        {
+            int pa=animate?At(m.attacksA,i,0):0,pb=animate?At(m.attacksB,i,0):0;
+            int hpIndex=i-(t<.57f||!animate?1:0);
+            int hpA=Hp(m.hpA,hpIndex),hpB=Hp(m.hpB,hpIndex);
+            PaintGround(w,top,bottom);
+            FighterBars(w,top,s,m,hpA,hpB);
+            float y=top+(bottom-top)*.83f;float sx=w*.25f,ex=w*.75f;
+            float span=ex-sx;
+            float ax=sx,bx=ex,ay=y,by=y;
+            int poseA=0,poseB=0;
+            if(animate){
+                // Charge, contact and recovery use the recorded actions, HP and direction.
+                float approach=Mathf.Sin(Mathf.Clamp01((t-.16f)/.64f)*Mathf.PI);
+                float dodge=Mathf.Sin(Mathf.Clamp01((t-.27f)/.54f)*Mathf.PI);
+                // Close the full distance if only one fighter is throwing a punch.
+                ax+=(pa==0?(pb==0?.42f:.83f)*span*approach:pa==2?-.075f*span*dodge:0);
+                bx-=(pb==0?(pa==0?.42f:.83f)*span*approach:pb==2?-.075f*span*dodge:0);
+                ay-=pa==2?25*dodge:0;by-=pb==2?25*dodge:0;
+                float recoil=(t>=.56f&&t<=.8f)?Mathf.Sin((t-.56f)/.24f*Mathf.PI):0;
+                if(Hp(m.hpA,i)<Hp(m.hpA,i-1))ax-=8*recoil;
+                if(Hp(m.hpB,i)<Hp(m.hpB,i-1))bx+=8*recoil;
+                poseA=t<.25f?1:t<.63f?(pa==2?1:2):3;
+                poseB=t<.25f?1:t<.63f?(pb==2?1:2):3;
+                if(pa==1)Blast(ax,bx,ay-30,by-30,t,Teal);
+                if(pb==1)Blast(bx,ax,by-26,ay-26,t,Gold);
+            }
+            float size=Mathf.Clamp((bottom-top-46)*.62f,44,82);
+            PaintSprite(s,m.a,0,ax,ay,1,poseA,size);PaintSprite(s,m.b,1,bx,by,-1,poseB,size);
+            if(animate&&t>=.54f&&t<.85f){
+                float pulse=Mathf.Sin((t-.54f)/.31f*Mathf.PI);
+                if(Hp(m.hpA,i)<Hp(m.hpA,i-1))Spark(ax,ay-size*.55f,pulse,Gold);
+                if(Hp(m.hpB,i)<Hp(m.hpB,i-1))Spark(bx,by-size*.55f,pulse,Teal);
+            }
+        }
+        static void PaintGround(float w,float y,float bottom)
+        {
+            Rect zone=R(11,y,w-22,bottom-y);
+            Fill(zone,new Color(.12f,.22f,.30f));
+            if(Event.current.type!=EventType.Repaint)return;
+            var bg=NroArenaArt.Backdrop;
+            if(bg!=null) GUI.DrawTexture(zone,bg,ScaleMode.ScaleAndCrop,false);
+            else{
+                Fill(R(11,y+zone.height*.40f,w-22,zone.height*.36f),new Color(.20f,.31f,.39f));
+                Fill(R(11,y+zone.height*.76f,w-22,zone.height*.24f),new Color(.25f,.36f,.39f));
+            }
+            Fill(R(11,bottom-13,w-22,2),Gold);
+        }
+        static void FighterBars(float w,float y,NroCup.State s,NroCup.Match m,int hpA,int hpB)
+        {
+            float bw=(w-55)/2;
+            for(int k=0;k<2;k++){
+                float x=k==0?17:w-17-bw;int ix=k==0?m.a:m.b,hp=k==0?hpA:hpB;Color accent=k==0?Teal:Gold;
+                Fill(R(x,y+4,bw,30),Ink);
+                Write(R(x+5,y+4,bw-46,22),Name(s,ix),micro,Ice);
+                Write(R(x+bw-40,y+4,39,22),hp+"%",micro,accent);
+                Fill(R(x+3,y+26,(bw-6)*hp/100,5),accent);
+            }
+        }
+        static void Blast(float x,float end,float y,float ey,float t,Color color)
+        {
+            if(t<.21f||t>.61f)return;
+            float p=Mathf.Clamp01((t-.32f)/.26f),a=Mathf.Lerp(x,end,p),b=Mathf.Lerp(y,ey,p);
+            int dir=end>=x?1:-1;
+            Fill(R(dir>0?a-21:a,b-2,21,4),color);Fill(R(a-7,b-5,14,10),color);Fill(R(a-4,b-3,8,6),Color.white);
+        }
+        static void Spark(float x,float y,float k,Color color)
+        {
+            for(int i=0;i<8;i++){float a=i*Mathf.PI/4,r=6+12*k; 
+                Fill(R(x+Mathf.Cos(a)*r-2,y+Mathf.Sin(a)*r-2,4,4),color);}
+            Fill(R(x-7*k,y-2,14*k,4),Color.white);Fill(R(x-2,y-7*k,4,14*k),Color.white);
+        }
+        static bool Part(int id)=>GameScr.parts!=null&&id>=0&&id<GameScr.parts.Length&&GameScr.parts[id]!=null&&GameScr.parts[id].pi!=null;
+        static Char Build(NroCup.State s,int idx)
+        {
+            var f=s.entrants[idx]; int look=(f.look&int.MaxValue)%9,g=look%3;
+            int hd=CreateCharScr.hairIDOld[g][look/3],b=Part(f.body)?f.body:CreateCharScr.defaultBody[g],l=Part(f.leg)?f.leg:CreateCharScr.defaultLeg[g];
+            if(idx==NroCup.Mine()){var p=Char.myCharz();if(p!=null&&Part(p.head)&&Part(p.body)&&Part(p.leg)){hd=p.head;b=p.body;l=p.leg;g=p.cgender;}}
+            if(!Part(hd)||!Part(l)||!Part(b))return null;
+            return new Char{ cName=f.name, head=hd,body=b,leg=l,cgender=g,bag=-1,statusMe=1,cHP=100,cHPFull=100};
+        }
+        static void PaintSprite(NroCup.State s,int idx,int k,float x,float y,int dir,int pose,float height)
+        {
+            if(Event.current.type!=EventType.Repaint)return;
+            if(spriteKeys[k]!=idx){sprites[k]=Build(s,idx);spriteKeys[k]=idx;}
+            var sp=sprites[k];Fill(R(x-height*.23f,y-2,height*.46f,4),new Color(.05f,.08f,.13f,.65f));
+            if(sp==null){
+                // Parts may still be loading on a stripped mobile build; preserve the duel silhouette.
+                Color c=k==0?Teal:Gold;float p=height/22;
+                Fill(R(x-3*p,y-20*p,6*p,5*p),c);Fill(R(x-4*p,y-16*p,8*p,9*p),c);
+                Fill(R(x-4*p,y-8*p,3*p,8*p),c);Fill(R(x+p,y-8*p,3*p,8*p),c);
+                Fill(R(dir>0?x:x-8*p,y-14*p,pose==2?8*p:5*p,2*p),Ice);return;
+            }
+            int z=global::System.Math.Max(1,mGraphics.zoomLevel);float fac=height/(34f*z);var previous=GUI.matrix;
+            try{GUIUtility.ScaleAroundPivot(new Vector2(fac,fac),new Vector2(x,y));sp.paintCharBody(brush,Mathf.RoundToInt(x/z),Mathf.RoundToInt(y/z),dir,Frames[Mathf.Clamp(pose,0,3)],false);}
+            finally{GUI.matrix=previous;}
+        }
+    }
+}
+CS_NRO_REPLACE_NroCupUi
+
+# Đại hội trực tiếp: explicit user session start, no automatic schedule.
+python3 - <<'PY_NRO_MANUAL_GATE'
+from pathlib import Path
+from hashlib import sha256
+root=Path('Assets/Scripts/Assembly-CSharp/Game1')
+expected={'NroCupRules.cs': '24ec4c347080c6803e1194e88e2efc30c2bbe39f858bcf0abe5334373da407cc', 'NroCupBridge.cs': 'b7c976cf9b0f9b7450e06bb59e1930c3d777bd328b0d88c34c9eed08a16d77dd', 'NroCupUi.cs': 'f604671a93ff7c9bdc567566914ce0b7a97d392e3c59bbd5f69b3ffcc899bb70'}
+for name,hash_ in expected.items():
+ p=root/name
+ if not p.is_file() or sha256(p.read_bytes()).hexdigest()!=hash_:
+  raise SystemExit("NRO manual tournament gate: unexpected source "+name)
+PY_NRO_MANUAL_GATE
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupBridge.cs <<'CS_NRO_MANUAL_NroCupBridge'
+using System;
+using UnityEngine;
+using M=global::System.Math;
+
+namespace Game1
+{
+    internal static partial class NroCup
+    {
+        static readonly string ProcessSession=Guid.NewGuid().ToString("N");
+        static OfflineEconomy walletOwner;
+        static State basis,view;
+        static bool mustSave;
+        static double nextSample=-1,lastMono=-1,retryAt;
+        static long lastWall;
+        internal static State Current
+        {
+            get {
+                var w=LocalTraining.AchievementWallet;
+                var raw=w?.Tournament;
+                return raw==null||raw.version!=3?null:w==walletOwner&&object.ReferenceEquals(raw,basis)?view??raw:raw;
+            }
+        }
+        internal static int Mine()=>IndexMine(Current);
+        internal static int[] Standings()=>StandingOrder(Current);
+        internal static int[] Rivals()=>ClockAllowed(Current,DateTime.UtcNow)?Available(Current):new int[0];
+        internal static int[] Defenders()=>ClockAllowed(Current,DateTime.UtcNow)?Available(Current,true):new int[0];
+        static Fighter[] Roster()
+        {
+            var all=OfflineLivingWorld.GetRanking(); var roster=new Fighter[all.Length];
+            for(int i=0;i<all.Length;i++){
+                var x=all[i];var ch=x.IsPlayer?Char.myCharz():null;
+                roster[i]=new Fighter{id=x.Id,name=x.Name,power=x.Power,look=ch==null?x.Look:ch.head,
+                    body=ch==null?x.BodyPart:ch.body,leg=ch==null?x.LegPart:ch.leg};
+            }
+            return roster;
+        }
+        static State Copy(State s)=>JsonUtility.FromJson<State>(JsonUtility.ToJson(s));
+        static bool IsUsable(State s)
+        {
+            if(s==null||(s.version!=2&&s.version!=3)||s.firstDay<=0||s.day<s.firstDay||s.day>3652058||s.snapshotDay>s.day||
+                s.season<1||s.pending<0||s.highTicks<0||s.highTicks>DateTime.MaxValue.Ticks||
+                s.losses<0||s.losses>MaxLosses||s.completed<0||s.rank<1||
+                s.ledger==null||s.history==null||s.entrants==null||s.entrants.Length<11||s.entrants.Length>MaxRoster||
+                s.ladder==null||s.ladder.Length!=s.entrants.Length||s.matches==null||s.matches.Length!=(s.version==2?7:2)) return false;
+            var ids=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            int posMask=0;
+            foreach(var f in s.entrants)if(f==null||string.IsNullOrEmpty(f.id)||f.power<1||!ids.Add(f.id))return false;
+            foreach(int i in s.ladder){
+                if(i<0||i>=s.entrants.Length||(posMask&(1<<i))!=0)return false;
+                posMask|=1<<i;
+            }
+            if(s.rank>s.ladder.Length||s.entrants[s.ladder[s.rank-1]].id!=PlayerId)return false;
+            foreach(var r in s.ledger)if(r==null||string.IsNullOrEmpty(r.id))return false;
+            foreach(var m in s.matches){
+                if(m==null||m.played<0||m.played>Exchanges||m.a< -1||m.b< -1||m.a>=s.entrants.Length||m.b>=s.entrants.Length||
+                   m.winner< -1||m.winner>=s.entrants.Length||m.attacksA==null||m.attacksB==null||m.hpA==null||m.hpB==null||
+                   m.attacksA.Length!=Exchanges||m.attacksB.Length!=Exchanges||m.hpA.Length!=Exchanges||m.hpB.Length!=Exchanges)return false;
+                if(m.played>0&&(m.a<0||m.b<0||m.a==m.b))return false;
+                if(m.winner>=0&&m.winner!=m.a&&m.winner!=m.b)return false;
+            }
+            if(s.version==2)return !s.active||(s.matches[0].a==IndexMine(s)&&s.matches[0].b>=0&&!Ended(s.matches[0])&&
+                s.matches[0].played<Exchanges&&!string.IsNullOrEmpty(s.owner)&&s.deadline>s.highTicks);
+            return s.boutKind>=0&&s.boutKind<=2&&s.liveMs>=0&&s.liveMs<=SessionMs&&s.boutStartMs>=0&&
+                s.boutStartMs<=s.liveMs&&s.liveMs-s.boutStartMs<=BoutMs&&s.running==(s.boutKind!=0)&&
+                (!s.running||s.liveMs<SessionMs)&&s.queued>=-1&&s.queued<s.entrants.Length&&s.queued!=IndexMine(s)&&
+                (s.queued<0||s.boutKind==1)&&s.queueWait>=0&&s.queueWait<=1&&s.choice>=-1&&s.choice<=2&&
+                s.playerInputs>=0&&s.playerInputs<=Exchanges&&s.sessionNo>=0&&s.sessionDay>=0&&s.sessionDay<=s.day&&
+                (!s.active||(s.boutKind==2&&s.matches[0].a==IndexMine(s)&&s.matches[0].b>=0&&!string.IsNullOrEmpty(s.owner)))&&
+                (s.boutKind!=1||(s.matches[1].a>=0&&s.matches[1].b>=0&&s.matches[1].a!=s.matches[1].b));
+        }
+        static void Observe(OfflineEconomy w)
+        {
+            if(w==walletOwner&&object.ReferenceEquals(w?.Tournament,basis))return;
+            walletOwner=w;basis=w?.Tournament;view=null;mustSave=false;lastMono=-1;lastWall=0;nextSample=-1;
+        }
+        static bool Commit(OfflineEconomy w,State s,int award,out string msg)
+        {
+            msg="Chưa lưu được Đại hội.";
+            if(!IsUsable(s)||!w.CommitTournament(s,award,out msg))return false;
+            walletOwner=w;basis=s;view=null;mustSave=false;return true;
+        }
+        static bool Present()=>NroCupUi.IsOpen&&LocalTraining.IsPlaying&&(TileMap.mapID==52||TileMap.mapID==129);
+        internal static bool OpenOrSync()=>GetReady(DateTime.UtcNow);
+        static bool GetReady(DateTime utc)
+        {
+            var w=LocalTraining.AchievementWallet;
+            Observe(w);
+            if(w==null||!LocalTraining.CanCommitAchievementReward(w))return false;
+            if(basis==null||basis.version!=3){
+                State fresh;
+                if(basis==null||basis.version==0)fresh=Create(utc,Roster());
+                else if(basis.version==1)fresh=Migrate(basis,utc,Roster());
+                else if(basis.version==2&&IsUsable(basis))fresh=UpgradeRanked(Copy(basis),utc,ProcessSession,Roster());
+                else return false;
+                return fresh!=null&&Commit(w,fresh,0,out _);
+            }
+            // Opening tabs and reopening a saved tournament room never start a session.
+            return TickCurrent(utc,0,Present());
+        }
+        static bool TickCurrent(DateTime utc,int elapsed,bool present,bool foregroundSample=false)
+        {
+            if(basis==null||basis.version!=3||walletOwner==null)return false;
+            if(!ClockAllowed(Current,utc))return true; // show fixed view, never progress/rewind it
+            if(mustSave){
+                if(!Commit(walletOwner,view,0,out _))return false;
+                elapsed=0; // don't count frame time while the necessary save was stalled
+            }
+            if(elapsed==0&&!Due(Current,utc,ProcessSession)&&
+                (!foregroundSample||!Current.running||utc.Ticks-Current.highTicks<=2500L*TimeSpan.TicksPerMillisecond))return true;
+            if(view==null){
+                if(!IsUsable(basis))return false;
+                view=Copy(basis);
+            }
+            if(!TickLive(view,utc,ProcessSession,DayKey(utc)>view.day?Roster():null,elapsed,present))return true;
+            bool hard=view.snapshotDay!=basis.snapshotDay||view.day!=basis.day||view.boutSerial!=basis.boutSerial||
+                view.active!=basis.active||view.running!=basis.running;
+            if(hard||view.liveMs-basis.liveMs>=15000){
+                mustSave=true;
+                return Commit(walletOwner,view,0,out _);
+            }
+            return true;
+        }
+        static bool Prepare(DateTime utc,out OfflineEconomy w,out State s,out string msg)
+        {
+            w=LocalTraining.AchievementWallet;s=null;msg="";
+            if(w==null||!GetReady(utc)){msg="Chưa lưu được Đại hội. Hãy thử lại khi bản đồ đã tải xong.";return false;}
+            if(!ClockAllowed(Current,utc)){msg="Đồng hồ đang sớm hơn lúc đã lưu. Không thể mở lại kỳ cũ.";return false;}
+            s=Copy(Current);return s!=null;
+        }
+        static bool SaveAction(OfflineEconomy w,State s,out string msg)
+        {
+            if(!Commit(w,s,0,out msg))return false;
+            msg=s.lastNotice??"";return true;
+        }
+        internal static bool StartSession(out string msg)
+        {
+            if(!Present()){msg="Vào Đại hội để bắt đầu thi đấu.";return false;}
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!StartLive(s,utc)){msg="Đài đang có phiên thi đấu trực tiếp.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool BeginRanked(int rival,out string msg)=>Join(rival,false,out msg);
+        internal static bool BeginDefense(int rival,out string msg)=>Join(rival,true,out msg);
+        static bool Join(int rival,bool defense,out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(s.losses>=MaxLosses){msg="Đã thua đủ 3 trận. Đấu tiếp từ 00:00 giờ Việt Nam.";return false;}
+            if(!Queue(s,rival,defense,utc)){msg="Không thể ghi danh: kiểm tra phiên, hàng chờ và hạng đối thủ.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool CancelQueue(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!Withdraw(s,utc)){msg="Không còn tên trong hàng chờ.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool Fight(int match,int choice,out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(match!=0||!PlayRound(s,choice,utc,ProcessSession)){msg="Đã chốt đòn hoặc trận không còn hiệu lực.";return false;}
+            // Player inputs carry no payout/rank mutation until the 45s bell, so they
+            // need no whole-game export on every button tap. A cold quit still forfeits.
+            view=s;msg="";return true;
+        }
+        internal static bool Abandon(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!s.active){msg=s.lastNotice??"";return true;}
+            if(!Forfeit(s,utc,"Bỏ trận"))return false;
+            return SaveAction(w,s,out msg);
+        }
+        internal static string NextPayout()
+        {
+            var s=Current;if(s==null)return "20:00 giờ Việt Nam";
+            DateTime utc=DateTime.UtcNow,end=CutoffUtc(s.day);
+            if(s.snapshotDay>=s.day&&end<DateTime.MaxValue.AddDays(-1))end=end.AddDays(1);
+            var left=end-utc;
+            if(left.TotalSeconds<=0)return "Đang chốt 20:00";
+            return "20:00 giờ Việt Nam · còn "+(int)left.TotalHours+"g "+left.Minutes.ToString("00")+"p";
+        }
+        internal static string RemainingMatch()
+        {
+            var s=Current;if(s==null||!s.running)return "";
+            int left=M.Max(0,BoutMs-(s.liveMs-s.boutStartMs));
+            return ((left+999)/1000)+"s";
+        }
+        internal static bool Claim(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            long amount=s.pending;
+            if(amount<=0){msg="Không có thưởng chờ nhận. Chốt hạng 20:00 giờ Việt Nam.";return false;}
+            if(amount>int.MaxValue){msg="Phần thưởng vượt sức chứa của ví.";return false;}
+            s.pending=0;s.highTicks=utc.Ticks;
+            if(!Commit(w,s,(int)amount,out msg))return false;
+            msg="Đã nhận "+amount+" Ngọc Xanh.";return true;
+        }
+        internal static void Poll()
+        {
+            var w=LocalTraining.AchievementWallet;
+            Observe(w);
+            if(basis==null||w==null||!LocalTraining.IsPlaying)return;
+            double mono=Time.realtimeSinceStartupAsDouble;
+            if(mono<nextSample)return;
+            nextSample=mono+.08;
+            DateTime utc=DateTime.UtcNow;
+            double since=lastMono<0?0:mono-lastMono;
+            double wall=(utc.Ticks-lastWall)/(double)TimeSpan.TicksPerSecond;
+            int elapsed=since>0&&since<=2.5&&wall>0&&wall<=2.5&&M.Abs(since-wall)<.7?
+                (int)(M.Min(since,wall)*1000):0;
+            lastMono=mono;lastWall=utc.Ticks;
+            if(!LocalTraining.CanCommitAchievementReward(w))return;
+            if(mustSave&&mono<retryAt)return;
+            bool ok=basis.version==3?TickCurrent(utc,elapsed,Present(),true):
+                (basis.version==1||basis.version==2)&&GetReady(utc);
+            if(!ok)retryAt=mono+1;
+        }
+    }
+}
+CS_NRO_MANUAL_NroCupBridge
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupUi.cs <<'CS_NRO_MANUAL_NroCupUi'
+using System;
+using UnityEngine;
+namespace Game1
+{
+    // Read-only live floor plus the player’s queued/ranked controls. Fighters are private
+    // sprite copies; the cup rules are the sole source for hits, rank and rewards.
+    internal static class NroCupUi
+    {
+        static readonly Color Ink = new Color(.045f,.085f,.13f,1f), Card = new Color(.09f,.16f,.23f,1f),
+            Gold = new Color(.99f,.77f,.34f,1f), Teal = new Color(.23f,.86f,.78f,1f),
+            Red = new Color(1,.44f,.33f,1f), Ice = new Color(.89f,.95f,1f,1f);
+        static readonly string[] Tabs = {"Xếp hạng", "BXH", "Sàn đấu", "Vô địch", "Thưởng"};
+        static readonly string[] Actions = {"Đấm", "Chưởng", "Né"};
+        static GUIStyle text,title,middle,micro,btn,smallBtn;
+        static string notice="";
+        static int map,day,tab,page,duel=-1; 
+        static double nextSync, resultUntil;
+        enum ExitKind { None, Ladder, Close }
+        static ExitKind exitPrompt;
+        static bool open,seasonRanks,syncReady;
+        static NroCup.State cachedTable;static NroCup.SeasonRow[] seasonTable;
+        static int[] rankTable;
+        static void CacheRanks(NroCup.State s){
+            if(object.ReferenceEquals(cachedTable,s))return;
+            cachedTable=s;rankTable=NroCup.Standings();
+            seasonTable=System.Array.FindAll(s.ledger??new NroCup.SeasonRow[0],row=>row!=null&&row.days>0);
+            System.Array.Sort(seasonTable,(a,b)=>{
+                int c=b.points.CompareTo(a.points);if(c!=0)return c;
+                c=b.wins.CompareTo(a.wins);return c!=0?c:string.CompareOrdinal(a.id,b.id);
+            });
+        }
+        static readonly Char[] sprites=new Char[2];
+        static readonly int[] spriteKeys={-1,-1};
+        static readonly mGraphics brush=new mGraphics();
+        internal static bool IsOpen => open;
+        static bool Arena(int id) => id==52 || id==129;
+        internal static void Open()
+        {
+            if (!LocalTraining.IsPlaying || !Arena(TileMap.mapID) || NroPortableSaveMenu.BlocksGameplay ||
+                !LocalTraining.CanOpenSaveOverlay()) { OfflineEconomy.Message("Hãy dừng giao chiến trước khi mở đấu hạng."); return; }
+            if (!NroCup.OpenOrSync() || NroCup.Current==null) { OfflineEconomy.Message("Chưa mở được sổ đấu hạng."); return; }
+            LocalTraining.SyncTrainingClockForOverlay();
+            var s=NroCup.Current;
+            map=TileMap.mapID; day=s.day; open=syncReady=true; tab=page=0; nextSync=0; seasonRanks=false;
+            notice=s.lastNotice ?? ""; ClearStage(); CancelInput();
+            if(Queued(s))tab=2;
+            if (s.active && HasPlayerTape(s)) EnterPlayerStage();
+        }
+        static void CancelInput(){ if(Main.main!=null) Main.main.CancelInputForSaveOverlay(); }
+        static void ClearStage(){duel=-1; resultUntil=0; exitPrompt=ExitKind.None; sprites[0]=sprites[1]=null;spriteKeys[0]=spriteKeys[1]=-1;}
+        static void Close(){open=false;cachedTable=null;rankTable=null;seasonTable=null; ClearStage(); LocalTraining.SyncTrainingClockForOverlay(); CancelInput();}
+        static bool LiveRanked(NroCup.State s) => s!=null && s.active;
+        static bool HasPlayerTape(NroCup.State s) => s.matches!=null && s.matches.Length>0 && Ready(s,s.matches[0]);
+        static void FinishExit(ExitKind kind)
+        {
+            if (kind==ExitKind.Close) Close();
+            else { ClearStage(); tab=page=0; }
+        }
+        static void RequestExit(NroCup.State s,ExitKind kind)
+        {
+            if (LiveRanked(s)) { exitPrompt=kind; notice=""; return; }
+            FinishExit(kind);
+        }
+        static void ConfirmExit()
+        {
+            var kind=exitPrompt;
+            bool saved=NroCup.Abandon(out string msg);
+            var current=NroCup.Current;
+            if (saved || (current!=null && !current.active))
+            {
+                notice=msg ?? "";
+                if(kind==ExitKind.Close && notice.Length>0) OfflineEconomy.Message(notice);
+                FinishExit(kind);return;
+            }
+            // Keep the game on this decision surface until it can persist the forfeited match.
+            // Cancelling just returns to the same match; neither path exposes opponents.
+            notice=string.IsNullOrEmpty(msg)?"Chưa lưu được bỏ cuộc. Trận hạng vẫn đang giữ.":msg;
+        }
+        static void LeaveWorld()
+        {
+            if (LiveRanked(NroCup.Current))
+            {
+                bool saved=NroCup.Abandon(out string msg);
+                if (LocalTraining.IsPlaying)
+                    OfflineEconomy.Message(saved || !LiveRanked(NroCup.Current) ? msg : "Chưa lưu được bỏ cuộc. Trở lại Đại hội để tiếp tục hoặc bỏ trận.");
+            }
+            // A failed abandon keeps the persisted active match. Reopening always restores it;
+            // input in the new map is not trapped by this overlay.
+            Close();
+        }
+        static Rect R(float x,float y,float w,float h)=>new Rect(x,y,w,h);
+        static void Fill(Rect r,Color c)
+        {
+            if(Event.current.type!=EventType.Repaint||r.width<=0||r.height<=0)return;
+            var prev=GUI.color; GUI.color=c;GUI.DrawTexture(r,Texture2D.whiteTexture);GUI.color=prev;
+        }
+        static void Write(Rect r,string s,GUIStyle style,Color col)
+        {
+            var previous=GUI.contentColor; GUI.contentColor=col; GUI.Label(r,s,style);GUI.contentColor=previous;
+        }
+        static bool Button(Rect r,string s,bool enabled=true,bool small=false)
+        {
+            bool prev=GUI.enabled; GUI.enabled=prev&&enabled;
+            bool hit=GUI.Button(r,s,small?smallBtn:btn);GUI.enabled=prev;return hit;
+        }
+        static GUIStyle Style(GUIStyle basis,int size,TextAnchor anchor,bool bold)
+        {
+            var s=new GUIStyle(basis){fontSize=size,alignment=anchor,wordWrap=false,clipping=TextClipping.Clip,
+                fontStyle=bold?FontStyle.Bold:FontStyle.Normal};s.normal.textColor=Color.white;return s;
+        }
+        static void Styles()
+        {
+            if(text!=null)return;
+            text=Style(GUI.skin.label,14,TextAnchor.MiddleLeft,false);
+            micro=Style(text,12,TextAnchor.MiddleLeft,false);
+            title=Style(text,18,TextAnchor.MiddleLeft,true);
+            middle=Style(text,15,TextAnchor.MiddleCenter,true);
+            btn=Style(GUI.skin.button,14,TextAnchor.MiddleCenter,true);
+            smallBtn=Style(GUI.skin.button,12,TextAnchor.MiddleCenter,false);
+        }
+        static bool Valid(NroCup.State s,int idx) => s.entrants!=null&&idx>=0&&idx<s.entrants.Length&&s.entrants[idx]!=null;
+        static string Name(NroCup.State s,int idx) => Valid(s,idx)?s.entrants[idx].name:"Chờ đối thủ";
+        static bool Ready(NroCup.State s,NroCup.Match m) => m!=null&&Valid(s,m.a)&&Valid(s,m.b);
+        static double Clock=>Time.realtimeSinceStartupAsDouble;
+        internal static void Paint(float width,float height)
+        {
+            if(!open)return;
+            if(!LocalTraining.IsPlaying||TileMap.mapID!=map){LeaveWorld();return;}
+            // Gameplay FixedUpdate is paused underneath this modal; keep only the ring clock live.
+            if(Event.current.type==EventType.Repaint)NroCup.Poll();
+            double now=Clock;
+            if(now>=nextSync){nextSync=now+.8;syncReady=NroCup.OpenOrSync();}
+            var s=NroCup.Current;
+            if(s==null){Close();return;}
+            if(day!=s.day){
+                day=s.day; ClearStage();page=0;notice=s.lastNotice??"";
+                if (s.active && HasPlayerTape(s)) EnterPlayerStage();
+            }
+            // Restore a persisted active match, never allow a free exit to another opponent.
+            if(s.active && duel!=0 && HasPlayerTape(s)) EnterPlayerStage();
+            if(duel==0 && !s.active && syncReady && exitPrompt==ExitKind.None){
+                if(resultUntil<=0){resultUntil=now+3;notice=s.lastNotice??"";}
+                else if(now>=resultUntil){ClearStage();tab=page=0;}
+            }
+            Styles();
+            // A transient tiny safe-area report (rotation/resume) must not count as an escape
+            // nor dismiss this overlay. Render again once it has a usable size.
+            float w=Mathf.Min(610,width-8), h=Mathf.Min(409,height-8);
+            if(w<190||h<165)return;
+            float sc=Mathf.Min(1,Mathf.Min(w/397f,h/306f));
+            w/=sc;h/=sc;
+            Matrix4x4 old=GUI.matrix;
+            Fill(R(0,0,width,height),new Color(.014f,.026f,.045f,.92f));
+            GUI.BeginGroup(R((width-w*sc)/2,(height-h*sc)/2,w*sc,h*sc));
+            try
+            {
+                GUIUtility.ScaleAroundPivot(new Vector2(sc,sc),Vector2.zero);
+                Fill(R(0,0,w,h),Ink); Fill(R(0,0,4,h),Gold);
+                if(Button(R(w-65,6,58,32),"Đóng",exitPrompt==ExitKind.None)){RequestExit(s,ExitKind.Close);return;}
+                Write(R(13,5,w-83,32),"ĐẠI HỘI VÕ THUẬT   /   MÙA "+s.season,title,Gold);
+                if(exitPrompt!=ExitKind.None) { PaintExit(w,h);return; }
+                if(duel>=0) { PaintStage(s,w,h);return; }
+                float tw=(w-22)/Tabs.Length;
+                for(int i=0;i<Tabs.Length;i++){
+                    var r=R(11+i*tw,44,tw-3,34);
+                    if(Button(r,Tabs[i],true,true)){tab=i;page=0;notice="";}
+                    if(tab==i)Fill(R(r.x,r.yMax-3,r.width,3),Teal);
+                }
+                if(tab==0) Ladder(s,w,h); else if(tab==1) Rankings(s,w,h); else if(tab==2) LiveFloor(s,w,h);
+                else if(tab==3) Honors(s,w,h); else Rewards(s,w,h);
+                if(!syncReady) Write(R(13,h-34,w-26,30),"Chưa đồng bộ được dữ liệu. Các nút thay đổi trận đã khóa.",micro,Red);
+                else if(!string.IsNullOrEmpty(notice)) Write(R(13,h-34,w-26,30),notice,micro,Gold);
+            }
+            finally{GUI.matrix=old;GUI.EndGroup();}
+        }
+        static int Rows(float h) => Mathf.Clamp((int)((h-184)/35),2,6);
+        static void Pager(float w,float y,int length,int rows)
+        {
+            int max=global::System.Math.Max(0,(length-1)/rows);page=Mathf.Clamp(page,0,max);
+            if(Button(R(w-155,y,40,32),"‹",page>0))page--;
+            Write(R(w-113,y,58,32),(page+1)+"/"+(max+1),middle,Ice);
+            if(Button(R(w-56,y,44,32),"›",page<max))page++;
+        }
+        static void EnterPlayerStage()
+        {
+            ClearStage();duel=0;
+
+        }
+        static void PaintExit(float w,float h)
+        {
+            Fill(R(12,65,w-24,112),Card);
+            Write(R(20,76,w-40,29),"Rời trận đấu hạng?",middle,Gold);
+            Write(R(20,111,w-40,28),"Bỏ cuộc tính 1 trận thua và có thể tụt hạng.",middle,Ice);
+            if(!string.IsNullOrEmpty(notice)) Write(R(19,179,w-38,30),notice,micro,Red);
+            if(Button(R((w-272)/2,h-58,131,38),"Tiếp tục đấu")) exitPrompt=ExitKind.None;
+            if(Button(R((w-272)/2+141,h-58,131,38),"Bỏ cuộc")) ConfirmExit();
+        }
+        static void Ladder(NroCup.State s,float w,float h)
+        {
+            int limit=NroCup.MaxLosses;
+            Write(R(16,87,Mathf.Min(190,w/2),27),"Hạng của bạn: #"+s.rank,title,Gold);
+            Write(R(w-161,87,145,27),"Thua hôm nay: "+s.losses+"/"+limit,text,s.losses>=limit?Red:Teal);
+            if(!s.running){WaitingRoom(s,w,h);return;}
+            bool blocked=s.losses>=limit;
+            bool queued=Queued(s);
+            Write(R(16,116,w-32,26),
+                queued?"Đã vào hàng chờ · qua Sàn đấu để xem trận đang đánh.":
+                blocked?"Đã thua 3 trận. Mở đấu lại lúc 00:00 giờ Việt Nam.":
+                s.rank==1?"Hạng #1 không chủ động thách đấu, chỉ nhận lời thủ hạng.":
+                s.rank<=15?"Top 15: thách đấu đối thủ cao hơn 1 hoặc 2 hạng.":"Ngoài top 15: thách đấu đối thủ cao hơn tối đa 3 hạng.",
+                micro,blocked?Red:Ice);
+            bool defense=s.rank==1;
+            var rivals=!blocked&&!s.active&&!queued?(defense?NroCup.Defenders():NroCup.Rivals()):null;
+            CacheRanks(s);
+            int count=rivals==null?0:rivals.Length;
+            for(int i=0;i<count&&i<3;i++){
+                int rival=rivals[i];if(!Valid(s,rival))continue;
+                float y=138+i*34; int rank=rankTable==null?-1:System.Array.IndexOf(rankTable,rival);
+                Fill(R(12,y,w-24,32),Card);
+                Write(R(19,y,70,32),rank<0?"–":"#"+(rank+1),middle,Gold);
+                Write(R(92,y,w-199,32),Name(s,rival),text,Ice);
+                if(Button(R(w-113,y,99,32),defense?"Nhận đấu":"Xếp hàng",syncReady)){
+                    bool accepted=defense?NroCup.BeginDefense(rival,out notice):NroCup.BeginRanked(rival,out notice);
+                    if(accepted){
+                        var fresh=NroCup.Current;
+                        if(fresh!=null && fresh.active && HasPlayerTape(fresh)) EnterPlayerStage();
+                        else {tab=2;page=0;}
+                    }
+                    return;
+                }
+            }
+            if(count==0&&!blocked&&!s.active&&!queued)
+                Write(R(17,147,w-34,33),defense?"Chưa có AI xin thách đấu.":"Hiện không có đối thủ hợp lệ.",text,Ice);
+            if(Button(R(13,h-67,138,34),queued?"Xem trong lúc chờ":"Sang sàn đấu",true,true)){tab=2;page=0;}
+        }
+
+        static void WaitingRoom(NroCup.State s,float w,float h)
+        {
+            Fill(R(12,122,w-24,105),Card);
+            Write(R(20,130,w-40,32),s.sessionDay==s.day?"Phiên trước đã kết thúc":"Đại hội chưa bắt đầu",middle,Gold);
+            Write(R(20,165,w-40,26),"Bắt đầu phiên 60 phút, AI đấu từng lượt 45 giây.",micro,Ice);
+            Write(R(20,191,w-40,25),"Muốn lên sàn, chọn đối thủ rồi xếp hàng.",micro,Ice);
+            if(Button(R((w-176)*.5f,h-74,176,40),"Bắt đầu thi đấu",syncReady))
+            {
+                if(NroCup.StartSession(out notice)){tab=2;page=0;}
+            }
+        }
+
+        static bool Queued(NroCup.State s)=>s.queued>=0;
+        static string Duration(int ms)
+        {
+            int seconds=(global::System.Math.Max(0,ms)+999)/1000;
+            return (seconds/60).ToString("00")+":"+(seconds%60).ToString("00");
+        }
+        static int MatchMs(NroCup.State s)=>global::System.Math.Max(0,s.liveMs-s.boutStartMs);
+        static void LiveFloor(NroCup.State s,float w,float h)
+        {
+            var m=s.matches!=null&&s.matches.Length>1?s.matches[1]:null;
+            float top=109,bottom=h-86;
+            if(!s.running){WaitingRoom(s,w,h);return;}
+            Write(R(12,82,w*.53f,26),"● TRỰC TIẾP  /  PHIÊN "+s.sessionNo,micro,Teal);
+            Write(R(w-164,82,155,26),"Phiên còn "+Duration(NroCup.SessionMs-s.liveMs),micro,Gold);
+            if(s.boutKind==1&&Ready(s,m)){
+                int ms=MatchMs(s);
+                PaintLiveFight(s,m,w,top,bottom,ms);
+                Write(R(14,top+35,w-28,18),NroCup.RemainingMatch(),middle,Gold);
+                var banter=NroCup.LiveBanter(s,out int speaker);
+                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))
+                    Banter(w,top+54,speaker==m.a,banter);
+            }else {
+                PaintGround(w,top,bottom);
+                Fill(R(17,top+7,w-34,30),Ink);
+                Write(R(21,top+7,w-42,30),"Sàn đấu đang đổi lượt…",middle,Ice);
+            }
+            bool queued=Queued(s);
+            if(queued){
+                string name=Name(s,s.queued);
+                string seat=s.queuedDefense?"Thủ hạng với ":"Chờ đấu với ";
+                string status=seat+name+(s.queueWait>0?" · còn "+s.queueWait+" trận":" · sắp lên sàn");
+                Write(R(15,h-70,w-133,32),status,micro,Teal);
+                if(Button(R(w-116,h-70,104,34),"Hủy chờ",syncReady,true)) NroCup.CancelQueue(out notice);
+            } else{
+                Write(R(15,h-70,w-153,32),"Đang xem; AI đấu xong có thể đổi hạng.",micro,Teal);
+                if(Button(R(w-135,h-70,123,34),"Chọn đối thủ",true,true)){tab=0;page=0;notice="";}
+            }
+        }
+        static void Banter(float w,float y,bool left,string phrase)
+        {
+            float bw=global::System.Math.Min(184f,w*.43f),x=left?17:w-bw-17;
+            Fill(R(x+1,y+2,bw,20),new Color(.03f,.04f,.07f,.70f));
+            Fill(R(x,y,bw,19),new Color(.11f,.17f,.23f,.96f));
+            Fill(R(x,y,2,19),left?Teal:Gold);
+            Write(R(x+6,y,bw-9,19),phrase,micro,Ice);
+        }
+        static void PaintLiveFight(NroCup.State s,NroCup.Match m,float w,float top,float bottom,int ms)
+        {
+            int round=ms/NroCup.ExchangeMs, phase=ms%NroCup.ExchangeMs;
+            bool animate=round<m.played&&phase>=3000&&phase<4310;
+            PaintFight(s,m,w,top,bottom,animate?round:m.played,animate?(phase-3000)/1310f:1f,animate);
+        }
+
+        static void Rankings(NroCup.State s,float w,float h)
+        {
+            CacheRanks(s);
+            if(seasonRanks){
+                int rows=Rows(h),len=seasonTable.Length;
+                for(int j=0;j<rows&&page*rows+j<len;j++){
+                    int k=page*rows+j;var r=seasonTable[k];float y=85+j*35;
+                    Fill(R(12,y,w-24,32),Card);Write(R(22,y,52,32),"#"+(k+1),middle,Gold);
+                    Write(R(81,y,w-186,32),r.name,text,r.id==NroCup.PlayerId?Teal:Ice);
+                    Write(R(w-102,y,90,32),r.points+" điểm",text,Ice);
+                }
+                if(len==0)Write(R(14,96,w-28,36),"Điểm mùa cập nhật sau lần chốt hạng đầu tiên.",middle,Ice);
+                if(Button(R(14,h-75,135,32),"Xem BXH kỳ này",true,true)){seasonRanks=false;page=0;}
+                Pager(w,h-75,len,rows);return;
+            }
+            var ranks=rankTable;if(ranks==null)return;
+            int n=Rows(h);int top=page*n;int me=NroCup.Mine();
+            for(int j=0;j<n&&top+j<ranks.Length;j++){
+                int i=ranks[top+j]; if(!Valid(s,i))continue;var f=s.entrants[i];float y=85+j*35;
+                Fill(R(12,y,w-24,32),Card);Write(R(21,y,53,32),"#"+(top+j+1),middle,Gold);
+                Write(R(82,y,w-180,32),f.name+(i==me?"  (bạn)":""),text,i==me?Teal:Ice);
+                Write(R(w-97,y,83,32),f.wins+" thắng",text,Ice);
+            } 
+            if(Button(R(14,h-75,135,32),"Xem BXH cả mùa",true,true)){seasonRanks=true;page=0;}
+            Pager(w,h-75,ranks.Length,n);
+        }
+        static void Honors(NroCup.State s,float w,float h)
+        {
+            int count=s.history==null?0:s.history.Length,n=Rows(h);
+            for(int j=0;j<n&&j+page*n<count;j++){
+                var f=s.history[count-1-(j+page*n)];if(f==null)continue;float y=86+j*35;
+                Fill(R(12,y,w-24,32),Card);Write(R(21,y,103,32),"Mùa "+f.season,middle,Gold);
+                Write(R(130,y,w-149,32),f.name,text,Ice);
+            }
+            if(count==0)Write(R(18,100,w-36,48),"Chưa có mùa nào khép lại.",middle,Ice);
+            Write(R(14,h-76,w-172,34),NroCup.SeasonDays+" ngày / mùa",text,Teal);Pager(w,h-75,count,n);
+        }
+        static void Rewards(NroCup.State s,float w,float h)
+        {
+            float y=85,step=Mathf.Min(29,(h-168)/6);
+            Write(R(16,y,w-32,step),"20:00 mỗi tối · giờ Việt Nam",title,Gold);y+=step;
+            Write(R(16,y,w-32,step),"Top 1: 300 ngọc   •   Top 2–5: 100   •   Top 6–10: 50",micro,Ice);y+=step;
+            Write(R(16,y,w-32,step),"Hạng #"+s.rank+" · trận hạng hoàn thành hôm nay: "+s.completed,text,Teal);y+=step;
+            Write(R(16,y,w-32,step),"Cần hoàn thành ít nhất 1 trận hạng trước 20:00 trong ngày.",micro,Ice);y+=step;
+            Write(R(16,y,w-32,step),"Chốt tiếp: "+NroCup.NextPayout(),micro,Ice);y+=step;
+            if(s.lastPayDay>0)Write(R(16,y,w-32,step),"Lần chốt trước: "+(s.lastPayRank>0?"#"+s.lastPayRank:"Không đủ điều kiện")+" · "+s.lastPayAmount+" ngọc",micro,Ice);
+            if(Button(R(15,h-76,Mathf.Min(298,w-30),37),"Nhận "+s.pending+" ngọc xanh",syncReady&&s.pending>0))NroCup.Claim(out notice);
+        }
+        static readonly int[] Frames={0,7,15,17};
+        static int At(int[] a,int ix,int fallback)
+        {return a!=null&&ix>=0&&ix<a.Length?a[ix]:fallback;}
+        static int Hp(int[] log,int i)=>Mathf.Clamp(At(log,i,100),0,100);
+        static void PaintStage(NroCup.State s,float w,float h)
+        {
+            if(!HasPlayerTape(s)){ClearStage();return;}
+            var m=s.matches[0];
+            bool mine=s.active && s.boutKind==2;
+            int ms=MatchMs(s),phase=ms%NroCup.ExchangeMs;
+            float top=49,bottom=h-107;
+            if(mine){
+                PaintLiveFight(s,m,w,top,bottom,ms);
+                Write(R(18,top+35,w-36,22),NroCup.RemainingMatch(),middle,Gold);
+                var banter=NroCup.LiveBanter(s,out int speaker);
+                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))Banter(w,top+58,speaker==m.a,banter);
+            }else PaintFight(s,m,w,top,bottom,m.played,1,false);
+            string line=!syncReady&&!mine?"Đang lưu kết quả chính thức…":mine?(phase>=3000?"Đang giao đòn · chuẩn bị hiệp kế":
+                s.choice>=0?"Đã chọn "+Actions[Mathf.Clamp(s.choice,0,2)]+" cho hiệp "+(ms/NroCup.ExchangeMs+1):
+                "Chọn Đấm, Chưởng hoặc Né") : m.draw?"Hòa · giữ nguyên hạng":
+                m.walkover?"Trận kết thúc do bỏ cuộc hoặc hết giờ":
+                m.winner>=0?"Chiến thắng: "+Name(s,m.winner):"Không có kết quả";
+            Write(R(12,bottom,w-24,27),line,middle,mine?Ice:Gold);
+            if(!syncReady) Write(R(12,bottom+26,w-24,23),"Chưa đồng bộ được dữ liệu. Chờ lưu trước khi đấu tiếp.",micro,Red);
+            else if(!string.IsNullOrEmpty(notice)) Write(R(12,bottom+26,w-24,23),notice,micro,Ice);
+            else if(mine) Write(R(12,bottom+26,w-24,23),"Đòn khắc chế: Đấm > Chưởng > Né > Đấm.",micro,Ice);
+            if(Button(R(12,h-52,77,39),"‹ Trở lại",true,true)){
+                if(mine) RequestExit(s,ExitKind.Ladder);
+                else {ClearStage();tab=page=0;}
+                return;
+            }
+            if(mine){
+                float gap=4,bw=(w-110)/3;
+                for(int k=0;k<3;k++)if(Button(R(97+k*(bw+gap),h-52,bw,39),Actions[k],syncReady && phase<3000 && s.choice<0)){
+                    NroCup.Fight(0,k,out notice);
+                    // Don't dismiss a failed live choice. It must not expose another rival.
+                    return;
+                }
+            }
+        }
+        static void PaintFight(NroCup.State s,NroCup.Match m,float w,float top,float bottom,int i,float t,bool animate)
+        {
+            int pa=animate?At(m.attacksA,i,0):0,pb=animate?At(m.attacksB,i,0):0;
+            int hpIndex=i-(t<.57f||!animate?1:0);
+            int hpA=Hp(m.hpA,hpIndex),hpB=Hp(m.hpB,hpIndex);
+            PaintGround(w,top,bottom);
+            FighterBars(w,top,s,m,hpA,hpB);
+            float y=top+(bottom-top)*.83f;float sx=w*.25f,ex=w*.75f;
+            float span=ex-sx;
+            float ax=sx,bx=ex,ay=y,by=y;
+            int poseA=0,poseB=0;
+            if(animate){
+                // Charge, contact and recovery use the recorded actions, HP and direction.
+                float approach=Mathf.Sin(Mathf.Clamp01((t-.16f)/.64f)*Mathf.PI);
+                float dodge=Mathf.Sin(Mathf.Clamp01((t-.27f)/.54f)*Mathf.PI);
+                // Close the full distance if only one fighter is throwing a punch.
+                ax+=(pa==0?(pb==0?.42f:.83f)*span*approach:pa==2?-.075f*span*dodge:0);
+                bx-=(pb==0?(pa==0?.42f:.83f)*span*approach:pb==2?-.075f*span*dodge:0);
+                ay-=pa==2?25*dodge:0;by-=pb==2?25*dodge:0;
+                float recoil=(t>=.56f&&t<=.8f)?Mathf.Sin((t-.56f)/.24f*Mathf.PI):0;
+                if(Hp(m.hpA,i)<Hp(m.hpA,i-1))ax-=8*recoil;
+                if(Hp(m.hpB,i)<Hp(m.hpB,i-1))bx+=8*recoil;
+                poseA=t<.25f?1:t<.63f?(pa==2?1:2):3;
+                poseB=t<.25f?1:t<.63f?(pb==2?1:2):3;
+                if(pa==1)Blast(ax,bx,ay-30,by-30,t,Teal);
+                if(pb==1)Blast(bx,ax,by-26,ay-26,t,Gold);
+            }
+            float size=Mathf.Clamp((bottom-top-46)*.62f,44,82);
+            PaintSprite(s,m.a,0,ax,ay,1,poseA,size);PaintSprite(s,m.b,1,bx,by,-1,poseB,size);
+            if(animate&&t>=.54f&&t<.85f){
+                float pulse=Mathf.Sin((t-.54f)/.31f*Mathf.PI);
+                if(Hp(m.hpA,i)<Hp(m.hpA,i-1))Spark(ax,ay-size*.55f,pulse,Gold);
+                if(Hp(m.hpB,i)<Hp(m.hpB,i-1))Spark(bx,by-size*.55f,pulse,Teal);
+            }
+        }
+        static void PaintGround(float w,float y,float bottom)
+        {
+            Rect zone=R(11,y,w-22,bottom-y);
+            Fill(zone,new Color(.12f,.22f,.30f));
+            if(Event.current.type!=EventType.Repaint)return;
+            var bg=NroArenaArt.Backdrop;
+            if(bg!=null) GUI.DrawTexture(zone,bg,ScaleMode.ScaleAndCrop,false);
+            else{
+                Fill(R(11,y+zone.height*.40f,w-22,zone.height*.36f),new Color(.20f,.31f,.39f));
+                Fill(R(11,y+zone.height*.76f,w-22,zone.height*.24f),new Color(.25f,.36f,.39f));
+            }
+            Fill(R(11,bottom-13,w-22,2),Gold);
+        }
+        static void FighterBars(float w,float y,NroCup.State s,NroCup.Match m,int hpA,int hpB)
+        {
+            float bw=(w-55)/2;
+            for(int k=0;k<2;k++){
+                float x=k==0?17:w-17-bw;int ix=k==0?m.a:m.b,hp=k==0?hpA:hpB;Color accent=k==0?Teal:Gold;
+                Fill(R(x,y+4,bw,30),Ink);
+                Write(R(x+5,y+4,bw-46,22),Name(s,ix),micro,Ice);
+                Write(R(x+bw-40,y+4,39,22),hp+"%",micro,accent);
+                Fill(R(x+3,y+26,(bw-6)*hp/100,5),accent);
+            }
+        }
+        static void Blast(float x,float end,float y,float ey,float t,Color color)
+        {
+            if(t<.21f||t>.61f)return;
+            float p=Mathf.Clamp01((t-.32f)/.26f),a=Mathf.Lerp(x,end,p),b=Mathf.Lerp(y,ey,p);
+            int dir=end>=x?1:-1;
+            Fill(R(dir>0?a-21:a,b-2,21,4),color);Fill(R(a-7,b-5,14,10),color);Fill(R(a-4,b-3,8,6),Color.white);
+        }
+        static void Spark(float x,float y,float k,Color color)
+        {
+            for(int i=0;i<8;i++){float a=i*Mathf.PI/4,r=6+12*k; 
+                Fill(R(x+Mathf.Cos(a)*r-2,y+Mathf.Sin(a)*r-2,4,4),color);}
+            Fill(R(x-7*k,y-2,14*k,4),Color.white);Fill(R(x-2,y-7*k,4,14*k),Color.white);
+        }
+        static bool Part(int id)=>GameScr.parts!=null&&id>=0&&id<GameScr.parts.Length&&GameScr.parts[id]!=null&&GameScr.parts[id].pi!=null;
+        static Char Build(NroCup.State s,int idx)
+        {
+            var f=s.entrants[idx]; int look=(f.look&int.MaxValue)%9,g=look%3;
+            int hd=CreateCharScr.hairIDOld[g][look/3],b=Part(f.body)?f.body:CreateCharScr.defaultBody[g],l=Part(f.leg)?f.leg:CreateCharScr.defaultLeg[g];
+            if(idx==NroCup.Mine()){var p=Char.myCharz();if(p!=null&&Part(p.head)&&Part(p.body)&&Part(p.leg)){hd=p.head;b=p.body;l=p.leg;g=p.cgender;}}
+            if(!Part(hd)||!Part(l)||!Part(b))return null;
+            return new Char{ cName=f.name, head=hd,body=b,leg=l,cgender=g,bag=-1,statusMe=1,cHP=100,cHPFull=100};
+        }
+        static void PaintSprite(NroCup.State s,int idx,int k,float x,float y,int dir,int pose,float height)
+        {
+            if(Event.current.type!=EventType.Repaint)return;
+            if(spriteKeys[k]!=idx){sprites[k]=Build(s,idx);spriteKeys[k]=idx;}
+            var sp=sprites[k];Fill(R(x-height*.23f,y-2,height*.46f,4),new Color(.05f,.08f,.13f,.65f));
+            if(sp==null){
+                // Parts may still be loading on a stripped mobile build; preserve the duel silhouette.
+                Color c=k==0?Teal:Gold;float p=height/22;
+                Fill(R(x-3*p,y-20*p,6*p,5*p),c);Fill(R(x-4*p,y-16*p,8*p,9*p),c);
+                Fill(R(x-4*p,y-8*p,3*p,8*p),c);Fill(R(x+p,y-8*p,3*p,8*p),c);
+                Fill(R(dir>0?x:x-8*p,y-14*p,pose==2?8*p:5*p,2*p),Ice);return;
+            }
+            int z=global::System.Math.Max(1,mGraphics.zoomLevel);float fac=height/(34f*z);var previous=GUI.matrix;
+            try{GUIUtility.ScaleAroundPivot(new Vector2(fac,fac),new Vector2(x,y));sp.paintCharBody(brush,Mathf.RoundToInt(x/z),Mathf.RoundToInt(y/z),dir,Frames[Mathf.Clamp(pose,0,3)],false);}
+            finally{GUI.matrix=previous;}
+        }
+    }
+}
+CS_NRO_MANUAL_NroCupUi
