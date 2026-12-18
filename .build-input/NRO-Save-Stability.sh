@@ -12968,3 +12968,9220 @@ namespace Game1
     }
 }
 CS_NRO_MANUAL_NroCupUi
+
+
+# Stable offline population, migrations, sparse headless scheduler, and native skill contexts.
+patch --batch -p1 --fuzz=0 <<'AI20_DELTA_OfflineLivingWorld'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs
+@@ -6,7 +6,7 @@
+ {
+     /// Simulated players only. The Wallet saves this world with the local character;
+     /// no server, player identifiers, market or network service is involved.
+-    internal static class OfflineLivingWorld
++    internal static partial class OfflineLivingWorld
+     {
+         private const int MaxVisible = 3;
+         private const long MaxStrength = 100000000000000L;
+@@ -20,6 +20,7 @@
+             internal readonly string[] Gear;
+             internal readonly long Power;
+             internal readonly OfflineRivalry.View Rivalry;
++            internal int HeadPart=-1, Portrait=-1, BadgeColor=0xffffff;
+             internal readonly bool Friend, IsPlayer;
+             internal readonly int Wins, ActorId, Look, MapId, BodyPart, LegPart;
+ 
+@@ -31,35 +32,15 @@
+             }
+         }
+ 
+-        private sealed class GearSet
+-        {
+-            internal readonly int Body, Legs;
+-            internal readonly string[] Names;
+-            internal GearSet(int body,int legs,params string[] names) { Body=body; Legs=legs; Names=names; }
+-        }
+-        // Authentic equipped items/body/leg parts from the bundled offline shops for each race and gear tier.
+-        private static readonly GearSet[,] Clothing={
+-            { new GearSet(14,15,"Áo vải 3 lỗ","Quần vải đen","Găng vải đen","Giầy nhựa"),
+-              new GearSet(65,66,"Áo vải Kame","Quần vải Kame","Găng vải Kame","Giày nhựa Kame"),
+-              new GearSet(155,156,"Áo bạc Goku","Quần bạc Goku","Găng bạc Goku","Giày bạc Goku") },
+-            { new GearSet(10,11,"Áo sợi len","Quần sợi len","Găng sợi len","Giầy sợi len"),
+-              new GearSet(67,68,"Áo choàng len","Quần len cứng","Găng len cứng","Giày nhựa cứng"),
+-              new GearSet(149,150,"Áo sắt Tron","Quần sắt Tron","Găng sắt Tron","Giày sắt Tron") },
+-            { new GearSet(16,17,"Áo vải thô","Quần vải thô","Găng vải thô","Giầy vải thô"),
+-              new GearSet(69,70,"Áo giáp bạc","Quần giáp bạc","Găng bạc","Giày bạc"),
+-              new GearSet(147,148,"Áo lông đỏ","Quần lông đỏ","Găng lông đỏ","Giày lông đỏ") }
+-        };
+-
+-        private sealed class Citizen
+-        {
+-            internal readonly string Name, Personality, Role;
+-            internal readonly int Look;
++        private sealed class Citizen {
++            internal readonly string Name,Personality,Role;
++            internal readonly int Look,Planet,Tier,Head,Body,Leg,Badge;
+             internal readonly long InitialPower;
+             internal readonly int[] Route;
+-            internal Citizen(string name, string personality, string role, int look, long initial, int[] route)
+-            { Name=name; Personality=personality; Role=role; Look=look; InitialPower=initial; Route=route; }
+-        }
+-
++            internal readonly Ai20Goal Favorite;
++            internal Citizen(string n,string p,string r,int l,long power,int[] route,int planet,int tier,int head,int body,int leg,int color,Ai20Goal favorite)
++            {Name=n; Personality=p; Role=r; Look=l; InitialPower=power; Route=route; Planet=planet; Tier=tier; Head=head;Body=body;Leg=leg;Badge=color;Favorite=favorite;}
++        }
+         private static readonly int[] EarthRoad={0,1,2,3,4,5,6,27,28,29,30};
+         private static readonly int[] NamekRoad={7,8,9,11,12,13,10,31,32,33,34};
+         private static readonly int[] SaiyaRoad={14,15,16,17,18,20,19,35,36,37,38};
+@@ -67,31 +48,27 @@
+         private static readonly int[] ColdRoad={105,106,107,108,109,110};
+         private static readonly int[] FutureRoad={92,93,94,96,97,98,99,100,104};
+         private static readonly int[] TournamentRoad={114,129,126,103,104};
+-        private static readonly Citizen[] Citizens = {
+-            new Citizen("Mây Nhỏ",       "Hoà đồng, thích rủ đi chung",    "trainer", 0,     90000, EarthRoad),
+-            new Citizen("Kha Mộc",       "Kiên nhẫn, hay săn đồ rơi",      "collector",1,   155000, EarthRoad),
+-            new Citizen("Nắng Lạc",      "Thích ghé đường mới",            "traveler",2,   285000, EarthRoad),
+-            new Citizen("Hạ Mực",        "Ham đấu giao hữu",               "challenger",3, 610000, EarthRoad),
+-            new Citizen("Lá Cọ",         "Ít nói, luyện tập đều đặn",       "trainer",2,   890000, NamekRoad),
+-            new Citizen("Khoai Tím",     "Thận trọng, mê sưu tầm",          "collector",0, 1170000, NamekRoad),
+-            new Citizen("Sen Xanh",      "Bình tĩnh, thích đi xa",          "traveler",1,  1800000, NamekRoad),
+-            new Citizen("Rêu Bạc",       "Thích so tài nhưng chơi đẹp",     "challenger",3,2450000, NamekRoad),
+-            new Citizen("Bão Cát",       "Nóng tính, hay săn trùm",         "hunter",3,    4200000, SaiyaRoad),
+-            new Citizen("Vân Đá",        "Kỷ luật, luyện đều từng trận",    "trainer",1,   6100000, SaiyaRoad),
+-            new Citizen("Vũ Lửa",        "Dễ kết bạn, không ngại thua",     "challenger",2,7800000, SaiyaRoad),
+-            new Citizen("Mảnh Sao",      "Ưa nhặt chiến lợi phẩm",          "collector",0, 9700000, SaiyaRoad),
+-            new Citizen("Lam Tiễn",      "Cạnh tranh, ưu tiên boss",        "hunter",0,   13800000, FideRoad),
+-            new Citizen("Tiểu Vũ",       "Bền bỉ, chuyên dụ quái",          "trainer",3,  20800000, FideRoad),
+-            new Citizen("Mực Đêm",       "Thích khám phá ngoài tuyến",      "traveler",2, 38100000, FideRoad),
+-            new Citizen("Đốm Lửa",       "Tỉ mỉ, nhặt và nâng đồ",           "collector",1,52000000, FideRoad),
+-            new Citizen("Tuyết Lam",     "Điềm tĩnh, chờ đúng lúc mới đánh","hunter",1,   85000000, ColdRoad),
+-            new Citizen("Cá Băng",       "Vui vẻ, mê đặt chân tới nơi lạ",  "traveler",0,115000000, ColdRoad),
+-            new Citizen("Diệp Tương Lai","Hay phân tích đòn đối thủ",      "challenger",2,175000000, FutureRoad),
+-            new Citizen("Thợ Đồng Hồ",   "Cẩn thận, thích đồ khó kiếm",     "collector",3,260000000, FutureRoad),
+-            new Citizen("Kiếm Hạo",      "Hiếu thắng, ghé võ đài thường",   "hunter",3,   510000000, TournamentRoad),
+-            new Citizen("Ngân Mộc",      "Thân thiện, săn trùm thuần thục", "hunter",2,   730000000, TournamentRoad),
+-            new Citizen("Tàn Phong",     "Trầm tính, đánh có tính toán",    "challenger",1,925000000, TournamentRoad),
+-            new Citizen("Hạc Đêm",       "Điềm đạm, không bỏ cuộc",         "trainer",0,  1400000000, TournamentRoad)
++        private static readonly Citizen[] Citizens={
++            new Citizen("LongDz","Hiếu chiến, thích PK","challenger",2,90000,EarthRoad,2,3,997,998,999,0xd95148,Ai20Goal.Duel),
++            new Citizen("BéNa","Nhút nhát, thích được giúp đỡ","collector",0,155000,EarthRoad,0,0,2375,410,411,0xf4aba3,Ai20Goal.Party),
++            new Citizen("HắcĐế","Lạnh lùng, kỹ năng chiến đấu tốt","hunter",2,285000,EarthRoad,2,4,550,551,552,0x8e6fae,Ai20Goal.Hunt),
++            new Citizen("Minh2k5","Thân thiện, hay giúp người","trainer",3,610000,EarthRoad,0,2,916,917,918,0x83ac9d,Ai20Goal.Party),
++            new Citizen("KuTí","Trẻ trâu, thích cà khịa","challenger",3,890000,NamekRoad,0,1,903,904,905,0xf49e58,Ai20Goal.Chat),
++            new Citizen("ĐạiGia","Thích khoe đồ, nâng cấp trang bị","collector",5,1170000,NamekRoad,2,2,956,957,958,0xebbf55,Ai20Goal.Upgrade),
++            new Citizen("VôDanh","Bí ẩn, ít giao tiếp","traveler",7,1800000,NamekRoad,1,3,651,652,653,0x7986b1,Ai20Goal.Explore),
++            new Citizen("AnhBa","Nghĩa khí, bảo vệ bạn bè","trainer",7,2450000,NamekRoad,1,3,962,963,964,0x5ab48f,Ai20Goal.Party),
++            new Citizen("SóiĐêm","Cơ hội, thích tranh boss","hunter",8,4200000,SaiyaRoad,2,3,751,752,753,0x6e8096,Ai20Goal.Contest),
++            new Citizen("MèoÚ","Lười, thích đứng làng","traveler",0,6100000,SaiyaRoad,0,1,2368,-1,-1,0xe3aa88,Ai20Goal.Rest),
++            new Citizen("ThiênĐế","Tham vọng, thích leo top","challenger",1,7800000,SaiyaRoad,1,4,838,839,840,0xdfc359,Ai20Goal.Arena),
++            new Citizen("GàCon","Non tay, thường xuyên mắc lỗi","trainer",0,9700000,SaiyaRoad,0,0,769,-1,-1,0xe2d271,Ai20Goal.Train),
++            new Citizen("KiếmMa","Kiêu ngạo, thích sử dụng kiếm","hunter",5,13800000,FideRoad,2,3,879,880,881,0xd269a8,Ai20Goal.Duel),
++            new Citizen("BấtBại","Cay cú, thích phục thù","challenger",5,20800000,FideRoad,2,3,858,859,860,0xba4c4a,Ai20Goal.Duel),
++            new Citizen("TiểuLong","Chăm chỉ train quái","trainer",3,38100000,FideRoad,0,2,975,976,977,0xed9458,Ai20Goal.Train),
++            new Citizen("LinhNhi","Hoạt ngôn, thích bắt chuyện","collector",6,52000000,FideRoad,0,2,841,842,843,0xf19ec7,Ai20Goal.Chat),
++            new Citizen("TửThần","Thích săn cao thủ","hunter",7,85000000,ColdRoad,1,4,418,419,420,0x9c94bc,Ai20Goal.Hunt),
++            new Citizen("PhếVật","Hài hước, hay tự cà khịa","traveler",7,115000000,ColdRoad,1,0,397,398,399,0xb5cf7d,Ai20Goal.Chat),
++            new Citizen("LãoĐại","Thích lập nhóm đi phó bản","hunter",1,175000000,FutureRoad,1,3,1043,1044,1045,0xcab96d,Ai20Goal.Dungeon),
++            new Citizen("APhong","Thực dụng, thích kiếm ngọc và trang bị","collector",2,260000000,FutureRoad,2,2,1003,1004,1005,0x719abe,Ai20Goal.Shop)
+         };
+ 
+         [Serializable]
+@@ -100,17 +77,32 @@
+             public int index, map, kills, loot, travels, wins, played;
+             public long power;
+             public bool friend;
++            public int schema,planet,gems,baseCrit,goal,homeMap,destination,rank,entryMap,seed;
++            public long hp,ki,baseHp,baseKi,baseDamage,baseArmor,potential,lastArenaResult,nextGoalAt,reviveAt,beanReady,catchup;
++            public int[] cooldowns,aiDrops; public Ai20Companion companion;
++            public long combatStamp; public int shieldMs,formMs,stunMs,immunityMs,dodgeMs,dodgeAgeMs,formBonus; public bool counter;
++            public int partyRoute,partyBefore,dungeonOwner,dungeonContribution; public int aiDungeonDay,aiDungeonPaidMask,intervalSec,beforeArena=-1,dungeonId,dungeonStage,dungeonSlot,dungeonOrigin;
++            public long dungeonDeadline,dungeonEnemyHp,dungeonNextMs,duelUntil,nextDuelAt;
++            public OfflineEconomy.Owned[] bag,body;
++            public int lastGoal,run,visits,lastOpponent=-1;
++            public string[] history;
++            public int historyCursor;
+         }
+ 
+         [Serializable]
+         internal sealed class SaveData
+         {
+             public long clock;
++            public int version; public Ai20Spar[] spars; public Ai20Hunt[] hunts;
++            public CitizenSave[] retired;
++            public OfflineRivalry.Record[] retiredRivals;
++            public string retiredAlly;
++            public Ai20Camp[] camps;
+             public CitizenSave[] citizens;
+             public OfflineRivalry.SaveData rivalry;
+         }
+ 
+-        internal sealed class Session
++        internal sealed partial class Session
+         {
+             private readonly SaveData data;
+             private readonly CitizenSave[] citizens;
+@@ -125,36 +117,69 @@
+             private bool dirty;
+             private long nextArrivalUtc;
+ 
+-            internal Session(SaveData saved, long now)
+-            {
+-                citizens=new CitizenSave[Citizens.Length];
+-                if (saved?.citizens != null)
++            private readonly OfflineEconomy account;
++            internal Session(SaveData saved,long now,OfflineEconomy economy=null)
++            {
++                account=economy; citizens=new CitizenSave[Citizens.Length];
++                var retired=new CitizenSave[4]; var oldRecords=new OfflineRivalry.Record[4];
++                if(saved?.retired!=null)foreach(var old in saved.retired)
++                    if(old!=null && old.index>=20 && old.index<24)retired[old.index-20]=old;
++                if(saved?.citizens!=null)foreach(var old in saved.citizens)
+                 {
+-                    foreach (CitizenSave c in saved.citizens)
++                    if(old==null || old.index<0)continue;
++                    if(old.index<20){if(citizens[old.index]==null)citizens[old.index]=old;}
++                    else if(old.index<24 && retired[old.index-20]==null)retired[old.index-20]=old;
++                }
++                if(saved?.retiredRivals!=null)foreach(var old in saved.retiredRivals)
++                    if(old!=null && old.index>=20 && old.index<24)oldRecords[old.index-20]=old;
++                if(saved?.rivalry?.records!=null)foreach(var old in saved.rivalry.records)
++                    if(old!=null && old.index>=20 && old.index<24)oldRecords[old.index-20]=old;
++                now=Cap(now,0,DateTime.MaxValue.Ticks);
++                string archivedAlly=saved?.retiredAlly;
++                if(saved?.rivalry?.ally!=null && !Index(saved.rivalry.ally,out _))archivedAlly=saved.rivalry.ally;
++                rivals=new OfflineRivalry.Book(saved?.rivalry,Citizens.Length,now);
++                long floor=saved==null || saved.clock<=0?now:Cap(saved.clock,0,DateTime.MaxValue.Ticks);
++                data=new SaveData{version=2,clock=global::System.Math.Max(now,floor),citizens=citizens,rivalry=rivals.Snapshot(),
++                    spars=ResizeBound(saved?.spars,2),hunts=ResizeBound(saved?.hunts,12),retired=retired,retiredRivals=oldRecords,retiredAlly=archivedAlly,camps=saved?.camps};
++                if(data.camps==null || data.camps.Length!=32)data.camps=new Ai20Camp[32];
++                long elapsed=Cap(now-floor,0,MaxCatchUp)/TimeSpan.TicksPerSecond;
++                for(int i=0;i<citizens.Length;i++)
++                {
++                    var d=Citizens[i]; var c=citizens[i];bool fresh=c==null;
++                    if(fresh)c=citizens[i]=new CitizenSave{index=i,power=d.InitialPower,map=d.Route[(i/2)%d.Route.Length]};
++                    if(c.schema<2)
+                     {
+-                        if (c == null || c.index < 0 || c.index >= citizens.Length || citizens[c.index] != null) continue;
+-                        if (c.map < 0 || c.map > 32767) c.map=Citizens[c.index].Route[0];
+-                        c.power=Cap(c.power, Citizens[c.index].InitialPower, MaxStrength);
+-                        c.kills=(int)Cap(c.kills,0,SocialCap); c.loot=(int)Cap(c.loot,0,SocialCap);
+-                        c.travels=(int)Cap(c.travels,0,SocialCap); c.played=(int)Cap(c.played,0,SocialCap);
+-                        c.wins=(int)Cap(c.wins,0,c.played);
+-                        citizens[c.index]=c;
++                        c.seed=(int)(Mix((uint)(i+37)*7919)&0x7fffffffu);c.planet=d.Planet;c.goal=(int)d.Favorite;
++                        c.homeMap=d.Planet==0?0:d.Planet==1?7:14;c.destination=-2;c.entryMap=-1;
++                        // Allocate ordinary starting core stats against a deterministic, finite share of each authored profile's power budget.
++                        // Legacy power, wins, loot, friendship and rival ledger remain the same; never give power to cover an invalid item.
++                        long budget=Cap(c.power,0,MaxStrength)/3;
++                        c.baseHp=100;c.baseKi=100;c.baseDamage=10;c.baseCrit=0;c.baseArmor=0;
++                        BootstrapStat(ref c.baseHp,ref budget,0,200); BootstrapStat(ref c.baseKi,ref budget,1,120);
++                        BootstrapStat(ref c.baseDamage,ref budget,2,1800); c.potential=budget;c.schema=2;
++                        c.bag=new OfflineEconomy.Owned[24];c.body=new OfflineEconomy.Owned[15];
++                        if(account!=null)account.AiSeedEquipment(c);
++                        Maxima(c,out long mh,out long mk,out _,out _,out _);c.hp=mh;c.ki=mk;
+                     }
++                    if(account!=null)account.AiInitializeCompanion(c);
++                    c.power=Cap(c.power,0,MaxStrength);c.potential=Cap(c.potential,0,MaxStrength); c.index=i;c.planet=d.Planet;
++                    c.bag=ResizeBound(c.bag,24);c.body=ResizeBound(c.body,15);
++                    for(int j=0;j<c.bag.Length+c.body.Length;j++){var item=j<c.bag.Length?c.bag[j]:c.body[j-c.bag.Length];
++                        if(item!=null&&item.crystals!=null&&item.crystals.Length>7)item.crystals=ResizeBound(item.crystals,7);}
++                    c.history=ResizeBound(c.history,16); c.cooldowns=ResizeBound(c.cooldowns,32);
++                    c.kills=(int)Cap(c.kills,0,SocialCap);c.loot=(int)Cap(c.loot,0,SocialCap);c.travels=(int)Cap(c.travels,0,SocialCap);
++                    c.played=(int)Cap(c.played,0,SocialCap);c.wins=(int)Cap(c.wins,0,c.played);c.gems=(int)Cap(c.gems,0,int.MaxValue);
++                    c.historyCursor=(int)Cap(c.historyCursor,0,15);if(c.goal<0 || c.goal>(int)Ai20Goal.Offline)c.goal=(int)d.Favorite;
++                    if(!IsMap(c.map)&&c.map!=-1)c.map=d.Route[0];
++                    if(!IsMap(c.destination) && c.destination!=-1)c.destination=-2;
++                    c.baseHp=Cap(c.baseHp,1,MaxStrength);c.baseKi=Cap(c.baseKi,1,MaxStrength);c.baseDamage=Cap(c.baseDamage,1,MaxStrength);
++                    Maxima(c,out long h,out long k,out _,out _,out _);c.hp=Cap(c.hp,0,h);c.ki=Cap(c.ki,0,k);
++                    c.aiDrops=ResizeBound(c.aiDrops,6); c.catchup=Cap(Cap(c.catchup,0,MaxCatchUp/TimeSpan.TicksPerSecond)+elapsed,0,MaxCatchUp/TimeSpan.TicksPerSecond);
++                    if(i>0 && c.map>=0 && CountBefore(c.map,i)>=MaxVisible){c.map=FreeStop(c,i);c.entryMap=-1;}
+                 }
+-                for (int i=0;i<citizens.Length;i++) if (citizens[i] == null)
+-                {
+-                    Citizen d=Citizens[i];
+-                    int origin=i<4 ? 0 : ((i%4)<2 ? 0 : global::System.Math.Min(2,d.Route.Length-1));
+-                    citizens[i]=new CitizenSave { index=i, map=d.Route[origin], power=d.InitialPower };
+-                }
+-                rivals=new OfflineRivalry.Book(saved?.rivalry,Citizens.Length,now);
+-                if(rivals.Ally>=0 && !rivals.Summary(rivals.Ally,citizens[rivals.Ally].friend).MayTeam)
+-                    rivals.SetAlly(rivals.Ally,false,false);
+-                data=new SaveData { clock=saved == null || saved.clock <= 0 ? now : Cap(saved.clock,0,DateTime.MaxValue.Ticks),
+-                    citizens=citizens, rivalry=rivals.Snapshot() };
+-                Simulate(now,-1);
+-            }
+-
++                if(rivals.Ally>=0&&!rivals.Summary(rivals.Ally,citizens[rivals.Ally].friend).MayTeam)rivals.SetAlly(rivals.Ally,false,false);
++                readyToReport=elapsed>=300; dirty=saved==null || saved.version!=2 || elapsed>0;
++            }
+             internal SaveData Snapshot()
+             {
+                 dirty=false;
+@@ -177,82 +202,24 @@
+ 
+             internal bool Simulate(long now,int keptMap)
+             {
+-                now=Cap(now,0,DateTime.MaxValue.Ticks);
+-                if(now<=data.clock) return false; // No growth or rewind if the local clock goes back.
+-                long raw=now-data.clock;
+-                if(raw<StepTicks) return false;
+-                long steps=Cap(raw,0,MaxCatchUp)/StepTicks;
+-                data.clock=now-raw%StepTicks;
+-                for(int i=0;i<citizens.Length;i++)
+-                {
+-                    CitizenSave c=citizens[i]; Citizen d=Citizens[i];
+-                    long rate=global::System.Math.Min(2600000L,150L+d.InitialPower/2200L+d.Look*850L);
+-                    if(d.Role=="trainer") rate=rate*5/4;
+-                    c.power=Cap(c.power+steps*rate+rivals.Train(i,now,c.power),d.InitialPower,MaxStrength);
+-                    // Keep currently rendered characters stable between short ticks.
+-                    if(i!=rivals.Ally && c.map!=keptMap && steps>0 && d.Route.Length>1)
+-                    {
+-                        int location=Array.IndexOf(d.Route,c.map);
+-                        uint day=unchecked((uint)(data.clock/StepTicks));
+-                        uint wave=Mix(day+(uint)(i+1)*17U);
+-                        if(steps>=4 || wave%5==0)
+-                            c.map=d.Route[(location+1+(int)(wave%(uint)global::System.Math.Min(3,d.Route.Length)))%d.Route.Length];
+-                    }
+-                }
+-                dirty=true;
+-                return true;
+-            }
+-
++                // TickWorld alone drives wall/monotonic accounting. UI/ranking reads may not advance simulation.
++                if(now<=data.clock)return false;
++                long elapsed=Cap(now-data.clock,0,MaxCatchUp)/TimeSpan.TicksPerSecond;if(elapsed==0)return false;
++                data.clock=now; for(int i=0;i<citizens.Length;i++)if(citizens[i].map!=keptMap)
++                    citizens[i].catchup=Cap(citizens[i].catchup+elapsed,0,MaxCatchUp/TimeSpan.TicksPerSecond);
++                Dirty();return true;
++            }
+             internal Profile[] Visible(int map,long now,double realtime)
+             {
+-                if (map<0) return NoProfiles;
+-                if (realtime>=nextClockCheck)
+-                {
+-                    nextClockCheck=realtime+3d;
+-                    Simulate(now,map);
+-                }
+-                if(map==activeMap && realtime<nextPresenceUpdate) return visibleSnapshot;
+-                bool entering=activeMap!=map;
+-                activeMap=map;
+-                nextPresenceUpdate=realtime+2d;
+-                int count=0, ally=rivals.Ally, priority=-1;
+-                if(ally>=0)
+-                {
+-                    var companion=citizens[ally];
+-                    if(companion.map!=map){companion.map=map;dirty=true;}
+-                    visible[count++]=Build(companion);
+-                }
+-                // Reserve one existing slot for a relevant rematch, not another actor.
+-                for(int i=0;i<citizens.Length;i++)
+-                    if(i!=ally && citizens[i].map==map && rivals.CanApproach(i,now))
+-                    {priority=i;visible[count++]=Build(citizens[i]);break;}
+-                for(int i=0;i<citizens.Length && count<MaxVisible;i++)
+-                    if(i!=ally && i!=priority && citizens[i].map==map) visible[count++]=Build(citizens[i]);
+-                // Arrivals are deterministic comings and goings, not a second duplicate
+-                // actor. Reuse one actual roster member and persist its destination.
+-                if(count<2 && (entering || now>=nextArrivalUtc))
+-                {
+-                    int budget=count==0?2:1;
+-                    int start=(int)(Mix(unchecked((uint)map + (uint)(data.clock / StepTicks))) % (uint)citizens.Length);
+-                    for(int j=0;j<citizens.Length && budget>0;j++)
+-                    {
+-                        int i=(start+j)%citizens.Length;
+-                        var c=citizens[i]; var d=Citizens[i];
+-                        if(i==rivals.Ally || c.map==map || (j<citizens.Length/2 && Array.IndexOf(d.Route,map)<0)) continue;
+-                        c.map=map;
+-                        Increment(ref c.travels);
+-                        visible[count++]=Build(c);
+-                        budget--;
+-                    }
+-                    nextArrivalUtc=now+10L*TimeSpan.TicksPerSecond;
+-                    dirty=true;
+-                }
+-                if(count==0) return visibleSnapshot=NoProfiles;
+-                var result=new Profile[count];
+-                Array.Copy(visible,result,count);
+-                return visibleSnapshot=result;
+-            }
+-
++                if(!IsMap(map))return NoProfiles;
++                if(activeMap==map && realtime<nextPresenceUpdate)return visibleSnapshot;
++                activeMap=map;nextPresenceUpdate=realtime+1.5;
++                int n=0;for(int i=0;i<citizens.Length && n<MaxVisible;i++)
++                    if(IsVisibleEligible(Ids[i],map))visible[n++]=Build(citizens[i]);
++                if(n==0)return visibleSnapshot=NoProfiles;
++                if(visibleSnapshot.Length!=n)visibleSnapshot=new Profile[n];
++                Array.Copy(visible,visibleSnapshot,n);return visibleSnapshot;
++            }
+             internal Profile ProfileById(string id)
+             {
+                 if(!TryIndex(id,out int index)) return null;
+@@ -270,14 +237,7 @@
+                 return list;
+             }
+ 
+-            private static bool TryIndex(string id,out int index)
+-            {
+-                index=-1;
+-                return id!=null && id.StartsWith("wanderer-",StringComparison.Ordinal) &&
+-                    int.TryParse(id.Substring(9),out index) && index>=0 && index<Citizens.Length &&
+-                    id=="wanderer-"+index;
+-            }
+-
++            private static bool TryIndex(string id,out int index) => OfflineLivingWorld.Index(id,out index);
+             internal bool IsAlly(string id) => TryIndex(id,out int i) && rivals.Ally==i;
+             internal bool CanApproach(string id,long now) => TryIndex(id,out int i) && rivals.CanApproach(i,now);
+             internal bool Offer(string id,long now,out bool aiWon)
+@@ -311,29 +271,11 @@
+ 
+             internal void Record(string id,string action)
+             {
+-                if(!TryIndex(id,out int i))return;
+-                CitizenSave c=citizens[i]; Citizen d=Citizens[i];
+-                long reward=0;
+-                switch(action)
+-                {
+-                    case "training-kill":
+-                        reward=rivals.Train(i,DateTime.UtcNow.Ticks,c.power);
+-                        goto case "kill";
+-                    case "kill": Increment(ref c.kills); reward+=250L+c.power/11500L; break;
+-                    case "pickup": Increment(ref c.loot); reward=120L+c.power/40000L; break;
+-                    case "boss": reward=70L+c.power/90000L; break;
+-                    case "travel":
+-                        Increment(ref c.travels);
+-                        int from=Array.IndexOf(d.Route,c.map);
+-                        c.map=d.Route[(from+1)%d.Route.Length];
+-                        nextPresenceUpdate=0;
+-                        break;
+-                    default: return; // Ordinary hit pulses never write a save.
+-                }
+-                c.power=Cap(c.power+reward,d.InitialPower,MaxStrength);
+-                dirty=true;
+-            }
+-
++                var c=ReadState(id); if(c==null)return;
++                if(action=="travel"){FinishExit(id);return;}
++                // Loot belongs to its owner; progress comes only from the single, verified defeat receipt.
++                if(action=="pickup"){Increment(ref c.loot);Dirty();}
++            }
+             internal bool DuelResult(string id,bool playerWon,bool draw=false)
+             {
+                 if(!TryIndex(id,out int i))return false;
+@@ -341,7 +283,7 @@
+                 Increment(ref c.played);
+                 if(!playerWon && !draw)Increment(ref c.wins);
+                 rivals.AcceptResult(i,playerWon,draw,DateTime.UtcNow.Ticks);
+-                c.power=Cap(c.power+(draw?100L:playerWon?80L:200L),Citizens[i].InitialPower,MaxStrength);
++
+                 dirty=true;
+                 nextPresenceUpdate=0;
+                 return true;
+@@ -349,21 +291,18 @@
+ 
+             private Profile Build(CitizenSave c)
+             {
+-                Citizen d=Citizens[c.index];
+-                int tier=c.loot>=20 || c.power>=500000000 ? 2 : c.loot>=4 || c.power>=2000000 ? 1 : 0;
+-                int look=(d.Look + c.index/4*2)%9;
+-                var gear=Clothing[look%3,tier];
+-                var rivalry=rivals.Summary(c.index,c.friend);
+-                string activity=rivalry.Allied ? "Đồng đội đi cùng" : rivalry.Training ? "Đang tập chuẩn bị tái đấu" : d.Role=="hunter"?"Săn boss":d.Role=="traveler"?"Đi thăm map":d.Role=="collector"?"Săn nhặt đồ":d.Role=="challenger"?"Tìm bạn giao hữu":"Luyện quái";
+-                return new Profile("wanderer-"+c.index,d.Name,d.Personality,activity,d.Role,
+-                    gear.Names,Cap(c.power + c.power*tier/25L,0,MaxStrength),c.friend,false,c.wins,
+-                    -20000-c.index,look,c.map,gear.Body,gear.Legs,rivalry);
++                Citizen d=Citizens[c.index]; int head=-1,body=-1,leg=-1;
++                if(account!=null)account.AiParts(c,out head,out body,out leg);
++                var p=new Profile(Ids[c.index],d.Name,d.Personality,Activity(c.goal),d.Role,
++                    account==null?Array.Empty<string>():account.AiGearNames(c),c.power,c.friend,false,c.wins,
++                    -20000-c.index,d.Look,c.map,body<0?d.Body:body,leg<0?d.Leg:leg,rivals.Summary(c.index,c.friend));
++                p.HeadPart=head<0?d.Head:head; p.BadgeColor=d.Badge; p.Portrait=c.index; return p;
+             }
+         }
+ 
+         private static readonly Dictionary<Char,string> Presence=new Dictionary<Char,string>();
+         private static string duelCandidate;
+-        private static Session World => LocalTraining.AchievementWallet?.LivingWorld;
++        internal static Session World => LocalTraining.AchievementWallet?.LivingWorld;
+         internal static bool DuelActive => OfflineLivingDuel.Active;
+         internal static Profile ProfileFor(string id) => World?.ProfileById(id);
+         internal static bool IsActor(Char actor) => actor!=null &&
+AI20_DELTA_OfflineLivingWorld
+patch --batch -p1 --fuzz=0 <<'AI20_DELTA_OfflineEconomy'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -17,7 +17,7 @@
+             if (string.IsNullOrEmpty(json)) return false;
+             var part = new Wallet { gems = int.MinValue };
+             UnityEngine.JsonUtility.FromJsonOverwrite(json, part);
+-            return part.gems >= 0;
++            return part.gems >= 0 && OfflineLivingWorld.ReadableVersion(part.livingWorld);
+         }
+ 
+         [Serializable]
+@@ -48,7 +48,7 @@
+         }
+ 
+         [Serializable]
+-        private sealed class Owned
++        internal sealed class Owned
+         {
+             public int offer;
+             public int qty;
+@@ -114,10 +114,18 @@
+             });
+             LoadEquipmentLoot();
+             string saved = NroSaveCopy.GetGameString(saveKey);
+-            wallet = string.IsNullOrEmpty(saved) ? new Wallet() : JsonUtility.FromJson<Wallet>(saved) ?? new Wallet();
++            if (string.IsNullOrEmpty(saved)) wallet = new Wallet();
++            else {
++                var prior = new Wallet { gems=int.MinValue };
++                JsonUtility.FromJsonOverwrite(saved,prior);
++                if(prior.gems<0 || !OfflineLivingWorld.ReadableVersion(prior.livingWorld))
++                    throw new InvalidOperationException("Ví hoặc bản lưu thế giới không hợp lệ. Hãy chọn Khôi phục bản lưu; chưa ghi đè nhân vật.");
++                if(prior.livingWorld==null || prior.livingWorld.version<2)NroSaveCopy.PreserveWorldBeforeUpgrade("Game1");
++                wallet=prior;
++            }
+             wallet.gems = global::System.Math.Max(0, wallet.gems);
+             AchievementBook = new NroAchievements.Book(wallet.achievements);
+-            LivingWorld = new OfflineLivingWorld.Session(wallet.livingWorld, DateTime.UtcNow.Ticks);
++            LivingWorld = new OfflineLivingWorld.Session(wallet.livingWorld, DateTime.UtcNow.Ticks,this);
+             wallet.trainingOn=false;
+             wallet.pendingDungeonLoot = (wallet.pendingDungeonLoot ?? new List<DungeonLoot>())
+                 .Where(item => item != null && item.count > 0 && (IsCrystal(item.item) || IsEquipmentDrop(item.item)))
+AI20_DELTA_OfflineEconomy
+patch --batch -p1 --fuzz=0 <<'AI20_DELTA_LocalTraining'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1724,14 +1724,17 @@
+         private static long CalculateLocalDamage(Char attacker, Skill skill, out bool critical)
+         {
+             if (attacker.me) economy.RefreshShopBoostStats();
+-            decimal hit = global::System.Math.Min(long.MaxValue, global::System.Math.Max(1m, (decimal)attacker.cDamFull * skill.damage / 100m));
+-            if (attacker.me && Focus.Clock < transformedUntil) hit = NroSafeStats.ScaleDamage(hit, 100m + transformedBonus);
+-            if (attacker.me && HasCharm(OfflineEconomy.Strength)) hit = NroSafeStats.ScaleDamage(hit, 250m);
+-            if (disciple?.IsDisciple(attacker) == true && HasCharm(OfflineEconomy.DiscipleCharm)) hit = global::System.Math.Min(long.MaxValue, hit * 2m);
+-            critical = attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0, 100) < attacker.cCriticalFull;
+-            if (critical)
+-                hit = NroSafeStats.ScaleDamage(hit, 200m + (attacker.me ? economy.CriticalBonus : (attacker.hongDisciple ? 100 : 0)));
+-            return (long)global::System.Math.Min(long.MaxValue, hit);
++            critical = attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0,100) < attacker.cCriticalFull;
++            return Ai20Combat.Damage(attacker.cDamFull,skill.damage,attacker.me && Focus.Clock<transformedUntil?transformedBonus:0,
++                attacker.me && HasCharm(OfflineEconomy.Strength)?250:100,disciple?.IsDisciple(attacker)==true && HasCharm(OfflineEconomy.DiscipleCharm),critical,
++                attacker.me?economy.CriticalBonus:attacker.hongDisciple?100:0);
++        }
++
++        internal static void Ai20ReadStatus(Ai20Fighter f,long now)
++        {
++            f.shieldUntil=HasShield(Char.myCharz())?now+(long)(1000*global::System.Math.Max(0f,shieldUntil-Focus.Clock)):0;
++            f.transformUntil=now+(long)(1000*global::System.Math.Max(0f,transformedUntil-Focus.Clock)); f.transformBonus=transformedBonus;
++            f.damageCharm=HasCharm(OfflineEconomy.Strength)?250:100;
+         }
+ 
+         internal static void Tick()
+AI20_DELTA_LocalTraining
+patch --batch -p1 --fuzz=0 <<'AI20_DELTA_NroSaveCopy'
+--- a/Assets/Scripts/NroSaveCopy.cs
++++ b/Assets/Scripts/NroSaveCopy.cs
+@@ -173,6 +173,16 @@
+         return target;
+     }
+ 
++    internal static void PreserveWorldBeforeUpgrade(string slot)
++    {
++        // No writes to live values here. Staged portable imports use their own verified rollback journal on commit.
++        if(staged!=null||slot!="Game1")return;
++        var r=Read(slot,Prefix);
++        if(!HasProgress(slot,Prefix)||!Valid(r))return;
++        string target=Path.Combine(Folder,slot+"-original-world-v2.json");
++        if(File.Exists(target)){ReadPortable(target,slot);return;}
++        WriteVerified(target,JsonUtility.ToJson(r));ReadPortable(target,slot);
++    }
+     internal static string CreatePortable(string slot)
+     {
+         var record = Read(slot, Prefix);
+AI20_DELTA_NroSaveCopy
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Combat.cs' <<'AI20_Ai20Combat'
+using System;
+using M=System.Math;
+namespace Game1
+{
+    [Serializable] internal sealed class Ai20Skill
+    {
+        public int id,level,damage,manaType,manaCost,cooldown,dx,dy,sprite;
+        public long readyAt;
+    }
+    [Serializable] internal sealed class Ai20Fighter
+    {
+        public string id;
+        public long hp,maxHp,ki,maxKi,damage,armor;
+        public int x,y,crit,range,tier,criticalBonus,transformBonus,damageCharm=100,direction;
+        public Ai20Skill[] skills;
+        public long shieldUntil,stunUntil,transformUntil,invulnerableUntil,decisionAt,dodgeReady,dodgeAt=-10000,beanReady;
+        public int lastSkill=-1,style;
+        public long lastCastAt,lastDamage,seenCast=-1,perceiveAt,previousGuardCast=-1;
+        public bool empowered,critical; public int rememberedX,rememberedY;
+        public Ai20Skill Skill(int id){var a=skills;if(a!=null)for(int i=0;i<a.Length;i++)if(a[i].id==id)return a[i];return null;}
+    }
+    internal static partial class Ai20Combat
+    {
+        internal sealed class Entry {internal readonly int planet,id,mana;internal readonly string name;internal readonly long[] levels;
+            internal Entry(int p,int i,string n,int m,long[] l){planet=p;id=i;name=n;mana=m;levels=l;}}
+        static readonly int[] ReactionMin={500,300,200,150,100},ReactionMax={900,500,350,250,200};
+        internal static int Reaction(int tier,uint roll){int t=M.Max(0,M.Min(4,tier));return ReactionMin[t]+(int)(roll%(uint)(1+ReactionMax[t]-ReactionMin[t]));}
+        internal static string SkillName(int id){for(int i=0;i<Entries.Length;i++)if(Entries[i].id==id)return Entries[i].name;return id==10?"Vạn Kiếm Tu Tiên":id==22?"Nhất Kiếm Khai Hoàng":"Kỹ năng";}
+        internal static Ai20Fighter Load(string id,long nowMs=0)
+        {
+            if(id=="player")return LoadPlayer(nowMs);
+            var w=OfflineLivingWorld.World;var c=w?.ReadState(id);return c==null?null:Load(w,c,nowMs);
+        }
+        internal static Ai20Fighter Load(OfflineLivingWorld.Session w,OfflineLivingWorld.CitizenSave c,long nowMs)=>Load(w,c,nowMs,w.Clock);
+        internal static Ai20Fighter Load(OfflineLivingWorld.Session w,OfflineLivingWorld.CitizenSave c,long nowMs,long logical)
+        {
+            w.Maxima(c,out long health,out long mana,out long damage,out long armor,out int crit);
+            var a=new Ai20Fighter{id=OfflineLivingWorld.Ids[c.index],maxHp=health,maxKi=mana,hp=M.Min(c.hp,health),ki=M.Min(c.ki,mana),
+                damage=damage,armor=armor,crit=crit,tier=OfflineLivingWorld.Tier(c.index),style=c.index,decisionAt=nowMs+Reaction(OfflineLivingWorld.Tier(c.index),(uint)c.seed)};
+            long elapsed=c.combatStamp<=0?0:M.Min(int.MaxValue,M.Max(0,logical-c.combatStamp)/TimeSpan.TicksPerMillisecond);
+            a.shieldUntil=nowMs+M.Max(0,c.shieldMs-elapsed);a.transformUntil=nowMs+M.Max(0,c.formMs-elapsed);
+            a.stunUntil=nowMs+M.Max(0,c.stunMs-elapsed);a.invulnerableUntil=nowMs+M.Max(0,c.immunityMs-elapsed);
+            a.dodgeReady=nowMs+M.Max(0,c.dodgeMs-elapsed);a.transformBonus=M.Max(0,M.Min(1000,c.formBonus));
+            a.dodgeAt=c.dodgeMs>0?nowMs-M.Min(2000,M.Max(0,c.dodgeAgeMs)+elapsed):nowMs-10000;a.empowered=c.counter;
+            int count=0;for(int i=0;i<Entries.Length;i++)if(Level(c,Entries[i])>=0)count++;
+            a.skills=new Ai20Skill[count];int n=0;
+            for(int i=0;i<Entries.Length;i++){var e=Entries[i];int at=Level(c,e);if(at<0)continue;var l=e.levels;
+                var sk=new Ai20Skill{id=e.id,level=(int)l[at],manaType=e.mana,manaCost=(int)l[at+2],cooldown=(int)l[at+3],dx=(int)l[at+4],
+                    dy=(int)l[at+5],damage=(int)l[at+6],sprite=(int)l[at+7],readyAt=nowMs+M.Max(0,c.cooldowns[e.id]-elapsed)};
+                a.skills[n++]=sk;if(!Support(e.id))a.range=M.Max(a.range,sk.dx);}
+            return a;
+        }
+        static int Level(OfflineLivingWorld.CitizenSave c,Entry e)
+        {if(e.planet!=c.planet)return -1;
+            // Core class strokes and shield belong to the class. Utility and special choices form a persistent personal deck.
+            if(e.id==6&&c.index%3==0||e.id==17&&c.index%3==1||e.id==13&&c.index%2==1||
+               e.id==27&&c.index%3==1||e.id==9&&c.index%3==2||e.id==20&&c.index%3!=0&&c.index!=12)return -1;
+            int level=-1;for(int j=0;j+7<e.levels.Length;j+=8)if(e.levels[j+1]<=c.power)level=j;return level;}
+        static Ai20Fighter LoadPlayer(long at)
+        {
+            var p=Char.myCharz();if(p==null||p.vSkill==null)return null;
+            var a=new Ai20Fighter{id="player",hp=p.cHP,maxHp=p.cHPFull,ki=p.cMP,maxKi=p.cMPFull,damage=p.cDamFull,armor=p.cDefull,
+                crit=p.cCriticalFull,criticalBonus=LocalTraining.AchievementWallet?.CriticalBonus??0,tier=2,range=24,x=p.cx,y=p.cy};
+            LocalTraining.Ai20ReadStatus(a,at);
+            var tmp=new Ai20Skill[p.vSkill.size()];int n=0;long real=mSystem.currentTimeMillis();
+            for(int i=0;i<p.vSkill.size();i++){var sk=p.vSkill.elementAt(i)as Skill;if(sk?.template==null||sk.point<=0)continue;
+                tmp[n++]=new Ai20Skill{id=sk.template.id,level=sk.point,damage=sk.damage,manaType=sk.template.manaUseType,
+                    manaCost=sk.manaUse,cooldown=sk.coolDown,dx=sk.dx,dy=sk.dy,sprite=sk.skillId,
+                    readyAt=at+M.Max(0,sk.coolDown-M.Max(0,real-sk.lastTimeUseThisSkill))};if(!Support(sk.template.id))a.range=M.Max(a.range,sk.dx);}
+            if(n!=tmp.Length)Array.Resize(ref tmp,n);a.skills=tmp;return a;
+        }
+        internal static long Cost(Ai20Fighter a,Ai20Skill s)=>s.manaType==1?NroSafeStats.PercentOf(a.maxKi,s.manaCost):
+            s.manaType==2?M.Max(1,s.manaCost):M.Max(0,s.manaCost);
+        internal static bool Support(int id)=>id==19||id==27||id==13;
+        internal static bool Ready(Ai20Fighter a,Ai20Skill sk,long now)=>a!=null&&sk!=null&&a.hp>0&&now>=a.stunUntil&&now>=sk.readyAt&&a.ki>=Cost(a,sk);
+        static bool Reach(Ai20Fighter a,Ai20Fighter b,Ai20Skill sk)=>Support(sk.id)||
+            M.Abs((long)a.x-b.x)<=sk.dx && M.Abs((long)a.y-b.y)<=sk.dy;
+        internal static bool TryDodge(Ai20Fighter a,int direction,long now)
+        {if(a==null||a.hp<=0||now<a.dodgeReady||now<a.stunUntil)return false;
+            a.dodgeAt=now;a.dodgeReady=now+1500;a.invulnerableUntil=now+250;a.direction=direction==0?a.direction:direction<0?-1:1;return true;}
+        internal static bool ReactToWarning(Ai20Fighter a,long warningKey,long observedAt,long impactAt,long now,uint roll)
+        {
+            if(a==null||a.hp<=0||now<observedAt||now>impactAt)return false;
+            if(a.seenCast!=warningKey){a.seenCast=warningKey;a.perceiveAt=observedAt+Reaction(a.tier,roll);return false;}
+            if(now<a.perceiveAt||a.previousGuardCast==warningKey)return false;
+            a.previousGuardCast=warningKey;
+            if(roll%100u>=(uint)(42+M.Max(0,M.Min(4,a.tier))*9))return false;
+            return TryDodge(a,a.direction==0?-1:-a.direction,now);
+        }
+        internal static long Receive(Ai20Fighter b,long raw,long now)
+        {
+            if(b==null||b.hp<=0||raw<=0||b.shieldUntil>now)return 0;
+            if(now<b.invulnerableUntil){if(now>=b.dodgeAt&&now-b.dodgeAt<=110)b.empowered=true;return 0;}
+            long d=M.Min(b.hp,raw);b.hp-=d;return d;
+        }
+        internal static int Decide(Ai20Fighter a,Ai20Fighter b,long now,uint roll)
+        {
+            if(a?.skills==null||b==null||b.hp<=0||a.hp<=0||now<a.decisionAt||now<a.stunUntil)return -1;
+            a.decisionAt=now+Reaction(a.tier,roll);
+            if(roll%100u<(uint)(12-M.Max(0,M.Min(4,a.tier))*2))return -1;
+            int best=-1,score=-10000;
+            for(int i=0;i<a.skills.Length;i++){var s=a.skills[i];if(!Ready(a,s,now)||!Reach(a,b,s))continue;
+                int n;if(s.id==19){if(a.shieldUntil>now||a.hp>a.maxHp*.55)continue;n=240;}
+                else if(s.id==27||s.id==13){if(a.transformUntil>now||a.ki<a.maxKi/3)continue;n=134;}
+                else if(s.id==6){if(b.stunUntil>now||b.shieldUntil>now)continue;n=100;}
+                else {if(b.shieldUntil>now)continue;n=50+M.Min(70,s.damage/6)+(s.id==20&&a.style==12?45:0);
+                    n-=(int)(M.Min(100L,Cost(a,s)*100L/M.Max(1,a.ki))/3);}
+                n+=(int)((roll>>(i%11))%29u);
+                if(n>score){score=n;best=s.id;}}
+            return best;
+        }
+        internal static long Damage(long baseDamage,int percentage,int form,int charm,bool petCharm,bool critical,int critBonus)
+        {
+            decimal hit=M.Min(long.MaxValue,M.Max(1m,(decimal)baseDamage*percentage/100m));
+            if(form>0)hit=NroSafeStats.ScaleDamage(hit,100m+form);
+            if(charm!=100)hit=NroSafeStats.ScaleDamage(hit,charm);
+            if(petCharm)hit=M.Min(long.MaxValue,hit*2m);
+            if(critical)hit=NroSafeStats.ScaleDamage(hit,200m+critBonus);
+            return (long)M.Min(long.MaxValue,hit);
+        }
+        internal static bool TryCast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+        {
+            dealt=0;var s=a?.Skill(id);if(!Ready(a,s,now)||b==null||b.hp<=0||!Reach(a,b,s))return false;
+            if(id==19&&now<a.shieldUntil||(id==13||id==27)&&now<a.transformUntil)return false;
+            a.ki-=Cost(a,s);s.readyAt=now+M.Max(1,s.cooldown);a.lastSkill=id;a.lastCastAt=now;a.lastDamage=0;a.critical=false;
+            if(id==19){a.shieldUntil=now+1000L*M.Max(1,s.damage);return true;}
+            if(id==13||id==27){a.transformBonus=M.Max(0,M.Min(1000,s.damage));
+                a.transformUntil=now+1000L*M.Max(5,M.Min(120,s.damage));return true;}
+            if(id==6){if(now>=b.shieldUntil&&now>=b.invulnerableUntil)b.stunUntil=now+M.Max(0,s.damage);return true;}
+            int pct=id==20?500:s.damage;a.critical=roll%100u<(uint)M.Max(0,M.Min(100,a.crit));
+            long hit=Damage(a.damage,pct,now<a.transformUntil?a.transformBonus:0,a.damageCharm,false,a.critical,a.criticalBonus);
+            if(a.empowered){hit=NroSafeStats.Add(hit,hit);a.empowered=false;}
+            dealt=Receive(b,hit,now);a.lastDamage=dealt;return true;
+        }
+        static int Remain(long until,long now)=>(int)M.Min(int.MaxValue,M.Max(0,until-now));
+        internal static void Store(OfflineLivingWorld.CitizenSave c,Ai20Fighter a,long now,long logical)
+        {if(c==null||a==null)return;c.hp=a.hp;c.ki=a.ki;c.combatStamp=logical;
+            c.shieldMs=Remain(a.shieldUntil,now);c.stunMs=Remain(a.stunUntil,now);c.formMs=Remain(a.transformUntil,now);
+            c.immunityMs=Remain(a.invulnerableUntil,now);c.dodgeMs=Remain(a.dodgeReady,now);c.dodgeAgeMs=Remain(now,a.dodgeAt);c.formBonus=a.transformBonus;c.counter=a.empowered;foreach(var s in a.skills)if(s.id>=0&&s.id<c.cooldowns.Length)
+            c.cooldowns[s.id]=(int)M.Min(int.MaxValue,M.Max(0,s.readyAt-now));}
+    }
+    internal static partial class OfflineLivingWorld {internal static int Tier(int i)=>i>=0&&i<Citizens.Length?Citizens[i].Tier:0;}
+}
+AI20_Ai20Combat
+printf '%s\n' 'fileFormatVersion: 2' 'guid: d606b33d82a8edd470352387d3ac25dd' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Combat.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Expeditions.cs' <<'AI20_Ai20Expeditions'
+using System;
+using M=System.Math;
+namespace Game1
+{
+    internal static partial class OfflineLivingWorld
+    {
+        internal sealed partial class Session
+        {
+            const int NoEnemy=-1;
+            readonly Ai20Fighter[] coldFrames=new Ai20Fighter[20];
+            readonly long[] kitAt=new long[20];
+            readonly Ai20Fighter enemy=new Ai20Fighter{skills=Array.Empty<Ai20Skill>()};
+            internal bool CanArenaFight(string id){if(id=="player")return Char.myCharz()?.cHP>0;var c=ReadState(id);
+                return c!=null&&c.hp>0&&c.map>=0&&c.dungeonId==0&&c.partyRoute==0&&!InSpar(id)&&(IsArenaMember(id)||c.destination< -1&&c.goal!=(int)Ai20Goal.Offline&&c.duelUntil<=data.clock);}
+            internal long ColdRespawnMs(int map,int slot)
+            {for(int i=0;i<data.camps.Length;i++){var v=data.camps[i];if(v!=null&&v.map==map&&v.slot==slot)
+                  return M.Max(0,(v.nextAt-data.clock)/TimeSpan.TicksPerMillisecond);}return 0;}
+            Ai20Camp Camp(int map,int slot,long now)
+            {
+                int free=-1;
+                for(int j=0;j<data.camps.Length;j++){var a=data.camps[j];if(a==null){if(free<0)free=j;continue;}
+                    if(a.map==map&&a.slot==slot)return a;
+                    if(free<0&&a.nextAt<=now&&a.leaseUntil<=now)free=j;}
+                if(free<0)return null;
+                var record=data.camps[free]??(data.camps[free]=new Ai20Camp());
+                record.map=map;record.slot=slot;record.owner=-1;record.hp=record.nextAt=record.leaseUntil=0;return record;
+            }
+            static long Stamp(long tick)=>tick/TimeSpan.TicksPerMillisecond;
+            Ai20Fighter ColdActor(CitizenSave c,long tick)
+            {
+                int i=c.index;long ms=Stamp(tick);
+                if(coldFrames[i]==null||tick<kitAt[i]||tick-kitAt[i]>=60*Second){
+                    coldFrames[i]=Ai20Combat.Load(this,c,ms,tick);kitAt[i]=tick;}
+                var a=coldFrames[i];Maxima(c,out a.maxHp,out a.maxKi,out a.damage,out a.armor,out a.crit);
+                a.hp=M.Min(c.hp,a.maxHp);a.ki=M.Min(c.ki,a.maxKi);a.x=0;a.y=0;
+                return a;
+            }
+            void CampEncounter(CitizenSave c,long tick,int seconds,bool away)
+            {
+                if(seconds<=0||c.map<0||!away&&c.map==TileMap.mapID||c.dungeonId!=0)return;
+                var map=Map(c.map);var spots=map?.mobs;if(spots==null||spots.Length==0)return;
+                int first=(int)(Next(c)%(uint)spots.Length);int slot=NoEnemy;
+                for(int j=0;j<spots.Length;j++){int p=(first+j)%spots.Length;var s=spots[p];
+                    if(s==null||!Ordinary(s.typeId)||s.hp<=0||s.typeId>=LocalWorldCatalog.Entities.mobs.Length)continue;
+                    var claim=Camp(c.map,p,tick);if(claim==null||claim.nextAt>tick||claim.leaseUntil>tick&&claim.owner!=c.index)continue;
+                    slot=p;break;}
+                if(slot<0)return;var spawn=spots[slot];var record=Camp(c.map,slot,tick);
+                record.owner=c.index;record.leaseUntil=tick+65*Second;
+                long max=spawn.hp,hit=M.Max(1,NroSafeStats.PercentOf(max,LocalWorldCatalog.Entities.mobs[spawn.typeId].attackPercent));
+                if(record.hp<=0)record.hp=max;
+                bool kill=Fight(c,ref record.hp,max,hit,seconds,tick,false);
+                if(!kill)return;
+                record.leaseUntil=0;record.owner=-1;record.nextAt=tick+4*Second;
+                Earn(c,max,false,false,spawn.typeId,hit,away);
+            }
+            bool Fight(CitizenSave c,ref long foeHp,long maxHp,long hit,int seconds,long tick,bool boss)
+            {
+                if(c.hp<=0||seconds<=0||foeHp<=0)return false;long start=Stamp(tick),end=start+seconds*1000L;
+                if(account.AiFusionTick(c,tick,true)){coldFrames[c.index]=null;Dirty();} var a=ColdActor(c,tick);enemy.id=null;enemy.x=16;enemy.y=0;enemy.maxHp=maxHp;enemy.hp=foeHp;
+                enemy.stunUntil=0;enemy.shieldUntil=0;enemy.invulnerableUntil=0;enemy.empowered=false;
+                long basicAt=start+1800,now=start;
+                // Bounded event jumps, never one frame per second of absence. A single tick cannot farm a map.
+                for(int exchange=0;exchange<18&&now<=end&&a.hp>0&&enemy.hp>0;exchange++){
+                    uint roll=Next(c);int chosen=Ai20Combat.Decide(a,enemy,now,roll);
+                    if(chosen>=0)Ai20Combat.TryCast(a,enemy,chosen,now,Next(c),out _);
+                    if(boss&&enemy.hp>0&&now>=basicAt-700&&now<=basicAt)Ai20Combat.ReactToWarning(a,basicAt,basicAt-700,basicAt,now,roll);
+                    if(enemy.hp>0&&now>=basicAt&&now>=enemy.stunUntil){
+                        Ai20Combat.Receive(a,M.Max(1,hit-a.armor),now);
+                        basicAt=now+(boss?2200:1800);}
+                    if(a.hp>0 && a.hp<a.maxHp/3&&tick>=c.beanReady){c.hp=a.hp;c.ki=a.ki;
+                        if(account.AiTryConsumeBean(c)){a.hp=c.hp;a.ki=c.ki;c.beanReady=tick+OfflineEconomy.BeanCooldownMs*TimeSpan.TicksPerMillisecond;}}
+                    if(a.hp<a.maxHp/6&&a.hp>0&&enemy.hp>0&&roll%100<55u){c.goal=(int)Ai20Goal.Rest;c.nextGoalAt=tick+40*Second;break;}
+                    long next=a.decisionAt;if(next<=now)next=now+350;now=M.Min(next,basicAt<=now?next:basicAt);if(boss&&now<basicAt-700&&next>basicAt-700)now=basicAt-700;}
+                foeHp=enemy.hp;Ai20Combat.Store(c,a,end,tick+seconds*Second);if(c.hp<=0){c.reviveAt=tick+15*Second;account.AiCompanionDefeated(c,tick);}
+                return foeHp==0;
+            }
+            void BeginDungeon(CitizenSave c,long now)
+            {
+                routes=routes??LocalTraining.AiDungeonRoutes;if(routes==null||routes.Length==0)return;
+                var id=Ids[c.index];if(OfflineAiSocial.GroupLeader(id)=="player")return;
+                int offset=(int)(Next(c)%(uint)routes.Length),day=GameDay(now);
+                for(int j=0;j<routes.Length;j++){var d=routes[(j+offset)%routes.Length];
+                    // Map 129 belongs to the actual shared arena; it is never used by a shadow private bracket.
+                    if(d==null||d.id<1||d.id>30||d.id==5||d.maps==null||d.maps.Length==0||d.time<=0||!Admit(c,d.maps[0])||
+                        (day==c.aiDungeonDay&&(c.aiDungeonPaidMask&(1<<((j+offset)%routes.Length)))!=0))continue;
+                    int prev=c.map;c.dungeonId=d.id;c.dungeonStage=c.dungeonSlot=0;c.dungeonEnemyHp=0;
+                    c.dungeonOrigin=prev;c.entryMap=prev;c.map=d.maps[0];c.dungeonDeadline=M.Min(DateTime.MaxValue.Ticks,now+d.time*Second);
+                    c.goal=(int)Ai20Goal.Dungeon;History(c,"Vào "+d.name);InviteToPrivate(c,prev,d);return;}
+            }
+            static int GameDay(long ticks)=>(int)((ticks+7*TimeSpan.TicksPerHour)/TimeSpan.TicksPerDay);
+            void EndDungeon(CitizenSave c)
+            {if(c.dungeonId==0)return;if(c.dungeonOwner==c.index+1){for(int j=0;j<20;j++){var member=citizens[j];if(member!=c&&member.dungeonOwner==c.index+1&&member.dungeonId==c.dungeonId){member.dungeonOwner=0;EndDungeon(member);}}}c.dungeonOwner=0;int old=c.map;int dest=c.dungeonOrigin;
+                if(!Admit(c,dest)||dest==ring)dest=FreeNonArena(c);c.map=dest;c.entryMap=old;
+                c.dungeonId=c.dungeonSlot=c.dungeonStage=0;c.dungeonEnemyHp=c.dungeonDeadline=0;
+                c.goal=(int)Ai20Goal.Rest;c.nextGoalAt=0;c.destination=-2;Dirty();}
+            void PrivateDungeon(CitizenSave c,int seconds,long tick,bool away)
+            {
+                routes=routes??LocalTraining.AiDungeonRoutes;OfflineAdventureData.Dungeon route=null;
+                if(routes!=null)for(int i=0;i<routes.Length;i++)if(routes[i].id==c.dungeonId){route=routes[i];break;}
+                if(route==null||c.dungeonStage<0||c.dungeonStage>=route.maps.Length||tick>=c.dungeonDeadline||c.hp<=0){EndDungeon(c);return;}
+                var m=Map(c.map);if(m==null||c.map!=route.maps[c.dungeonStage]){EndDungeon(c);return;}
+                if(c.dungeonOwner>0&&c.dungeonOwner!=c.index+1){int ix=c.dungeonOwner-1;if(ix>=20||citizens[ix].dungeonId!=c.dungeonId||citizens[ix].hp<=0)EndDungeon(c);return;}
+                if(OfflineAiSocial.IsPlayerDungeonParty(Ids[c.index])&&LocalTraining.InDungeon&&TileMap.mapID==c.map)return;
+                if(seconds<=0)return;var mobs=m.mobs??Array.Empty<LocalWorldCatalog.Spawn>();
+                int baseSlot=M.Max(0,c.dungeonSlot);long health=0,damage=0;bool boss=false;int template=-1;
+                while(baseSlot<mobs.Length){var s=mobs[baseSlot];if(s==null||s.typeId<=0||s.typeId==82||s.typeId>=LocalWorldCatalog.Entities.mobs.Length){baseSlot++;continue;}
+                    template=s.typeId;health=M.Max(1,s.hp);damage=M.Max(1,NroSafeStats.PercentOf(health,LocalWorldCatalog.Entities.mobs[template].attackPercent));
+                    int level=route.level,r=M.Max(1,s.level);if(level==110){if(route.id==2){damage=level*1250L*r*4;health=level*9472L*r*2+level*4263L*template;if(template==71||template==72)health*=18;if(r==9)health*=10;}
+                        if(route.id==3){damage=NroSafeStats.Multiply(damage,level);health=NroSafeStats.Multiply(health,level);if(r==10)health=NroSafeStats.Multiply(health,10L);}}
+                    boss=template==70||template==71||template==72||template==77||template==83&&c.map==165;break;}
+                var bosses=LocalWorldCatalog.Entities.bosses;
+                if(baseSlot>=mobs.Length){
+                    while(baseSlot-mobs.Length<bosses.Length){int j=baseSlot-mobs.Length;var b=bosses[j];if(b==null||b.dungeon!=route.id||b.maps==null||Array.IndexOf(b.maps,c.map)<0){baseSlot++;continue;}
+                        template=LocalWorldCatalog.Entities.mobs.Length+j;boss=true;
+                        var p=ColdActor(c,tick);health=b.copyPlayer?M.Max(250,p.maxHp):M.Max(1,b.hp);damage=b.copyPlayer?M.Max(1,p.damage):M.Max(1,b.damage);
+                        if(route.level==110){health=NroSafeStats.Multiply(health,110);damage=NroSafeStats.Multiply(damage,110);}break;}}
+                c.dungeonSlot=baseSlot;
+                if(template<0){
+                    if(c.dungeonStage+1<route.maps.Length){
+                        PartyTravel(c,route.maps[c.dungeonStage+1]);return;}
+                    CompletePrivate(c,route,tick,away);
+                    EndDungeon(c);return;}
+                if(c.dungeonEnemyHp<=0)c.dungeonEnemyHp=health;long incoming=route.level==110?M.Max(1,NroSafeStats.PercentOf(damage,route.incomingDamagePercent)):damage;
+                if(PartyFight(c,ref c.dungeonEnemyHp,health,incoming,seconds,tick,boss,out var owner)){
+                    c.dungeonSlot++;c.dungeonEnemyHp=0;Earn(owner,health,boss,true,template,damage,away);
+                    if(hasDrop(owner))Economic(owner,Ai20Goal.Pickup,away);}
+            }
+        }
+    }
+}
+AI20_Ai20Expeditions
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 5a95ba1959fd19b338d5dd2a1c7d9211' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Expeditions.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Hunts.cs' <<'AI20_Ai20Hunts'
+using System;
+using M=System.Math;
+namespace Game1
+{
+    [Serializable] internal sealed class Ai20Hunt
+    {
+        public int map,definition,owner;
+        public long hp,maxHp,baseDamage,respawn,lease;
+    }
+    internal static partial class OfflineLivingWorld
+    {
+        internal sealed partial class Session
+        {
+            Ai20Hunt HuntSlot(int map,int definition,long tick)
+            {
+                int empty=-1;for(int i=0;i<data.hunts.Length;i++){var h=data.hunts[i];
+                    if(h==null){if(empty<0)empty=i;continue;}
+                    if(h.map==map&&h.definition==definition)return h;
+                    if(empty<0&&h.lease<=tick&&h.respawn<=tick)empty=i;}
+                if(empty<0)return null;return data.hunts[empty]=new Ai20Hunt{map=map,definition=definition,owner=-1};
+            }
+            void PrivateHunt(CitizenSave c,long tick,int seconds,bool away)
+            {
+                // An explicitly instanced expedition has its own escrow. No LocalWorldActors map/quest/boss record can be read, killed or respawned here.
+                if(seconds<=0||c.map<0||c.map==TileMap.mapID||c.dungeonId>0||c.partyRoute>0||IsArenaMember(Ids[c.index]))return;
+                // These are the player's curated boss queues, never create a shadow copy of them.
+                if(c.map==52||c.map==129||c.map==114)return;
+                var all=LocalWorldCatalog.Entities.bosses;if(all==null||all.Length==0)return;
+                int best=-1;long gap=long.MaxValue;var challenger=ColdActor(c,tick);
+                for(int j=0;j<all.Length;j++){var b=all[j];if(!LocalWorldActors.Ai20BossEligible(b,c.map,0))continue;
+                    long max=b.copyPlayer?challenger.maxHp:b.hp;
+                    long difference=M.Abs(M.Min(long.MaxValue/2,max)-M.Min(long.MaxValue/2,NroSafeStats.Multiply(challenger.damage,40)));
+                    if(difference<gap){best=j;gap=difference;}}
+                if(best<0)return;var def=all[best];var hunt=HuntSlot(c.map,best,tick);
+                if(hunt==null||tick<hunt.respawn)return;
+                if(hunt.owner!=c.index&&hunt.lease>tick&&c.goal!=(int)Ai20Goal.Contest&&!OfflineAiSocial.IsBossParty(Ids[c.index]))return;
+                if(hunt.hp<=0){
+                    hunt.maxHp=def.copyPlayer?M.Max(250,challenger.maxHp):M.Max(1,def.hp);
+                    hunt.baseDamage=def.copyPlayer?M.Max(1,challenger.damage):M.Max(1,def.damage);
+                    hunt.hp=hunt.maxHp;}
+                int previous=hunt.owner;hunt.lease=tick+60*Second;hunt.owner=c.index;
+                long attack=hunt.baseDamage;var moves=def.attacks;
+                if(moves!=null&&moves.Length>0){var move=moves[(int)(Next(c)%(uint)moves.Length)];if(move!=null)
+                    attack=M.Max(1,NroSafeStats.PercentOf(hunt.baseDamage,M.Max(100,move.damage)));}
+                if(!Fight(c,ref hunt.hp,hunt.maxHp,attack,seconds,tick,true))return;
+                hunt.respawn=tick+M.Max(1,def.respawn)*Second;hunt.lease=0;hunt.owner=-1;
+                // Winner settlement and instance tombstone share one wallet snapshot. No fake public map/client death is announced.
+                long before=c.potential;account.AiReward(c,hunt.maxHp,true,false,LocalWorldCatalog.Entities.mobs.Length+best,Next(c),hunt.baseDamage);account.AiCompanionEarn(c,M.Max(0,c.potential-before),true);
+                Increment(ref c.kills);History(c,"Hạ "+def.name+" trong cuộc săn riêng");if(away)awayKills++;
+                if(previous>=0&&previous!=c.index&&previous<20&&citizens[previous].map==c.map)
+                    OfflineAiSocial.Observe("boss-contest",Ids[c.index],Ids[previous],c.map);
+            }
+        }
+    }
+}
+AI20_Ai20Hunts
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 0e8ab6ebae62d7e60489ef68b993b901' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Hunts.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Parties.cs' <<'AI20_Ai20Parties'
+using System;
+using M=System.Math;
+namespace Game1
+{
+    internal static partial class NroCup
+    {
+        internal static Match CreateWorldSpar(string a,string b,int seed){
+            var left=Ai20Combat.Load(a);var right=Ai20Combat.Load(b);
+            if(left==null||right==null||left.hp<=0 ||right.hp<=0)return null;
+            left.x=360;right.x=590;left.y=right.y=0;return new Match{a=0,b=1,left=left,right=right,seed=seed};}
+        internal static bool StepWorldSpar(Match m,int stopAt) {
+            if(m==null||m.left==null||m.right==null)return true;
+            stopAt=M.Min(45000,stopAt);
+            int steps=0;while(m.combatAt+CombatStepMs<=stopAt && steps++<12 && m.winner<0&&!m.draw){
+                m.combatAt+=CombatStepMs;CombatStep(null,m,m.combatAt,false);
+                if(m.left.hp<=0||m.right.hp<=0||m.combatAt>=45000-CombatStepMs)Verdict(m);}
+            return m.winner>=0||m.draw;}
+    }
+    [Serializable] internal sealed class Ai20Spar{public string a,b;public int map,clock;public NroCup.Match match;}
+    internal static partial class OfflineLivingWorld
+    {
+        internal sealed partial class Session
+        {
+            readonly double[] sparTicks=new double[2]; double nextSparPoll;
+            internal bool SparPose(string id,out Ai20Fighter f,out int foe,out bool left,out int clock){
+                f=null;foe=-1;left=false;clock=0;if(id==null||data.spars==null)return false;
+                for(int j=0;j<data.spars.Length;j++){var r=data.spars[j];if(r?.match==null)continue;
+                    if(id!=r.a&&id!=r.b)continue;left=id==r.a;f=left?r.match.left:r.match.right;clock=r.match.combatAt;
+                    if(Index(left?r.b:r.a,out int n))foe=-20000-n;return f!=null;}return false;}
+            bool InSpar(string id){if(data.spars==null)return false;for(int j=0;j<2;j++){var r=data.spars[j];if(r!=null&&(r.a==id||r.b==id))return true;}return false;}
+            void Challenge(CitizenSave c,long tick,bool away){
+                if(away||c.nextDuelAt>tick||c.dungeonId!=0||c.partyRoute>0||c.map<0||c.hp<1||IsArenaMember(Ids[c.index])||InSpar(Ids[c.index]))return;
+                int slot=Array.IndexOf(data.spars,null);if(slot<0)return;
+                for(int i=0;i<20;i++){
+                    if(c.index==i)continue;var o=citizens[i];if(o.map!=c.map||o.hp<=0||o.nextDuelAt>tick||o.destination>=-1||o.dungeonId!=0||
+                       o.partyRoute!=0||IsArenaMember(Ids[i])||InSpar(Ids[i])||!Bonds.Will(c.index,i,"duel")||!Bonds.Will(i,c.index,"duel"))continue;
+                    var bout=NroCup.CreateWorldSpar(Ids[c.index],Ids[i],(int)(Next(c)&0x7fffffffU));if(bout==null)return;
+                    c.destination=o.destination=-2;c.duelUntil=o.duelUntil=tick+45*Second;
+                    data.spars[slot]=new Ai20Spar{a=Ids[c.index],b=Ids[i],map=c.map,match=bout};
+                    sparTicks[slot]=UnityEngine.Time.realtimeSinceStartupAsDouble;Dirty();return;}}
+            void SparTick(double t)
+            {
+                if(t<nextSparPoll||data.spars==null)return;nextSparPoll=t+.075;
+                for(int j=0;j<2;j++){var r=data.spars[j];if(r==null)continue;var a=ReadState(r.a);var b=ReadState(r.b);
+                    if(a==null||b==null||a==b||a.map!=r.map||b.map!=r.map||r.match?.left==null||r.match.right==null){
+                        if(a!=null)a.duelUntil=0;if(b!=null)b.duelUntil=0;data.spars[j]=null;Dirty();continue;}
+                    if(sparTicks[j]<=0){sparTicks[j]=t;continue;} double delta=M.Max(0,t-sparTicks[j]);
+                    bool visible=r.map==TileMap.mapID;
+                    if(!visible && r.clock<=r.match.combatAt+80 && delta<10)continue;
+                    if(delta>.075){r.clock=M.Min(45000,r.clock+(int)(M.Min(10,delta)*1000));sparTicks[j]=t;}
+                    if(!NroCup.StepWorldSpar(r.match,r.clock))continue;
+                    Increment(ref a.played);Increment(ref b.played);int winner=r.match.draw?-1:r.match.winner;
+                    if(winner>=0){var won=winner==0?a:b;var lost=winner==0?b:a;Increment(ref won.wins);
+                        OfflineAiSocial.Observe("win",Ids[won.index],Ids[lost.index],r.map);}
+                    else OfflineAiSocial.Observe("draw",r.a,r.b,r.map);
+                    a.nextDuelAt=b.nextDuelAt=data.clock+180*Second;a.duelUntil=b.duelUntil=0;
+                    History(a,"Giao đấu với "+Citizens[b.index].Name+": "+(winner<0?"hòa":winner==0?"thắng":"thua"));
+                    History(b,"Giao đấu với "+Citizens[a.index].Name+": "+(winner<0?"hòa":winner==1?"thắng":"thua"));
+                    data.spars[j]=null;Dirty();}}
+            internal void SyncPlayerParty(int map,int route)
+            {
+                if(route<=0||!IsMap(map)||!LocalTraining.InDungeon||TileMap.mapID!=map)return;
+                for(int i=0;i<20;i++){var c=citizens[i];var id=Ids[i];if(!OfflineAiSocial.IsPlayerDungeonParty(id)||c.hp<=0||c.map<0||IsArenaMember(id)||InSpar(id)||c.dungeonId!=0)continue;
+                    if(c.partyRoute==route&&c.map==map)continue;
+                    if(c.partyRoute!=route&&c.partyRoute!=0 || !Admit(c,map))continue;
+                    if(c.partyRoute==0){c.partyBefore=c.map;c.dungeonContribution=0;}c.partyRoute=route;c.destination=-2;c.entryMap=c.map;c.map=map;c.goal=(int)Ai20Goal.Party;Dirty();}
+            }
+            void RecoverParty(){if(!LocalTraining.InDungeon){
+                for(int i=0;i<20;i++){var c=citizens[i];if(c.partyRoute<=0)continue;
+                    c.partyRoute=0;c.dungeonContribution=0;c.entryMap=c.map;c.map=Admit(c,c.partyBefore)?c.partyBefore:FreeNonArena(c);c.destination=-2;c.nextGoalAt=0;Dirty();}}}
+            internal void NotePlayerPartyContribution(string id,int map,long amount)
+            {var c=ReadState(id);if(amount<=0||c==null||c.map!=map||map!=TileMap.mapID||!LocalTraining.InDungeon||c.partyRoute<=0||
+                c.partyRoute!=LocalTraining.DungeonId||!OfflineAiSocial.IsPlayerDungeonParty(id))return;
+                c.dungeonContribution=M.Min(1000000,c.dungeonContribution+1);Dirty();}
+            internal void PlayerPartyCleared(OfflineAdventureData.Dungeon route)
+            {
+                if(route==null||!LocalTraining.InDungeon||LocalTraining.DungeonId!=route.id)return;
+                for(int i=0;i<20;i++){var c=citizens[i];if(c.dungeonContribution<=0||c.partyRoute!=route.id||c.map!=TileMap.mapID||c.hp<=0||!OfflineAiSocial.IsPlayerDungeonParty(Ids[i]))continue;
+                    if(account.AiDungeonClear(c,route,GameDay(data.clock))){History(c,"Vượt "+route.name+" cùng bạn");
+                        OfflineAiSocial.Observe("dungeon-aid","player",Ids[i],c.map);}}
+            }
+        }
+    }
+}
+AI20_Ai20Parties
+printf '%s\n' 'fileFormatVersion: 2' 'guid: b463fc0f3a9afd6218d2921587dace4c' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Parties.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20PartyStage.cs' <<'AI20_Ai20PartyStage'
+using System;
+using M=System.Math;
+namespace Game1
+{
+    internal static partial class OfflineLivingWorld
+    {
+        internal sealed partial class Session
+        {
+            internal void PlayerPartyCleared(int route){var a=LocalTraining.AiDungeonRoutes;if(a!=null)for(int i=0;i<a.Length;i++)
+                if(a[i].id==route){PlayerPartyCleared(a[i]);break;}}
+            internal void MarkActiveCampDefeated(int map,int slot,int respawnSeconds)
+            {if(slot<0||map!=TileMap.mapID||LocalTraining.InDungeon||!IsMap(map))return;
+                var v=Camp(map,slot,data.clock);if(v==null)return;v.hp=0;v.leaseUntil=0;v.owner=-1;
+                v.nextAt=data.clock+M.Max(1,M.Min(86400,respawnSeconds))*Second;Dirty();}
+            void InviteToPrivate(CitizenSave lead,int origin,OfflineAdventureData.Dungeon d)
+            {
+                lead.dungeonOwner=lead.index+1;lead.dungeonContribution=0;
+                for(int i=0;i<20;i++){var c=citizens[i];if(c==lead||c.hp<=0||c.map!=origin||c.dungeonId!=0||c.partyRoute>0||
+                    IsArenaMember(Ids[i])||InSpar(Ids[i])||!OfflineAiSocial.IsDungeonParty(Ids[i])||
+                    OfflineAiSocial.GroupLeader(Ids[i])!=Ids[lead.index]||!Admit(c,lead.map))continue;
+                    c.dungeonOwner=lead.index+1;c.dungeonId=d.id;c.dungeonStage=c.dungeonSlot=0;c.dungeonContribution=0;
+                    c.dungeonDeadline=lead.dungeonDeadline;c.dungeonOrigin=origin;c.entryMap=origin;c.map=lead.map;c.destination=-2;c.goal=(int)Ai20Goal.Dungeon;
+                    History(c,"Vào "+d.name+" cùng "+Citizens[lead.index].Name);}
+            }
+            bool PartyTravel(CitizenSave lead,int to)
+            {
+                if(!IsMap(to)||to==ring)return false;
+                int n=1;for(int j=0;j<20;j++)if(citizens[j]!=lead&&InPrivate(citizens[j],lead))n++;
+                if(CountBefore(to,20)+n>3)return false;
+                for(int j=0;j<20;j++){var c=citizens[j];if(c!=lead&&!InPrivate(c,lead))continue;
+                    c.entryMap=c.map;c.map=to;c.dungeonStage++;c.dungeonSlot=0;c.dungeonEnemyHp=0;}
+                Dirty();return true;
+            }
+            static bool InPrivate(CitizenSave c,CitizenSave lead)=>c.dungeonOwner==lead.index+1&&c.dungeonId>0&&c.dungeonId==lead.dungeonId&&c.hp>0;
+            bool PartyFight(CitizenSave lead,ref long enemyHp,long maxHp,long incoming,int seconds,long tick,bool boss,out CitizenSave finisher)
+            {
+                finisher=lead;int start=lead.index;
+                for(int k=0;k<20;k++){var c=citizens[(start+k)%20];if(c!=lead&&(!InPrivate(c,lead)||c.map!=lead.map))continue;
+                    if(c.hp<=0||enemyHp<=0)continue;long before=enemyHp;
+                    bool ko=Fight(c,ref enemyHp,maxHp,incoming,seconds,tick,boss);
+                    if(enemyHp<before)c.dungeonContribution=M.Min(1000000,c.dungeonContribution+1);
+                    if(ko){finisher=c;return true;}}
+                return false;
+            }
+            void CompletePrivate(CitizenSave lead,OfflineAdventureData.Dungeon d,long tick,bool away)
+            {for(int i=0;i<20;i++){var c=citizens[i];if(c!=lead&&(!InPrivate(c,lead)||c.map!=lead.map))continue;
+                    if(c.dungeonContribution<=0||!account.AiDungeonClear(c,d,GameDay(tick)))continue;
+                    History(c,"Vượt "+d.name);if(c!=lead)OfflineAiSocial.Observe("dungeon-aid",Ids[c.index],Ids[lead.index],c.map);
+                    if(!away)OfflineAiChat.Post(OfflineAiChat.Event.DungeonWin,Ids[c.index],null,c.map,OfflineAiChat.Channel.World,d.name);}}
+        }
+    }
+}
+AI20_Ai20PartyStage
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 25197963c1a181d43c999117eb797577' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20PartyStage.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs' <<'AI20_Ai20Schedule'
+using System;
+using UnityEngine;
+using M=System.Math;
+namespace Game1
+{
+    internal static partial class OfflineLivingWorld
+    {
+        internal sealed partial class Session
+        {
+            readonly string[] priorArena=new string[3];
+            int ring=-1;
+            double nextReserve,sinceDirty; bool sleeping;
+
+            private OfflineAdventureData.Dungeon[] routes;
+            internal long Clock=>data.clock;
+            internal void TickWorld()
+            {
+                if(!LocalTraining.IsPlaying||account==null||World!=this)return;
+                double t=Time.realtimeSinceStartupAsDouble;
+                if(sample<0){sample=t;nextReserve=t;}
+                double delta=M.Max(0,t-sample);sample=t;elapsedActive+=M.Min(5,delta);
+                if(elapsedActive>=1){
+                    long sec=(long)elapsedActive;elapsedActive-=sec;
+                    data.clock=M.Min(DateTime.MaxValue.Ticks,data.clock+sec*Second);
+                    sinceDirty+=sec;if(sinceDirty>=30){dirty=true;sinceDirty=0;}
+                }
+                SparTick(t); if(t>=nextReserve){nextReserve=t+.35;SyncArena();RecoverParty();}
+                int active=TileMap.mapID, i=cursor++%20;if(cursor>=200000)cursor=0;
+                var c=citizens[i];
+                if(c.catchup>0){int seconds=(int)M.Min(60,c.catchup);long tick=data.clock-c.catchup*Second;
+                    // Do not replay offscreen events over a match, human map or an actual on-screen target.
+                    c.catchup-=seconds;
+                    if(!IsArenaMember(Ids[i])&&!InSpar(Ids[i])&&c.partyRoute==0&&(c.map!=active||c.dungeonId>0) && tick>0)Cold(c,seconds,tick,true);
+                    if(readyToReport&&CatchupComplete()){readyToReport=false;
+                        if(awayKills+awayPurchases+awaySocial>0)GameScr.info1.addInfo("Lúc bạn vắng: "+awayKills+" quái được hạ, "+awayPurchases+" lần mua/nâng đồ, "+awaySocial+" cuộc gặp.",0);}
+                } else if(t>=nextThink[i]){
+                    int interval=10+(int)(Next(c)%51);double previous=nextThink[i];nextThink[i]=t+interval;
+                    if(!IsArenaMember(Ids[i])&&!InSpar(Ids[i])&&c.partyRoute==0){
+                        if(c.map==active && c.map>=0&&c.dungeonId==0){ConsiderFusion(Ids[i],false);if(c.destination< -1&&c.nextGoalAt<=data.clock)Choose(c,data.clock);ActionsAtMap(c,data.clock,false);}
+                        else Cold(c,previous==0?0:c.intervalSec,previous==0?data.clock:M.Max(0,data.clock-c.intervalSec*Second),false);
+                    }
+                    c.intervalSec=interval;
+                }
+                if(TakeDue(t))LocalTraining.RequestAchievementSave();
+            }
+            bool CatchupComplete(){for(int i=0;i<citizens.Length;i++)if(citizens[i].catchup>0)return false;return true;}
+            internal void SuspendWorld()
+            {
+                if(account==null||sleeping)return;sleeping=true;long now=DateTime.UtcNow.Ticks;
+                // Commit the high-water mark and state in the same wallet. Never reward a system clock change while playing.
+                data.clock=M.Max(data.clock,now);sample=-1;dirty=true;
+            }
+            internal void ResumeWorld()
+            {sleeping=false;Array.Clear(sparTicks,0,sparTicks.Length);nextSparPoll=0;long now=DateTime.UtcNow.Ticks;Simulate(now,-3);sample=-1;}
+            void SyncArena()
+            {
+                int newRing=NroCup.OwnsArenaProjection(52)?52:NroCup.OwnsArenaProjection(129)?129:-1;
+                int n=newRing<0?0:NroCup.CopyArenaReservations(newRing,arenaIds);
+                if(newRing<0)Array.Clear(arenaIds,0,3);
+                for(int j=n;j<3;j++)arenaIds[j]=null;
+                bool same=ring==newRing;for(int j=0;j<3;j++)if(arenaIds[j]!=priorArena[j])same=false;
+                if(same)return;
+                int old=ring;ring=newRing;
+                // Return retirees to their last permitted map. Non-contestants in a selected arena yield the three reserved slots.
+                for(int i=0;i<citizens.Length;i++){
+                    var c=citizens[i];if((c.map==ring&&ring>=0||c.map==old&&old>=0)&&!IsArenaMember(Ids[i])){
+                        int dest=Admit(c,c.beforeArena)&&c.beforeArena!=old&&c.beforeArena!=ring?c.beforeArena:-1;
+                        if(dest<0)dest=FreeNonArena(c); c.entryMap=c.map;c.map=dest;c.destination=-2;c.beforeArena=-1;}}
+                for(int i=0;i<n;i++){var c=ReadState(arenaIds[i]);if(c==null)continue;
+                    if(c.map!=ring){c.beforeArena=c.map;c.entryMap=c.map;c.map=ring;c.destination=-2;}c.goal=(int)Ai20Goal.Arena;}
+                Array.Copy(arenaIds,priorArena,3);Dirty();
+            }
+            int FreeNonArena(CitizenSave c){var d=Citizens[c.index];for(int j=0;j<d.Route.Length;j++)if(d.Route[j]!=ring&&Admit(c,d.Route[j]))return d.Route[j];return -1;}
+            internal bool IsArenaMember(string id)=>id!=null&&(id==arenaIds[0]||id==arenaIds[1]||id==arenaIds[2]);
+            internal bool IsVisibleEligible(string id,int map){var c=ReadState(id);return c!=null&&c.map==map&&
+                (c.dungeonId==0 || OfflineAiSocial.IsDungeonParty(id)&&OfflineAiSocial.GroupLeader(id)=="player"&&LocalTraining.InDungeon&&LocalTraining.DungeonId==c.dungeonId);}
+            internal Ai20Fighter SnapshotActor(string id,long nowMs){var c=ReadState(id);return c==null?null:Ai20Combat.Load(this,c,nowMs);}
+            readonly long[] fusionAttended=new long[20];
+            internal bool ConsiderFusion(string id,bool threatened){var c=ReadState(id);if(c==null||c.hp<=0||
+                IsArenaMember(id)||InSpar(id)||data.clock<fusionAttended[c.index])return false;
+                fusionAttended[c.index]=data.clock+Second;if(account.AiFusionTick(c,data.clock,threatened)){coldFrames[c.index]=null;Dirty();return true;}return false;}
+            internal void StoreActor(string id,Ai20Fighter f,long nowMs){var c=ReadState(id);if(c==null||f==null)return;
+                Ai20Combat.Store(c,f,nowMs,data.clock);coldFrames[c.index]=null;if(c.hp<=0&&c.reviveAt==0){c.reviveAt=data.clock+15*Second;account.AiCompanionDefeated(c,data.clock);}dirty=true;}
+            internal bool ConsumeBean(string id,long nowMs){var c=ReadState(id);if(c==null||c.hp<=0||data.clock<c.beanReady||!account.AiTryConsumeBean(c))return false;
+                c.beanReady=data.clock+OfflineEconomy.BeanCooldownMs*TimeSpan.TicksPerMillisecond;Dirty();return true;}
+            internal void CreditedKill(string id,long maxHp,bool boss,bool dungeon,int template,long baseDamage)
+            {var c=ReadState(id);if(c==null||maxHp<=0||template==0||template==82)return;Earn(c,maxHp,boss,dungeon,template,baseDamage,false);}
+            void Earn(CitizenSave c,long maxHp,bool boss,bool dungeon,int template,long baseDamage,bool away)
+            {
+                long before=c.potential;account.AiReward(c,maxHp,boss,dungeon,template,Next(c),baseDamage);account.AiCompanionEarn(c,M.Max(0,c.potential-before),true);Increment(ref c.kills);
+                if(away)awayKills++;if(boss){History(c,"Hạ boss tại "+Map(c.map)?.name);if(!away)
+                    OfflineAiChat.Post(OfflineAiChat.Event.BossDefeat,Ids[c.index],null,c.map,OfflineAiChat.Channel.World,null);}
+                rivals.Train(c.index,data.clock,c.power); // verified kill advances revenge practice, without granting unearned strength
+                Dirty();
+            }
+            internal void Collect(string id){var c=ReadState(id);if(c!=null)Economic(c,Ai20Goal.Pickup,false);}
+            void Economic(CitizenSave c,Ai20Goal goal,bool away)
+            {var r=account.AiEconomyStep(c,(int)goal,Next(c),out var item);
+                if(r==Ai20EconomyResult.None)return;
+                if(r==Ai20EconomyResult.Pickup)Increment(ref c.loot);
+                if(r==Ai20EconomyResult.Wardrobe&&!away&&!String.IsNullOrEmpty(item))
+                    OfflineAiChat.Post(OfflineAiChat.Event.GearShow,Ids[c.index],null,c.map,OfflineAiChat.Channel.Map,item);
+                if(away&&(r==Ai20EconomyResult.Buy||r==Ai20EconomyResult.UpgradeOk))awayPurchases++;
+                if(r==Ai20EconomyResult.UpgradeOk||r==Ai20EconomyResult.UpgradeFail){bool ok=r==Ai20EconomyResult.UpgradeOk;
+                    History(c,ok?"Cường hóa thành công: "+item:"Cường hóa hụt: "+item);
+                    if(!away)OfflineAiChat.Post(ok?OfflineAiChat.Event.UpgradeOk:OfflineAiChat.Event.UpgradeFail,Ids[c.index],null,c.map,OfflineAiChat.Channel.Map,item);}
+                Dirty();
+            }
+            bool hasDrop(CitizenSave c){if(c.aiDrops!=null)for(int j=0;j<c.aiDrops.Length;j++)if(c.aiDrops[j]!=0)return true;return false;}
+            void Choose(CitizenSave c,long tick)
+            {
+                var d=Citizens[c.index];uint r=Next(c);int best=-1,score=-1;
+                for(int i=0;i<=16;i++){var g=(Ai20Goal)i;int v=(int)(Next(c)%33u);
+                    if(g==d.Favorite)v+=20;if(g==Ai20Goal.Train)v+=8;
+                    if(g==Ai20Goal.Offline)v-=12;if(g==Ai20Goal.Arena&&!NroCup.OwnsArenaProjection(52)&&!NroCup.OwnsArenaProjection(129))v-=16;
+                    if(g==Ai20Goal.Upgrade||g==Ai20Goal.Socket){if(c.gems<5)v-=100;else if(c.gems>=40)v+=7;}
+                    if(g==Ai20Goal.Pickup){if(hasDrop(c))v+=55;else v-=100;}
+                    if(g==Ai20Goal.Potential){if(c.potential<1)v-=100;else v+=4;}
+                    if((int)c.goal==i)v-=4+M.Min(4,c.run)*9;
+                    if(g==Ai20Goal.Rest&&c.hp<c.baseHp/2)v+=44;
+                    if(g==Ai20Goal.Dungeon&&c.dungeonId!=0)v+=100;
+                    if(g==Ai20Goal.Party&&OfflineAiSocial.GroupLeader(Ids[c.index])!=null)v+=22;
+                    if(v>score){best=i;score=v;}}
+                if(best<0)best=(int)Ai20Goal.Rest;c.run=best==c.goal?M.Min(6,c.run+1):0;c.lastGoal=c.goal;c.goal=best;
+                c.nextGoalAt=tick+Second*(45+(long)(r%106));Dirty();
+            }
+            bool TravelFor(CitizenSave c,int wanted,bool visible)
+            {
+                if(wanted==c.map||wanted<0||!IsMap(wanted))return false;
+                int next=NextStop(c,wanted);if(next<0){
+                    // Capsule/arena/dungeon desk takes the same direct destination as a native manual route. Local actor still walks to an exit first.
+                    if((c.map==c.homeMap||Map(c.map)?.portals?.Length==0)&&Admit(c,wanted))next=wanted;else return false;}
+                if(next==ring&&!IsArenaMember(Ids[c.index]))return false;c.destination=next;
+                return visible||FinishExit(Ids[c.index]);
+            }
+            void ActionsAtMap(CitizenSave c,long tick,bool away)
+            {
+                bool local=!away&&c.map==TileMap.mapID;string id=Ids[c.index];if(c.map<0||c.hp<=0)return;
+                if(c.goal==(int)Ai20Goal.Offline){c.destination=-1;if(!local)FinishExit(id);return;}
+                var g=(Ai20Goal)c.goal;var map=Map(c.map);if(map==null)return; if(g==Ai20Goal.Duel)Challenge(c,tick,away);
+                string leader=OfflineAiSocial.GroupLeader(id);int target=leader=="player"?TileMap.mapID:ReadState(leader)?.map??-1;
+                if(leader!=null&&g==Ai20Goal.Party&&target>=0&&target!=c.map){TravelFor(c,target,local);return;}
+                if(g==Ai20Goal.Shop||g==Ai20Goal.Upgrade||g==Ai20Goal.Socket||g==Ai20Goal.Wardrobe||g==Ai20Goal.Potential){
+                    Economic(c,g,away);if(g!=Ai20Goal.Potential&&map.npcs?.Length==0)TravelFor(c,c.homeMap,local);}
+                if(g==Ai20Goal.Rest&&c.map!=c.homeMap)TravelFor(c,c.homeMap,local);
+                if(g==Ai20Goal.Explore||g==Ai20Goal.Hunt||g==Ai20Goal.Contest){
+                    var d=Citizens[c.index].Route;int targetMap=d[(int)(Next(c)%(uint)d.Length)];
+                    if(g==Ai20Goal.Explore||!BossAt(c.map))TravelFor(c,targetMap,local);}
+                if(g==Ai20Goal.Arena&&ring<0)TravelFor(c,52,local);
+                if(g==Ai20Goal.Train&&map.mobs!=null&&!HasEnemy(map))TravelFor(c,Citizens[c.index].Route[(int)(Next(c)%(uint)Citizens[c.index].Route.Length)],local);
+                if(g==Ai20Goal.Chat||g==Ai20Goal.Party||g==Ai20Goal.Shop){for(int i=0;i<20;i++){var other=citizens[i];
+                    if(i==c.index||other.map!=c.map||other.hp<=0||IsArenaMember(Ids[i]))continue;
+                    if(g==Ai20Goal.Shop)OfflineAiSocial.TryTradeWithAi(id,Ids[i]);
+                    else {OfflineAiSocial.Encounter(id,Ids[i],c.map,tick);if(away)awaySocial++;}break;}}
+                if(g==Ai20Goal.Dungeon&&!LocalTraining.InDungeon&&c.dungeonId==0 && !local)BeginDungeon(c,tick);
+            }
+            static bool HasEnemy(LocalWorldCatalog.Map m){if(m?.mobs==null)return false;for(int i=0;i<m.mobs.Length;i++)if(Ordinary(m.mobs[i]?.typeId??-1))return true;return false;}
+            static bool Ordinary(int t)=>t>0&&t!=82&&t!=70&&t!=71&&t!=72&&t!=77;
+            static bool[] bossMaps;
+            static bool BossAt(int m){if(m<0||m>255)return false;if(bossMaps==null){bossMaps=new bool[256];foreach(var boss in LocalWorldCatalog.Entities.bosses)
+                 if(boss!=null&&boss.dungeon<=0&&boss.maps!=null)foreach(int v in boss.maps)if(v>=0&&v<256)bossMaps[v]=true;}return bossMaps[m];}
+            void Cold(CitizenSave c,int seconds,long tick,bool away)
+            {
+                if(tick<0||seconds<0)return;if(account.AiFusionTick(c,tick,false)){coldFrames[c.index]=null;Dirty();}
+                if(c.hp<=0){if(c.reviveAt==0)c.reviveAt=tick+15*Second;if(c.reviveAt>tick)return;
+                    // Native revive-at-home is free; use it rather than reviving on this combat tile.
+                    EndDungeon(c);int home=Admit(c,c.homeMap)?c.homeMap:FreeNonArena(c);c.entryMap=c.map;c.map=home;c.destination=-2;
+                    c.reviveAt=0;Maxima(c,out var hp,out var ki,out _,out _,out _);c.hp=hp;c.ki=ki;Dirty();return;}
+                if(c.map<0){if(tick<c.nextGoalAt)return;int home=FreeNonArena(c);if(home<0)return;c.map=home;c.goal=(int)Ai20Goal.Rest;c.nextGoalAt=tick+30*Second;Dirty();return;}
+                if(c.dungeonId!=0){PrivateDungeon(c,seconds,tick,away);return;}
+                if(c.nextGoalAt<=tick)Choose(c,tick);
+                int old=c.map;ActionsAtMap(c,tick,away);if(old!=c.map||c.map<0||c.dungeonId>0||InSpar(Ids[c.index]))return;
+                var g=(Ai20Goal)c.goal;
+                if(g==Ai20Goal.Pickup)Economic(c,g,away);
+                if(g==Ai20Goal.Hunt||g==Ai20Goal.Contest)PrivateHunt(c,tick,seconds,away);
+                else if(g==Ai20Goal.Train||g==Ai20Goal.Party)
+                    CampEncounter(c,tick,seconds,away);
+                else if(seconds>0){
+                    if(g==Ai20Goal.Rest&&c.map==c.homeMap){Maxima(c,out var h,out var k,out _,out _,out _);
+                        // The home rest uses the same paced recovery as the native update, not a heal during a fight.
+                        c.hp=NroSafeStats.Restore(c.hp,h,NroSafeStats.Multiply(M.Max(1,h/50),seconds/2));
+                        c.ki=NroSafeStats.Restore(c.ki,k,NroSafeStats.Multiply(M.Max(1,k/12),seconds/2));}}
+            }
+        }
+    }
+}
+AI20_Ai20Schedule
+printf '%s\n' 'fileFormatVersion: 2' 'guid: f416420291356e18f5cb8267778b5bda' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20SkillCatalog.cs' <<'AI20_Ai20SkillCatalog'
+using System;
+namespace Game1 { internal static partial class Ai20Combat {
+internal static readonly Entry[] Entries={
+new Entry(0,0,"Chiêu đấm Dragon",0,new long[]{1,1000,1,500,32,18,100,0,2,10000,2,500,34,18,110,1,3,22000,4,500,36,18,120,2,4,66000,8,500,38,18,130,3,5,200000,16,500,40,18,140,4,6,600000,32,500,42,18,150,5,7,1800000,70,500,44,18,160,6}),
+new Entry(0,1,"Chiêu Kamejoko",0,new long[]{1,10000,30,2000,160,160,150,7,2,20000,60,2500,170,170,200,8,3,60000,120,3000,180,180,250,9,4,180000,240,3500,190,190,300,10,5,540000,480,4000,200,200,350,11,6,1600000,960,4500,210,210,400,12,7,4800000,1280,5000,220,220,450,13}),
+new Entry(0,6,"Thái Dương Hạ San",1,new long[]{1,60000,45,60000,150,150,3000,42,2,120000,40,55000,180,180,4000,43,3,360000,35,50000,210,210,5000,44,4,1000000,30,45000,240,240,6000,45,5,3200000,25,40000,270,270,7000,46,6,10000000,20,35000,300,300,8000,47,7,30000000,15,30000,330,330,9000,48}),
+new Entry(0,9,"Kaioken",0,new long[]{1,150000000,70,300,32,32,160,63,2,200000000,70,300,32,32,170,64,3,250000000,70,300,32,32,180,65,4,300000000,70,300,32,32,190,66,5,350000000,70,300,32,32,200,67,6,400000000,70,300,32,32,210,68,7,450000000,70,300,32,32,220,69}),
+new Entry(0,19,"Khiên năng lượng",1,new long[]{1,10000000,51,75000,0,0,15,121,2,25000000,48,80000,0,0,20,122,3,50000000,45,85000,0,0,25,123,4,125000000,42,90000,0,0,30,124,5,625000000,39,95000,0,0,35,125,6,3125000000,36,100000,0,0,40,126,7,15625000000,33,105000,0,0,45,127}),
+new Entry(0,20,"Dịch chuyển tức thời",0,new long[]{1,10000000,5000,20000,5000,5000,1000,128,2,25000000,7000,19000,5000,5000,1500,129,3,50000000,10000,18000,5000,5000,2000,130,4,125000000,15000,17000,5000,5000,2500,131,5,625000000,20000,16000,5000,5000,3000,132,6,3125000000,25000,15000,5000,5000,3500,133,7,15625000000,30000,14000,5000,5000,4000,134}),
+new Entry(0,24,"Super Kamejoko",1,new long[]{1,60000000000,80,170000,190,25,550,156,2,60000000000,75,160000,200,30,600,157,3,60000000000,70,150000,210,35,650,158,4,60000000000,65,140000,230,40,700,159,5,60000000000,60,130000,250,45,750,160,6,60000000000,55,120000,270,50,800,161,7,60000000000,50,110000,290,55,850,162,8,60000000000,45,100000,310,60,900,163,9,60000000000,40,90000,330,65,950,164,10,60000000000,35,80000,350,70,1000,165}),
+new Entry(0,27,"Ultra Instinct",1,new long[]{1,10000000,50,120000,0,0,5,156,2,500000000000,40,120000,0,0,10,157,3,1000000000000,30,120000,0,0,15,158,4,2000000000000,20,120000,0,0,20,159,5,3000000000000,10,120000,0,0,30,160,6,3000000000000,10,120000,0,0,30,160,7,3000000000000,10,120000,0,0,30,160}),
+new Entry(1,2,"Chiêu đấm Demon",0,new long[]{1,1000,1,400,24,18,95,14,2,10000,2,400,26,18,105,15,3,22000,4,400,28,18,115,16,4,66000,8,400,30,18,125,17,5,200000,16,400,32,18,135,18,6,600000,32,400,34,18,145,19,7,1800000,70,400,36,18,155,20}),
+new Entry(1,3,"Chiêu Masenko",0,new long[]{1,10000,8,800,140,140,100,21,2,20000,16,790,150,150,110,22,3,60000,32,780,160,160,120,23,4,180000,64,760,170,170,130,24,5,540000,128,740,180,180,140,25,6,1600000,256,720,190,190,150,26,7,4800000,512,700,200,200,160,27}),
+new Entry(1,17,"Liên hoàn",0,new long[]{1,10000000,1,350,30,30,160,107,2,25000000,1,345,35,35,165,108,3,50000000,1,340,40,40,170,109,4,125000000,1,335,45,45,175,110,5,625000000,1,330,50,50,180,111,6,3125000000,1,335,55,55,185,112,7,15625000000,1,330,60,60,190,113}),
+new Entry(1,19,"Khiên năng lượng",1,new long[]{1,10000000,51,75000,0,0,15,121,2,25000000,48,80000,0,0,20,122,3,50000000,45,85000,0,0,25,123,4,125000000,42,90000,0,0,30,124,5,625000000,39,95000,0,0,35,125,6,3125000000,36,100000,0,0,40,126,7,15625000000,33,105000,0,0,45,127}),
+new Entry(1,27,"Ultra Instinct",1,new long[]{1,10000000,50,120000,0,0,5,156,2,500000000000,40,120000,0,0,10,157,3,1000000000000,30,120000,0,0,15,158,4,2000000000000,20,120000,0,0,20,159,5,3000000000000,10,120000,0,0,30,160}),
+new Entry(2,4,"Chiêu đấm Galick",0,new long[]{1,1000,1,500,36,18,110,28,2,10000,2,500,37,18,120,29,3,22000,4,500,38,18,130,30,4,66000,8,500,39,18,140,31,5,200000,16,500,40,18,150,32,6,600000,32,500,41,18,160,33,7,1800000,70,500,42,18,170,34}),
+new Entry(2,5,"Chiêu Antomic",0,new long[]{1,10000,18,1000,150,150,110,35,2,20000,34,1200,160,160,140,36,3,60000,68,1400,170,170,170,37,4,180000,136,1600,180,180,200,38,5,540000,258,1800,190,190,230,39,6,1600000,514,2000,200,200,260,40,7,4800000,1026,2200,210,210,290,41}),
+new Entry(2,13,"Biến hình",1,new long[]{1,250000000,10,300000,200,200,100,91,2,350000000,10,310000,200,200,100,92,3,450000000,10,320000,200,200,100,93,4,550000000,10,330000,200,200,100,94,5,650000000,10,340000,200,200,100,95,6,750000000,10,350000,200,200,100,96,7,850000000,10,360000,200,200,100,97}),
+new Entry(2,19,"Khiên năng lượng",1,new long[]{1,10000000,51,75000,0,0,15,121,2,25000000,48,80000,0,0,20,122,3,50000000,45,85000,0,0,25,123,4,125000000,42,90000,0,0,30,124,5,625000000,39,95000,0,0,35,125,6,3125000000,36,100000,0,0,40,126,7,15625000000,33,105000,0,0,45,127}),
+new Entry(2,27,"Ultra Instinct",1,new long[]{1,10000000,50,120000,0,0,5,156,2,500000000000,40,120000,0,0,10,157,3,1000000000000,30,120000,0,0,15,158,4,2000000000000,20,120000,0,0,20,159,5,3000000000000,10,120000,0,0,30,160}),
+}; } }
+AI20_Ai20SkillCatalog
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 9936c58f073bcc7175f29ed3cdb0e699' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20SkillCatalog.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20World.cs' <<'AI20_Ai20World'
+using System;
+using M=System.Math;
+using UnityEngine;
+namespace Game1
+{
+    internal enum Ai20Goal {Train,Hunt,Contest,Dungeon,Pickup,Shop,Upgrade,Socket,Potential,Wardrobe,Arena,Duel,Party,Chat,Explore,Rest,Offline}
+    [Serializable] internal sealed class Ai20Camp {public int map,slot,owner=-1;public long nextAt,leaseUntil,hp;}
+    internal static partial class OfflineLivingWorld
+    {
+        internal static bool ReadableVersion(SaveData d)
+        {
+            if(d==null||d.version==0||d.version==1)return true;
+            if(d.version!=2||d.citizens==null||d.citizens.Length!=20)return false;
+            uint seen=0;for(int i=0;i<20;i++){var c=d.citizens[i];if(c==null||c.schema!=2||c.index<0||c.index>=20)return false;
+              uint bit=1u<<c.index;if((seen&bit)!=0)return false;seen|=bit;}return seen==0xfffffU;
+        }
+        internal static readonly string[] Ids=MakeIds();
+        static string[] MakeIds(){var ids=new string[20];for(int i=0;i<ids.Length;i++)ids[i]="wanderer-"+i;return ids;}
+        internal static bool Index(string id,out int i)
+        {
+            i=-1;if(id==null || id.Length<10 || id.Length>11 || !id.StartsWith("wanderer-",StringComparison.Ordinal))return false;
+            int v=id[9]-'0';if(v<0||v>9)return false;
+            if(id.Length==11){int u=id[10]-'0';if(v==0||u<0||u>9)return false;v=v*10+u;}
+            if(v>=20)return false;i=v;return true;
+        }
+        static readonly string[] Actions={"Luyện quái","Săn boss","Tranh boss","Đi phó bản","Nhặt vật phẩm","Ghé cửa hàng","Cường hóa","Ép sao, đục lỗ","Cộng tiềm năng","Thay trang bị","Ghi danh đại hội","Giao đấu","Lập nhóm","Trò chuyện","Khám phá","Nghỉ ngơi","Ngoại tuyến"};
+        static string Activity(int i)=>i>=0&&i<Actions.Length?Actions[i]:"Nghỉ ngơi";
+        static bool IsMap(int m)=>m>=0&&m<256&&Map(m)!=null;
+        static LocalWorldCatalog.Map[] mapCache;
+        static LocalWorldCatalog.Map Map(int id)
+        {
+            if(id<0||id>255)return null;
+            if(mapCache==null){mapCache=new LocalWorldCatalog.Map[256];var maps=LocalWorldCatalog.Maps;
+                for(int i=0;i<maps.Length;i++){var m=maps[i];if(m!=null&&m.configOk&&m.width>=20&&m.id>=0&&m.id<256)mapCache[m.id]=m;}}
+            return mapCache[id];
+        }
+        static T[] ResizeBound<T>(T[] v,int n){if(v!=null&&v.Length==n)return v;var a=new T[n];if(v!=null)Array.Copy(v,a,M.Min(n,v.Length));return a;}
+        internal sealed partial class Session
+        {
+            readonly double[] nextThink=new double[20];
+            readonly string[] arenaIds=new string[3]; readonly int[] parents=new int[256],bfs=new int[256];
+            int cursor;bool readyToReport;int awayKills,awayPurchases,awaySocial;
+            double sample=-1,elapsedActive;
+            const long Second=TimeSpan.TicksPerSecond;
+            public CitizenSave ReadState(string id)=>Index(id,out int i)?citizens[i]:null;
+            internal void Dirty(){dirty=true;nextPresenceUpdate=0;}
+            internal bool CanReply(string id){var c=ReadState(id);if(c==null||c.map<0||c.hp<=0)return false;
+                var a=(Ai20Goal)c.goal;return a!=Ai20Goal.Hunt&&a!=Ai20Goal.Contest&&a!=Ai20Goal.Arena&&a!=Ai20Goal.Duel&&a!=Ai20Goal.Dungeon;}
+            internal void Maxima(CitizenSave c,out long hp,out long ki,out long damage,out long armor,out int crit)
+            {if(account!=null){account.AiStats(c,out hp,out ki,out damage,out armor,out crit);return;}
+                hp=c.baseHp;ki=c.baseKi;damage=c.baseDamage;armor=c.baseArmor;crit=c.baseCrit;}
+            static void BootstrapStat(ref long basis,ref long budget,int stat,int cap)
+            {
+                long allocation=budget/2;int lo=1,hi=cap,best=0; long cost=0,gain=0;
+                while(lo<=hi){int n=lo+(hi-lo)/2;if(NroSafeStats.TryPotentialQuote(basis,long.MaxValue,stat,n,null,out var p,out var g)&&p<=allocation)
+                    {best=n;cost=p;gain=g;lo=n+1;}else hi=n-1;}
+                if(best>0){basis+=gain;budget-=cost;}
+            }
+            internal static uint Next(CitizenSave c){uint s=unchecked((uint)c.seed);if(s==0)s=(uint)(c.index+1)*7919U;s^=s<<13;s^=s>>17;s^=s<<5;c.seed=unchecked((int)s);return s;}
+            int CountBefore(int map,int before){int n=0;for(int i=0;i<before;i++)if(citizens[i]!=null&&citizens[i].map==map)n++;return n;}
+            int FreeStop(CitizenSave c,int before){var route=Citizens[c.index].Route;for(int z=0;z<route.Length;z++)
+                 if(IsMap(route[z])&&CountBefore(route[z],before)<3)return route[z];return -1;}
+            bool Admit(CitizenSave c,int map){return map==-1 || IsMap(map)&&(c.map==map||CountBefore(map,20)<3);}
+            internal bool FinishExit(string id)
+            {
+                var c=ReadState(id);if(c==null||c.destination< -1||c.destination==c.map)return false;
+                if(!Admit(c,c.destination)){c.destination=-2;return false;}
+                int previous=c.map;c.map=c.destination;c.entryMap=previous;c.destination=-2;
+                Increment(ref c.travels);c.visits++;Dirty();return true;
+            }
+            internal int Destination(string id){var c=ReadState(id);return c==null?-2:c.destination;}
+            internal int EntryFrom(string id){var c=ReadState(id);return c==null?-1:c.entryMap;}
+            internal void History(CitizenSave c,string text){if(c?.history==null||String.IsNullOrEmpty(text))return;
+                c.history[c.historyCursor]=text;c.historyCursor=(c.historyCursor+1)%c.history.Length;Dirty();}
+            int Path(int start,int target)
+            {
+                if(start==target||!IsMap(target)||!IsMap(start))return -2;
+                for(int i=0;i<parents.Length;i++)parents[i]=-1;
+                int tail=1,head=0;bfs[0]=start;parents[start]=start;
+                while(head<tail){int n=bfs[head++];var ps=Map(n).portals;if(ps==null)continue;
+                    for(int j=0;j<ps.Length;j++){int v=ps[j].mapId;if(!IsMap(v)||v==n||parents[v]!=-1)continue;
+                        parents[v]=n;if(v==target){while(parents[v]!=start)v=parents[v];return v;}bfs[tail++]=v;}}
+                return -2;
+            }
+            int NextStop(CitizenSave c,int wanted)
+            {
+                int via=Path(c.map,wanted);if(via>=0&&Admit(c,via))return via;
+                var m=Map(c.map);var p=m?.portals;if(p==null||p.Length==0)return -2;
+                int r=(int)(Next(c)%(uint)p.Length);
+                for(int i=0;i<p.Length;i++){int dest=p[(i+r)%p.Length].mapId;if(dest!=c.map&&dest>=0&&Admit(c,dest))return dest;}return -2;
+            }
+            internal bool RecordRankedResult(long ordinal,string a,string b,string winner,int rankA,int rankB)
+            {
+                if(ordinal<=0||a==b||winner!=null&&winner!=a&&winner!=b||
+                    a!="player"&&ReadState(a)==null||b!="player"&&ReadState(b)==null)return false;
+                Ranked(ReadState(a),ordinal,a==winner,rankA);Ranked(ReadState(b),ordinal,b==winner,rankB);return true;
+            }
+            void Ranked(CitizenSave c,long ordinal,bool won,int rank)
+            {if(c==null||ordinal<=c.lastArenaResult)return;c.lastArenaResult=ordinal;Increment(ref c.played);if(won)Increment(ref c.wins);
+                c.rank=(int)Cap(rank,1,21);History(c,"Đấu hạng: "+(won?"thắng":"kết thúc")+", hạng "+c.rank);}
+        }
+    }
+}
+AI20_Ai20World
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 12cb4904faa3a448fe7c6d6ace84982b' > 'Assets/Scripts/Assembly-CSharp/Game1/Ai20World.cs.meta'
+printf '%s\n' 'NRO offline: authored permanent AI population, versioned transfer and native skill resolver installed.'
+
+
+# Reuse native NRO economy/catalog rules for the autonomous AI wallets.
+python3 - <<'PY_NRO_AI20_ECONOMY'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs')
+s=p.read_text(encoding='utf-8-sig')
+a='private static int ResolveDefeatProgressionMultiplier(bool regularMob, bool dungeonEnemy) =>'
+if s.count(a)!=1:raise SystemExit('AI economy progression hook must match once')
+b='        internal static OfflineDungeons.StageState DungeonStageFor(int mapId) => dungeons?.StageFor(mapId);'
+if s.count(b)!=1:raise SystemExit('AI economy dungeon catalog hook must match once')
+s=s.replace(b,b+'\n        internal static OfflineAdventureData.Dungeon[] AiDungeonRoutes => adventure?.dungeons;',1)
+p.write_text(s.replace(a,a.replace('private','internal',1),1), encoding='utf-8')
+PY_NRO_AI20_ECONOMY
+cat > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiEconomy.cs <<'CS_NRO_AI20_ECONOMY'
+using System;
+using System.Collections.Generic;
+using Citizen = Game1.OfflineLivingWorld.CitizenSave;
+using Num = System.Math;
+
+namespace Game1
+{
+    internal enum Ai20EconomyResult { None, Pickup, Buy, Sell, UpgradeFail, UpgradeOk, DrillFail, DrillOk, Embed, Potential, Wardrobe }
+
+    internal sealed partial class OfflineEconomy
+    {
+        private const int AiBean = -13, AiLootCapacity = 6;
+        private const int AiBagCapacity = UnlimitedBeanSlot + 1, AiBodyCapacity = 12;
+        private sealed class AiCatalogItem
+        {
+            internal OfflineAdventureData.Offer offer;
+            internal ItemTemplate template;
+            internal int slot;
+        }
+        private Dictionary<int, AiCatalogItem> aiCatalog;
+        private List<AiCatalogItem>[] aiMerchants;
+        private readonly GearProgress aiForgeQuote=new GearProgress();
+        private readonly AiCatalogItem[,] aiSeedGear = new AiCatalogItem[3, 5];
+
+        // Only read the same native templates/offers/slot rules; never reuse the human's Items or wallet.
+        private void EnsureAiCatalog()
+        {
+            if (aiCatalog != null) return;
+            aiCatalog = new Dictionary<int, AiCatalogItem>(offers.Count + 3);
+            aiMerchants = new List<AiCatalogItem>[256];
+            foreach (var offer in orderedOffers) AddAiCatalog(offer, true);
+            foreach (var offer in equipmentLoot.monsters.pieces) AddAiCatalog(offer, false);
+            foreach (var offer in equipmentLoot.bosses.pieces) AddAiCatalog(offer, false);
+            AddAiCatalog(new OfflineAdventureData.Offer { id=-RedCrystal, item=RedCrystal, options=Array.Empty<OfflineAdventureData.Option>() }, false);
+            AddAiCatalog(new OfflineAdventureData.Offer { id=-AttackCrystal, item=AttackCrystal, options=Array.Empty<OfflineAdventureData.Option>() }, false);
+            AddAiCatalog(new OfflineAdventureData.Offer { id=AiBean, item=-AiBean, options=Array.Empty<OfflineAdventureData.Option>() }, false);
+        }
+
+        private void AddAiCatalog(OfflineAdventureData.Offer offer, bool fromShop)
+        {
+            if (offer == null || offer.item < 0 || offer.item > short.MaxValue || aiCatalog.ContainsKey(offer.id)) return;
+            var template = ItemTemplates.get((short)offer.item);
+            if (template == null) return;
+            // EquipmentSlot knows native accessories, training armor, growth boards and spirits.
+            int slot = EquipmentSlot(new Item { template=template });
+            if (slot < 0 && !IsCrystal(offer.item) && template.type != Item.TYPE_DAUTHAN) return;
+            // Training armour has timed wear/release semantics owned by the human controller,
+            // not a permanent combat bonus in the simulated inventory.
+            if (IsTrainingArmor(offer.item)) return;
+            var record = new AiCatalogItem { offer=offer, template=template, slot=slot };
+            aiCatalog.Add(offer.id,record);
+            if (!fromShop || offer.id <= 0 || offer.npc <= 0 || offer.npc >= aiMerchants.Length) return;
+            if (aiMerchants[offer.npc] == null) aiMerchants[offer.npc] = new List<AiCatalogItem>();
+            aiMerchants[offer.npc].Add(record);
+            if (offer.price >= 0 && offer.price <= 1 && template.strRequire > 0 && slot >= 0 && slot < 5)
+                for (int race=0; race<3; race++)
+                    if (offer.npc==7+race && (template.gender == 3 || template.gender == race) &&
+                        (aiSeedGear[race,slot] == null || template.strRequire < aiSeedGear[race,slot].template.strRequire))
+                        aiSeedGear[race,slot] = record;
+        }
+
+        private static bool AiValid(Owned owned) => owned != null && owned.qty > 0;
+        private AiCatalogItem AiKnown(Owned owned) =>
+            AiValid(owned) && aiCatalog.TryGetValue(owned.offer,out var data) ? data : null;
+        private static bool AiFits(Citizen c,AiCatalogItem record) =>
+            record != null && record.slot >= 0 && record.slot < c.body.Length && c.power >= record.template.strRequire &&
+            (record.slot == 6 || record.template.gender == 3 || record.template.gender == c.planet);
+
+        private static uint AiRandom(ref uint seed)
+        {
+            if (seed == 0) seed=0x09e377b9U;
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            return seed;
+        }
+        private static int AiRoll(ref uint seed,int span) => (int)(AiRandom(ref seed) % (uint)span);
+
+        internal void AiSeedEquipment(Citizen c)
+        {
+            if (c == null) return;
+            EnsureAiCatalog();
+            if (c.bag == null) c.bag=new Owned[AiBagCapacity];
+            if (c.body == null) c.body=new Owned[AiBodyCapacity];
+            // This method seeds a new/migrated character only; an existing wardrobe is never overwritten.
+            int race=Num.Max(0,Num.Min(2,c.planet));
+            for (int slot=0; slot<Num.Min(c.body.Length,5); slot++)
+            {
+                var starter=aiSeedGear[race,slot];
+                if (!AiValid(c.body[slot]) && starter!=null && c.power >= starter.template.strRequire)
+                    c.body[slot]=new Owned { offer=starter.offer.id,qty=1,starter=true };
+            }
+            for (int i=0;i<c.bag.Length;i++) if (AiValid(c.bag[i])) return;
+            if (c.bag.Length > 0 && aiCatalog.ContainsKey(AiBean)) c.bag[0]=new Owned { offer=AiBean, qty=3 };
+        }
+
+        private void AiBookDrop(Citizen c,int id)
+        {
+            if (!aiCatalog.ContainsKey(id)) return;
+            var pending=c.aiDrops;
+            if (pending == null) c.aiDrops=pending=new int[AiLootCapacity];
+            for (int i=0;i<Num.Min(pending.Length,AiLootCapacity);i++)
+            {
+                if (pending[i]!=0) continue;
+                pending[i]=id;
+                return;
+            }
+            // The pending pile is full; no creation or conversion into another currency.
+        }
+
+        internal void AiReward(Citizen c,long killedMaxHp,bool boss,bool dungeon,int enemyTemplate,uint seed,long baseDamage=0)
+        {
+            // The caller owns the unique defeat event and passes the original Mob max HP.
+            if (c==null || enemyTemplate<=0 || enemyTemplate==82 || killedMaxHp<=0) return;
+            EnsureAiCatalog();
+            long gain=NroSafeStats.Multiply(AddPercent(Num.Max(1L,killedMaxHp/2),AiGrowth(c)),LocalTraining.ResolveDefeatProgressionMultiplier(!boss,dungeon));
+            c.power=NroSafeStats.Add(c.power,gain);
+            c.potential=NroSafeStats.Add(c.potential,gain);
+            if (boss) c.gems=NroSafeStats.Add(c.gems,5L+AiRoll(ref seed,46));
+            else
+            {
+                if (AiRoll(ref seed,100)==0) c.gems=NroSafeStats.Add(c.gems,1L);
+                int crystal=AiRoll(ref seed,100);
+                if (crystal < 10) AiBookDrop(c,crystal<5?-RedCrystal:-AttackCrystal);
+            }
+            var tier=boss?equipmentLoot.bosses:equipmentLoot.monsters;
+            int chance=dungeon?tier.dungeonChance:tier.worldChance;
+            if (boss) chance=Num.Min(chance,BossDropChance(killedMaxHp,Num.Max(0L,baseDamage)));
+            if (tier.pieces.Length>0 && AiRoll(ref seed,100)<chance)
+                AiBookDrop(c,tier.pieces[AiRoll(ref seed,tier.pieces.Length)].id);
+        }
+
+        internal bool AiDungeonClear(Citizen c,OfflineAdventureData.Dungeon route,int logicalDay)
+        {
+            // The dungeon FSM is the producer of this receipt (real final stage, all foes defeated).
+            // The wallet independently resolves the value from its real catalog and records it first.
+            var available=LocalTraining.AiDungeonRoutes;
+            if(c==null || route==null || available==null || logicalDay<=0 || logicalDay<c.aiDungeonDay)return false;
+            for(int i=0;i<Num.Min(32,available.Length);i++)
+            {
+                var real=available[i];
+                if(real==null || real.id!=route.id || real.level!=route.level ||
+                    real.maps==null || real.maps.Length==0 || real.maps[real.maps.Length-1]!=c.map || real.reward<=0)continue;
+                int flag=1<<i;
+                if(c.aiDungeonDay==logicalDay && (c.aiDungeonPaidMask&flag)!=0)return false;
+                if(c.aiDungeonDay!=logicalDay){c.aiDungeonDay=logicalDay;c.aiDungeonPaidMask=0;}
+                c.aiDungeonPaidMask|=flag;
+                c.gems=NroSafeStats.Add(c.gems,(long)real.reward);
+                return true;
+            }
+            return false;
+        }
+
+        private int AiGrowth(Citizen c)
+        {
+            int result=0;
+            if (c.body==null) return result;
+            for (int i=0;i<c.body.Length;i++)
+            {
+                var owned=c.body[i]; var entry=AiKnown(owned);
+                if (entry==null || !AiFits(c,entry) || entry.slot!=i) continue;
+                if (i==6 && Array.IndexOf(GrowthBoards,entry.template.id)>=0) result+=GrowthBoardPercent;
+                int red=AiCountCrystals(owned,RedCrystal);
+                result+=red*20-(owned.starter?Num.Min(3,red)*10:0);
+            }
+            return result;
+        }
+        private static int AiCountCrystals(Owned gear,int crystal)
+        {
+            int count=0;
+            if (gear?.crystals!=null)
+                for (int s=0;s<Num.Min(Num.Min(gear.sockets,MaxSockets),gear.crystals.Length);s++)
+                    if (gear.crystals[s]==crystal) count++;
+            return count;
+        }
+
+        internal void AiStats(Citizen c,out long hp,out long ki,out long damage,out long armor,out int crit)
+        {
+            EnsureAiCatalog();
+            hp=Num.Max(1L,c.baseHp); ki=Num.Max(1L,c.baseKi); damage=Num.Max(1L,c.baseDamage);
+            armor=Num.Max(0L,c.baseArmor); crit=Num.Max(0,c.baseCrit);
+            int attackPercent=0,hpPercent=0,kiPercent=0,attackStars=0;
+            if (c.body!=null)
+                for (int i=0;i<c.body.Length;i++)
+                {
+                    var owned=c.body[i]; var entry=AiKnown(owned);
+                    if (entry==null || !AiFits(c,entry) || entry.slot!=i) continue;
+                    if (i>=0 && i<=5) attackStars+=AiCountCrystals(owned,AttackCrystal);
+                    foreach (var stat in entry.offer.options??Array.Empty<OfflineAdventureData.Option>())
+                    {
+                        if (stat==null || stat.value<=0) continue;
+                        if (i==BackSlot || i==PetSlot)
+                        {
+                            if (stat.id==50) attackPercent+=stat.value;
+                            else if (stat.id==77) hpPercent+=stat.value;
+                            else if (stat.id==103) kiPercent+=stat.value;
+                        }
+                        if (i>5 || !IsEquipmentStat(stat.id)) continue;
+                        long value=(stat.id==22 || stat.id==23)?stat.value*1000L:stat.value;
+                        value=NroSafeStats.Add(value,UpgradeStatBonus(value,owned.level));
+                        switch(stat.id)
+                        {
+                            case 0: damage=NroSafeStats.Add(damage,value); break;
+                            case 6: case 22: hp=NroSafeStats.Add(hp,value); break;
+                            case 7: case 23: ki=NroSafeStats.Add(ki,value); break;
+                            case 14: crit=NroSafeStats.Add(crit,value); break;
+                            case 47: armor=NroSafeStats.Add(armor,value); break;
+                        }
+                    }
+                }
+            damage=AddPercent(AddPercent(damage,attackPercent),attackStars*3);
+            hp=AddPercent(hp,hpPercent);ki=AddPercent(ki,kiPercent);
+            crit=Num.Min(100,crit);
+        }
+        internal void AiParts(Citizen c,out int head,out int body,out int legs)
+        {
+            EnsureAiCatalog();head=body=legs=-1;
+            if (c?.body==null) return;
+            var armor=c.body.Length>0?AiKnown(c.body[0]):null;
+            var trousers=c.body.Length>1?AiKnown(c.body[1]):null;
+            if (AiFits(c,armor)) body=armor.template.part;
+            if (AiFits(c,trousers)) legs=trousers.template.part;
+            var costume=c.body.Length>5?AiKnown(c.body[5]):null;
+            if (AiFits(c,costume) && outfits.TryGetValue(costume.template.id,out var appearance))
+            {
+                if (appearance.head>=0) head=appearance.head;
+                if (appearance.body>=0) body=appearance.body;
+                if (appearance.leg>=0) legs=appearance.leg;
+            }
+        }
+        internal string[] AiGearNames(Citizen c)
+        {
+            EnsureAiCatalog();
+            if (c?.body==null) return Array.Empty<string>();
+            var result=new List<string>(c.body.Length);
+            for(int i=0;i<c.body.Length;i++)
+            {
+                var item=c.body[i];var record=AiKnown(item);
+                if (!AiFits(c,record) || record.slot!=i) continue;
+                string label=record.template.name;
+                if (item.level>0) label+=" +"+item.level;
+                if (item.sockets>0) label+=" · "+(AiCountCrystals(item,RedCrystal)+AiCountCrystals(item,AttackCrystal))+"/"+item.sockets+" sao";
+                result.Add(label);
+            }
+            return result.ToArray();
+        }
+
+        // No timers/DateTime here: caller gates with committed combat time and the native 30s cooldown.
+        internal bool AiTryConsumeBean(Citizen c)
+        {
+            if (c?.bag==null || c.hp<=0) return false;
+            AiStats(c,out long hp,out long ki,out _,out _,out _);
+            if (c.hp>=hp && c.ki>=ki) return false;
+            for (int i=0;i<c.bag.Length;i++)
+            {
+                var stock=c.bag[i];
+                if (AiKnown(stock)?.template.type!=Item.TYPE_DAUTHAN) continue;
+                if (--stock.qty==0) c.bag[i]=null;
+                c.hp=hp;c.ki=ki;
+                return true;
+            }
+            return false;
+        }
+
+        private int AiStoreSlot(Citizen c,AiCatalogItem entry)
+        {
+            int free=-1;
+            for (int i=0;i<c.bag.Length;i++)
+            {
+                var item=c.bag[i];
+                if (!AiValid(item)) { if(free<0)free=i;continue; }
+                if (entry.template.isUpToUp && item.offer==entry.offer.id && item.qty<999)return i;
+            }
+            return free;
+        }
+        private static void AiStore(Citizen c,int slot,int id)
+        {
+            if (AiValid(c.bag[slot]))c.bag[slot].qty++;
+            else c.bag[slot]=new Owned {offer=id,qty=1};
+        }
+        private static void AiRemoveBagUnit(Citizen c,int slot)
+        { if (--c.bag[slot].qty==0) c.bag[slot]=null; }
+
+        private static long AiGearValue(AiCatalogItem gear,int level)
+        {
+            if (gear==null) return -1;
+            long score=gear.template.strRequire;
+            foreach (var stat in gear.offer.options??Array.Empty<OfflineAdventureData.Option>())
+                if (stat!=null && stat.value>0)
+                    score=NroSafeStats.Add(score,NroSafeStats.Multiply(
+                        NroSafeStats.Add((long)stat.value,UpgradeStatBonus(stat.value,level)),
+                        stat.id==0||stat.id==14||stat.id==47?200L:2L));
+            return score;
+        }
+
+        private bool AiEquipFromBag(Citizen c,ref uint seed,bool wardrobe,out string name)
+        {
+            name=string.Empty;
+            int selected=-1;
+            long score=0;
+            for(int i=0;i<c.bag.Length;i++)
+            {
+                var item=c.bag[i];var record=AiKnown(item);
+                if (!AiFits(c,record) || item.qty!=1 || (wardrobe && record.slot!=5)) continue;
+                var current=c.body[record.slot];
+                long diff=AiGearValue(record,item.level)-AiGearValue(AiKnown(current),current?.level??0);
+                if (wardrobe && AiValid(current) && current.offer!=item.offer && AiRoll(ref seed,4)==0) diff=Num.Max(1L,diff);
+                if(diff<=score) continue;
+                score=diff;selected=i;
+            }
+            if (selected<0) return false;
+            var equip=c.bag[selected];var data=AiKnown(equip);
+            c.bag[selected]=c.body[data.slot];c.body[data.slot]=equip;
+            name=data.template.name;
+            return true;
+        }
+
+        private bool AiShop(Citizen c,LocalWorldCatalog.Map map,ref uint seed,bool wardrobe,out string name,out bool sold)
+        {
+            name=string.Empty;sold=false;
+            if (map?.npcs==null) return false;
+            AiCatalogItem chosen=null;
+            int eligible=0;
+            bool merchant=false;
+            foreach(var npc in map.npcs)
+            {
+                if (npc==null || npc.typeId<0 || npc.typeId>=aiMerchants.Length)continue;
+                var selection=aiMerchants[npc.typeId];
+                if (selection==null) continue;
+                merchant=true;
+                foreach(var data in selection)
+                {
+                    int slot=data.slot;
+                    int price=data.offer.price;
+                    if (price<0 || price>c.gems || !AiFits(c,data) || (wardrobe && slot!=5))continue;
+                    if (price==0 && slot>=5) continue; // native account-unlock and gifts aren't saleable.
+                    bool held=false;
+                    for(int i=0;i<c.bag.Length;i++)
+                        if(c.bag[i]?.offer==data.offer.id && AiValid(c.bag[i])) { held=true; break; }
+                    if(held) continue;
+                    var equipped=c.body[slot];
+                    if ((equipped?.offer==data.offer.id && AiValid(equipped)) ||
+                        AiGearValue(data,0)<=AiGearValue(AiKnown(equipped),equipped?.level??0)) continue;
+                    if (AiRoll(ref seed,++eligible)==0)chosen=data;
+                }
+            }
+            if(chosen!=null)
+            {
+                int dst=AiStoreSlot(c,chosen);
+                if (dst>=0)
+                {
+                    c.gems-=chosen.offer.price;
+                    AiStore(c,dst,chosen.offer.id);
+                    name=chosen.template.name;
+                    return true;
+                }
+            }
+            if(!merchant || wardrobe)return false;
+            for(int i=0;i<c.bag.Length;i++)
+            {
+                var item=c.bag[i];var entry=AiKnown(item);
+                if (entry==null || entry.slot<0 || entry.slot>=c.body.Length || item.level>0 || item.sockets>0)continue;
+                var body=c.body[entry.slot];
+                // Only sell a real surplus (native loot sale price or half retail) at an actual shop.
+                if (!AiValid(body)||AiGearValue(entry,item.level)>=AiGearValue(AiKnown(body),body.level))continue;
+                int price=item.starter?0:SalePrice(entry.offer);
+                if(price<=0 && Array.IndexOf(c.bag,null)>=0)continue;
+                AiRemoveBagUnit(c,i);c.gems=NroSafeStats.Add(c.gems,(long)price);
+                name=entry.template.name;sold=true;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool AiForgeHere(LocalWorldCatalog.Map map)
+        {
+            if(map?.npcs==null)return false;
+            foreach(var npc in map.npcs) if(npc!=null && npc.typeId==21)return true;
+            return false;
+        }
+
+        private Ai20EconomyResult AiForge(Citizen c,LocalWorldCatalog.Map map,ref uint seed,bool sockets,out string name)
+        {
+            name=string.Empty;
+            if(!AiForgeHere(map))return Ai20EconomyResult.None;
+            // Forge the currently worn native items only.
+            for(int j=0,offset=AiRoll(ref seed,c.body.Length);j<c.body.Length;j++)
+            {
+                int i=(j+offset)%c.body.Length;
+                var item=c.body[i];var record=AiKnown(item);
+                if (!AiFits(c,record) || record.slot!=i || i>5)continue;
+                if(sockets && item.sockets>0 && (item.crystals?.Length??0)<item.sockets)
+                    for(int source=0;source<c.bag.Length;source++)
+                    {
+                        var crystal=c.bag[source];
+                        if(!AiValid(crystal) || !IsCrystal(-crystal.offer)) continue;
+                        var old=item.crystals??Array.Empty<int>();
+                        var next=new int[old.Length+1];
+                        Array.Copy(old,next,old.Length);next[next.Length-1]=-crystal.offer;
+                        AiRemoveBagUnit(c,source);item.crystals=next;name=record.template.name;
+                        return Ai20EconomyResult.Embed;
+                    }
+                if(sockets?(item.sockets<0||item.sockets>=MaxSockets):(item.level<0||item.level>=MaxGearLevel))continue;
+                if(!sockets && !Array.Exists(record.offer.options??Array.Empty<OfflineAdventureData.Option>(),
+                    x=>x!=null && x.value>0 && IsEquipmentStat(x.id)))continue;
+                aiForgeQuote.level=item.level;aiForgeQuote.sockets=item.sockets;
+                var forge=aiForgeQuote;
+                int cost=sockets?SocketCost(forge):UpgradeCost(forge);
+                if(c.gems<cost)continue;
+                c.gems-=cost;name=record.template.name;
+                if(sockets)
+                {
+                    if(AiRoll(ref seed,100)>=SocketChance(forge))return Ai20EconomyResult.DrillFail;
+                    item.sockets++;return Ai20EconomyResult.DrillOk;
+                }
+                if(AiRoll(ref seed,100)>=UpgradeChance(forge))return Ai20EconomyResult.UpgradeFail;
+                item.level++;return Ai20EconomyResult.UpgradeOk;
+            }
+            return Ai20EconomyResult.None;
+        }
+
+        private static bool AiSpendPotential(Citizen c,ref uint seed)
+        {
+            // Native per-stat price formula; small packs keep progression incremental.
+            int first=AiRoll(ref seed,5);
+            for(int i=0;i<5;i++)
+            {
+                int stat=(first+i)%5;
+                long basis=stat==0?c.baseHp:stat==1?c.baseKi:stat==2?c.baseDamage:stat==3?c.baseArmor:c.baseCrit;
+                for(int quantity=stat==4?1:10;quantity>=1;quantity=quantity==10?1:0)
+                {
+                    if(!NroSafeStats.TryPotentialQuote(basis,stat==4?10:long.MaxValue,stat,quantity,Panel.t_tiemnang,
+                        out long price,out long gain)||c.potential<price)continue;
+                    c.potential-=price;
+                    switch(stat)
+                    {
+                        case 0:c.baseHp=NroSafeStats.Add(c.baseHp,gain);break;
+                        case 1:c.baseKi=NroSafeStats.Add(c.baseKi,gain);break;
+                        case 2:c.baseDamage=NroSafeStats.Add(c.baseDamage,gain);break;
+                        case 3:c.baseArmor=NroSafeStats.Add(c.baseArmor,gain);break;
+                        case 4:c.baseCrit+=(int)gain;break;
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal Ai20EconomyResult AiEconomyStep(Citizen c,int goal,uint seed,out string itemName)
+        {
+            itemName=string.Empty;
+            if(c?.bag==null || c.body==null || c.body.Length==0) return Ai20EconomyResult.None;
+            EnsureAiCatalog();
+            switch((Ai20Goal)goal)
+            {
+                case Ai20Goal.Pickup:
+                    if(c.aiDrops==null)return Ai20EconomyResult.None;
+                    for (int i=0;i<Num.Min(c.aiDrops.Length,AiLootCapacity);i++)
+                    {
+                        if(!aiCatalog.TryGetValue(c.aiDrops[i],out var entry))continue;
+                        int slot=AiStoreSlot(c,entry);
+                        if(slot<0)continue;
+                        AiStore(c,slot,entry.offer.id);c.aiDrops[i]=0;itemName=entry.template.name;
+                        return Ai20EconomyResult.Pickup;
+                    }
+                    break;
+                case Ai20Goal.Shop:
+                case Ai20Goal.Wardrobe:
+                    bool wardrobe=goal==(int)Ai20Goal.Wardrobe;
+                    if(AiEquipFromBag(c,ref seed,wardrobe,out itemName))return Ai20EconomyResult.Wardrobe;
+                    if(AiShop(c,LocalWorldCatalog.FindMap(c.map),ref seed,wardrobe,out itemName,out bool sold))
+                        return sold?Ai20EconomyResult.Sell:Ai20EconomyResult.Buy;
+                    break;
+                case Ai20Goal.Upgrade: return AiForge(c,LocalWorldCatalog.FindMap(c.map),ref seed,false,out itemName);
+                case Ai20Goal.Socket: return AiForge(c,LocalWorldCatalog.FindMap(c.map),ref seed,true,out itemName);
+                case Ai20Goal.Potential: if(AiSpendPotential(c,ref seed))return Ai20EconomyResult.Potential;break;
+            }
+            return Ai20EconomyResult.None;
+        }
+    }
+}
+CS_NRO_AI20_ECONOMY
+printf '%s\n' 'fileFormatVersion: 2' 'guid: f27bdb7c03cf4ba38d822b2a06565af2' > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiEconomy.cs.meta
+
+
+# Independent native disciple and fusion support for AI, after world + economy.
+python3 - <<'PY_NRO_AI_FUSION'
+from pathlib import Path
+d=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def apply(name,pairs):
+    p=d/name
+    s=p.read_text(encoding='utf-8-sig')
+    for a,b in pairs:
+        if s.count(a)!=1: raise SystemExit('AI fusion hook mismatch '+name+' '+a[:94]+' count '+str(s.count(a)))
+        s=s.replace(a,b,1)
+    p.write_text(s,encoding='utf-8')
+apply('LocalDisciple.cs', [('private const long '+n,'internal const long '+n)
+    for n in ('StartingPower','BaseHealth','BaseMana','BaseDamage')])
+apply('OfflineAiEconomy.cs',[
+    ('&& template.type != Item.TYPE_DAUTHAN) return;', '&& template.type != Item.TYPE_DAUTHAN && !IsPorata(template.id)) return;'),
+    ('            hp=AddPercent(hp,hpPercent);ki=AddPercent(ki,kiPercent);',
+     '            hp=AddPercent(hp,hpPercent);ki=AddPercent(ki,kiPercent);\n            AiApplyFusion(c,ref hp,ref ki,ref damage);'),
+    ('                if (appearance.leg>=0) legs=appearance.leg;\n            }',
+     '                if (appearance.leg>=0) legs=appearance.leg;\n            }\n            AiFusionParts(c,ref head,ref body,ref legs);'),
+    ('                    if(AiShop(c,LocalWorldCatalog.FindMap(c.map),ref seed,wardrobe,out itemName,out bool sold))',
+     '                    var market=LocalWorldCatalog.FindMap(c.map);\n                    if(!wardrobe&&AiBuyFusionEarring(c,market,out itemName))return Ai20EconomyResult.Buy;\n                    if(AiShop(c,market,ref seed,wardrobe,out itemName,out bool sold))')
+])
+PY_NRO_AI_FUSION
+cat > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiFusion.cs <<'CS_NRO_AI_FUSION'
+using System;
+using Citizen = Game1.OfflineLivingWorld.CitizenSave;
+using Num = System.Math;
+
+namespace Game1
+{
+    // A native starter disciple is separate from the 20 AI players and never creates a map actor.
+    [Serializable]
+    internal sealed class Ai20Companion
+    {
+        public long power,potential,hp,ki,maxHp,maxKi,attack;
+        public long clock,readyAt,until,lastThreat,fusedHp,fusedKi,fusedAttack;
+        public int item,mode;
+    }
+
+    internal sealed partial class OfflineEconomy
+    {
+        private const long FusionSecond=TimeSpan.TicksPerSecond;
+        private const int TimedFusion=1,ItemFusion=2;
+
+        internal void AiInitializeCompanion(Citizen c)
+        {
+            if(c==null||c.companion!=null)return;
+            c.companion=new Ai20Companion{
+                power=LocalDisciple.StartingPower,hp=LocalDisciple.BaseHealth,ki=LocalDisciple.BaseMana,
+                maxHp=LocalDisciple.BaseHealth,maxKi=LocalDisciple.BaseMana,attack=LocalDisciple.BaseDamage
+            };
+        }
+
+        internal void AiCompanionEarn(Citizen c,long awardedPotential,bool genuineKill)
+        {
+            var p=c?.companion;
+            if(!genuineKill||p==null||awardedPotential<=0)return;
+            p.power=NroSafeStats.Add(p.power,awardedPotential);
+            p.potential=NroSafeStats.Add(p.potential,awardedPotential);
+            if(p.mode!=0)return; // The same native restriction: no levelling stats mid-fusion.
+            long ceiling=LocalDisciple.MaxBaseStat;
+            int first=(int)((c.index+(p.power%3))%3);
+            for(int i=0;i<3;i++)
+            {
+                int stat=(first+i)%3;
+                long value=stat==0?p.maxHp:stat==1?p.maxKi:p.attack;
+                if(!NroSafeStats.TryPotentialQuote(value,ceiling,stat,1,Panel.t_tiemnang,out long cost,out long gain)
+                    ||p.potential<cost)continue;
+                p.potential-=cost;
+                if(stat==0){p.maxHp+=gain;if(p.hp>0)p.hp=NroSafeStats.Restore(p.hp,p.maxHp,gain);}
+                else if(stat==1){p.maxKi+=gain;p.ki=NroSafeStats.Restore(p.ki,p.maxKi,gain);}
+                else p.attack+=gain;
+                return;
+            }
+        }
+
+        private AiCatalogItem AiPorataItem(Citizen c,int wanted=0)
+        {
+            if(c?.bag==null)return null;
+            AiCatalogItem selected=null;
+            for(int i=0;i<c.bag.Length;i++)
+            {
+                var data=AiKnown(c.bag[i]);
+                if(data==null||!IsPorata(data.template.id)||c.power<data.template.strRequire)continue;
+                if(wanted!=0 && data.offer.id!=wanted)continue;
+                if(selected==null||data.template.id==PorataTwo)selected=data;
+            }
+            return selected;
+        }
+
+        // Same merchant, original catalogue item/power/price and an actual free bag slot.
+        private bool AiBuyFusionEarring(Citizen c,LocalWorldCatalog.Map map,out string name)
+        {
+            name=string.Empty;
+            if(c.companion==null||map?.npcs==null||AiPorataItem(c)!=null)return false;
+            foreach(var npc in map.npcs)
+            {
+                if(npc==null||npc.typeId<0||npc.typeId>=aiMerchants.Length)continue;
+                var shop=aiMerchants[npc.typeId];if(shop==null)continue;
+                AiCatalogItem selected=null;
+                foreach(var e in shop)
+                {
+                    if(!IsPorata(e.template.id)||e.offer.price<=0||c.gems<e.offer.price||c.power<e.template.strRequire)continue;
+                    bool own=false;
+                    foreach(var item in c.bag)if(AiValid(item)&&item.offer==e.offer.id){own=true;break;}
+                    if(own)continue;
+                    if(selected==null || (c.index%3==0 ? e.template.id==PorataTwo : e.template.id==Porata))selected=e;
+                }
+                if(selected==null)continue;
+                int slot=AiStoreSlot(c,selected);if(slot<0)return false;
+                c.gems-=selected.offer.price;
+                AiStore(c,slot,selected.offer.id);
+                name=selected.template.name;return true;
+            }
+            return false;
+        }
+
+        private static long FusionAfter(long now,long duration) =>
+            Num.Min(DateTime.MaxValue.Ticks,NroSafeStats.Add(now,duration));
+
+        private bool AiFusionMode(Citizen c,out Ai20Companion p,out AiCatalogItem actual)
+        {
+            p=c?.companion;actual=null;
+            if(p==null||p.hp<=0||c.hp<=0)return false;
+            if(p.mode==TimedFusion)return p.until>p.clock;
+            if(p.mode!=ItemFusion||p.item==0)return false;
+            actual=AiPorataItem(c,p.item);
+            return actual!=null;
+        }
+
+        private void AiApplyFusion(Citizen c,ref long hp,ref long ki,ref long damage)
+        {
+            if(!AiFusionMode(c,out var p,out var actual))return;
+            if(actual?.template.id==PorataTwo)
+            {
+                int bonus=0;
+                foreach(var stat in actual.offer.options??Array.Empty<OfflineAdventureData.Option>())
+                    if(stat!=null&&stat.id==50&&stat.value>0)bonus=NroSafeStats.Add(bonus,(long)stat.value);
+                damage=AddPercent(damage,bonus);
+            }
+            hp=NroSafeStats.Add(hp,Num.Max(0L,Num.Min(LocalDisciple.MaxBaseStat,p.fusedHp)));
+            ki=NroSafeStats.Add(ki,Num.Max(0L,Num.Min(LocalDisciple.MaxBaseStat,p.fusedKi)));
+            damage=NroSafeStats.Add(damage,Num.Max(0L,Num.Min(LocalDisciple.MaxBaseStat,p.fusedAttack)));
+        }
+
+        private bool AiSeparate(Citizen c,long logicalTicks)
+        {
+            var p=c.companion;
+            if(p==null||p.mode==0)return false;
+            p.item=p.mode=0;p.until=p.fusedHp=p.fusedKi=p.fusedAttack=0;
+            p.readyAt=FusionAfter(logicalTicks,5*FusionSecond);
+            AiStats(c,out long hp,out long ki,out _,out _,out _);
+            c.hp=Num.Max(0L,Num.Min(c.hp,hp));c.ki=Num.Max(0L,Num.Min(c.ki,ki));
+            return true;
+        }
+
+        internal bool AiCompanionDefeated(Citizen c,long logicalTicks) =>
+            c?.companion!=null && AiSeparate(c,Num.Max(c.companion.clock,logicalTicks));
+
+        internal bool AiFusionTick(Citizen c,long logicalTicks,bool threatened)
+        {
+            var p=c?.companion;
+            if(p==null||logicalTicks<=0||logicalTicks<p.clock||logicalTicks>DateTime.MaxValue.Ticks)return false;
+            EnsureAiCatalog();
+            p.clock=logicalTicks;
+            if(threatened)p.lastThreat=logicalTicks;
+            if(p.mode!=0)
+            {
+                // A Porata can stay active indefinitely during actual combat. A quiet AI
+                // opts to separate; that is an AI decision, not an artificial item duration.
+                bool quiet=p.mode==ItemFusion&&!threatened&&logicalTicks-p.lastThreat>=45*FusionSecond;
+                return (!AiFusionMode(c,out _,out _)||quiet)&&AiSeparate(c,logicalTicks);
+            }
+            if(!threatened||p.hp<=0||c.hp<=0||logicalTicks<p.readyAt)return false;
+            AiStats(c,out long hp,out long ki,out _,out _,out _);
+            if((decimal)c.hp*100m>=hp*68m&&(decimal)c.ki*100m>=ki*34m)return false;
+            var item=AiPorataItem(c);
+            p.mode=item==null?TimedFusion:ItemFusion;p.item=item?.offer.id??0;
+            p.until=item==null?FusionAfter(logicalTicks,600*FusionSecond):0;
+            p.fusedHp=Num.Max(0L,Num.Min(p.maxHp,LocalDisciple.MaxBaseStat));
+            p.fusedKi=Num.Max(0L,Num.Min(p.maxKi,LocalDisciple.MaxBaseStat));
+            p.fusedAttack=Num.Max(0L,Num.Min(p.attack,LocalDisciple.MaxBaseStat));
+            // Exactly one restore on successful transition, like LocalDisciple.BeginFusion.
+            AiStats(c,out hp,out ki,out _,out _,out _);c.hp=hp;c.ki=ki;
+            return true;
+        }
+
+        private void AiFusionParts(Citizen c,ref int head,ref int body,ref int legs)
+        {
+            if(!AiFusionMode(c,out _,out var item))return;
+            if(item==null){head=380;body=381;legs=382;}
+            else if(item.template.id==PorataTwo){head=906;body=880;legs=881;}
+            else {head=383;body=384;legs=385;}
+        }
+    }
+}
+CS_NRO_AI_FUSION
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 54debc67e18146f39ddfcf9e56dc645b' > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiFusion.cs.meta
+
+
+# Fixed shared AI20 roster: native arena combat, authoritative seats and lifecycle.
+python3 - <<'PY_NRO_AI20_CUP'
+from pathlib import Path
+from hashlib import sha256
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+expected={'Main.cs': '87147dee2ae5cde85d42d05ccc09dffd4a917be929fe357942497a85d255fd16', 'NroCupRules.cs': '24ec4c347080c6803e1194e88e2efc30c2bbe39f858bcf0abe5334373da407cc', 'NroCupBridge.cs': '9d210108867a51569caae120fa1804b150220533f1539c40e9331b8f110ad881', 'NroCupUi.cs': '91b6c8cfb64df275ef70c9857ae396dd69a578b76190224b27665268d1ad296a', 'OfflineLivingDuel.cs': '9cd8e977437e059ab6697e636def6302d8e3e599a11cad8514dd497ac0b636aa'}
+for n,digest in expected.items():
+ p=g/n
+ if not p.is_file() or sha256(p.read_bytes()).hexdigest()!=digest:
+  raise SystemExit("NRO arena AI20: source mismatch "+n)
+def edit(n,a,b):
+ p=g/n
+ raw=p.read_bytes()
+ key=a.encode(); new=b.encode()
+ if raw.count(key)!=1:raise SystemExit("NRO arena AI20: ambiguous anchor in "+n+": "+repr(a))
+ p.write_bytes(raw.replace(key,new,1))
+edit("GameScr.cs","            NroCup.Poll();\n","")
+edit("LocalTraining.cs","            pendingMap = map;\n            pendingPosition = new Vector2Int(x, y);",
+     "            if (currentMap != null && currentMap.id != map.id) NroCup.OnArenaDeparture();\n            pendingMap = map;\n            pendingPosition = new Vector2Int(x, y);")
+edit("LocalTraining.cs","                    dungeons.AbortForRescue();\n                    pendingMap = LocalWorldCatalog.GetMap(0);",
+     "                    dungeons.AbortForRescue();\n                    NroCup.OnArenaDeparture();\n                    pendingMap = LocalWorldCatalog.GetMap(0);")
+edit("LocalTraining.cs","            // Keep Game1 intact if the save fails. Only switch screens after a complete flush.\n            FlushForTransferOrLifecycle();",
+     "            // Keep Game1 intact if either native or arena save fails.\n            if (!NroCup.BeforeReturnToTitle()) throw new global::System.IO.IOException(\"Chưa thể lưu trận Đại hội.\");\n            FlushForTransferOrLifecycle();")
+PY_NRO_AI20_CUP
+cat > Assets/Scripts/Assembly-CSharp/Game1/Main.cs <<'CS_NRO_AI20_CUP_Main_cs'
+using System;
+using System.Net.NetworkInformation;
+using System.Threading;
+using UnityEngine;
+
+namespace Game1
+{
+	public class Main : MonoBehaviour
+	{
+        private void Awake()
+        {
+            if (main != null)
+            {
+                Management.tab = TabType.Tab1;
+                Destroy(gameObject);
+                return;
+            }
+            DontDestroyOnLoad(gameObject);
+        }
+        public static Main main;
+
+		public static mGraphics g;
+
+		public static GameMidlet midlet;
+
+		public static string res = "res";
+
+		public static string mainThreadName;
+
+		public static bool started;
+
+		public static bool isIpod;
+
+		public static bool isIphone4;
+
+		public static bool isPC;
+
+		public static bool isWindowsPhone;
+
+		public static bool isIPhone;
+
+		public static bool IphoneVersionApp;
+
+		public static string IMEI;
+
+		public static int versionIp;
+
+		public static int numberQuit = 1;
+
+		public static int typeClient = 4;
+
+		public const sbyte PC_VERSION = 4;
+
+		public const sbyte IP_APPSTORE = 5;
+
+		public const sbyte WINDOWSPHONE = 6;
+
+		private int level;
+
+		public const sbyte IP_JB = 3;
+
+		private int updateCount;
+
+		private int paintCount;
+
+		private int count;
+
+		private int fps;
+
+		private int max;
+
+		private int up;
+
+		private int upmax;
+
+		private long timefps;
+
+		private long timeup;
+
+		private bool isRun;
+
+		public static int waitTick;
+
+		public static int f;
+
+		public static bool isResume;
+
+		public static bool isMiniApp = true;
+
+		public static bool isQuitApp;
+
+		private int pointerSampleFrame = -1;
+        private bool blockPointerUntilLift;
+        private int lifecycleSavedUpdate = -1;
+        private bool quitting;
+
+        internal void CancelInputForSaveOverlay()
+        {
+            blockPointerUntilLift = true;
+            GameCanvas.clearAllPointerEvent();
+            GameCanvas.isPointerMove = false;
+            GameCanvas.clearKeyHold();
+            GameCanvas.clearKeyPressed();
+            mScreen.keyTouch = -1;
+            mScreen.keyMouse = -1;
+            GameScr.gI().keyTouchSkill = -1;
+            LocalTraining.CancelDodgeInputForOverlay();
+        }
+
+        private void LateUpdate()
+        {
+            if (main != this) return;
+            OfflineLivingWorld.World?.TickWorld();
+            NroCup.Poll();
+            LocalTraining.FlushPendingCombatSave();
+        }
+
+        private void SaveOnLifecycle()
+        {
+            // A quit directly after a pause normally has no intervening world tick.
+            if (lifecycleSavedUpdate == updateCount && !LocalTraining.CombatSavePending) return;
+            try
+            {
+                LocalTraining.FlushForTransferOrLifecycle();
+                lifecycleSavedUpdate = updateCount;
+            }
+            catch (Exception error) { Debug.LogException(error); }
+        }
+
+		public static bool isCompactDevice = true;
+
+		private void Start()
+		{
+			if (started)
+			{
+				return;
+			}
+			if (Thread.CurrentThread.Name != "Main")
+			{
+				Thread.CurrentThread.Name = "Main";
+			}
+			mainThreadName = Thread.CurrentThread.Name;
+			isPC = Application.platform != RuntimePlatform.Android && Application.platform != RuntimePlatform.IPhonePlayer;
+			isIPhone = (IphoneVersionApp = Application.platform == RuntimePlatform.IPhonePlayer || Application.platform == RuntimePlatform.Android);
+			if (isIPhone)
+			{
+				isPC = false;
+			}
+			if (isIPhone)
+			{
+				isPC = false;
+			}
+			started = true;
+			if (isPC && !isIPhone)
+			{
+				level = Rms.loadRMSInt("levelScreenKN");
+				if (level == 1)
+				{
+					Screen.SetResolution(720, 320, fullscreen: false);
+				}
+				else
+				{
+					Screen.SetResolution(1024, 600, fullscreen: false);
+				}
+			}
+			else if (isIPhone)
+			{
+				Screen.fullScreen = true;
+				GameCanvas.isTouch = true;
+			}
+			ModFunc.GI().LoadGame();
+		}
+
+		private void SetInit()
+		{
+			base.enabled = true;
+		}
+
+		private void OnHideUnity(bool isGameShown)
+		{
+			if (!isGameShown)
+			{
+				Time.timeScale = 0f;
+			}
+			else
+			{
+				Time.timeScale = 1f;
+			}
+		}
+
+		private void OnGUI()
+		{
+			if (count < 10)
+			{
+				return;
+			}
+			if (fps == 0)
+			{
+				timefps = mSystem.currentTimeMillis();
+			}
+			else if (mSystem.currentTimeMillis() - timefps > 1000)
+			{
+				max = fps;
+				fps = 0;
+				timefps = mSystem.currentTimeMillis();
+			}
+			fps++;
+			checkInput();
+			Session_ME.update();
+			Session_ME2.update();
+			if (Management.tab == TabType.Tab1 && Event.current.type.Equals(EventType.Repaint) && paintCount <= updateCount)
+			{
+				if (GameMidlet.gameCanvas != null)
+				{
+					GameMidlet.gameCanvas.paint(g);
+				}
+				paintCount++;
+				if (g != null)
+				{
+					g.reset();
+				}
+			}
+		}
+
+		public void setsizeChange()
+		{
+			if (!isRun)
+			{
+				Screen.orientation = ScreenOrientation.AutoRotation;
+				Application.runInBackground = true;
+				base.useGUILayout = false;
+				isCompactDevice = detectCompactDevice();
+				if (main == null)
+				{
+					main = this;
+				}
+				isRun = true;
+				ScaleGUI.initScaleGUI();
+				if (isPC)
+				{
+					IMEI = SystemInfo.deviceUniqueIdentifier;
+				}
+				else
+				{
+					IMEI = GetMacAddress();
+				}
+				if (isPC && !isIPhone)
+				{
+					Screen.fullScreen = false;
+				}
+				if (isIPhone && !isPC)
+				{
+					Screen.fullScreen = true;
+				}
+				if (isPC)
+				{
+					typeClient = 4;
+				}
+				if (isWindowsPhone)
+				{
+					typeClient = 6;
+				}
+				if (isIPhone || IphoneVersionApp)
+				{
+					typeClient = 4;
+				}
+				if (iPhoneSettings.generation == iPhoneGeneration.iPodTouch4Gen)
+				{
+					isIpod = true;
+				}
+				if (iPhoneSettings.generation == iPhoneGeneration.iPhone4)
+				{
+					isIphone4 = true;
+				}
+				g = new mGraphics();
+				midlet = new GameMidlet();
+				TileMap.loadBg();
+				Paint.loadbg();
+				PopUp.loadBg();
+				GameScr.loadBg();
+				InfoMe.gI().loadCharId();
+				Panel.loadBg();
+				Menu.loadBg();
+				Key.mapKeyPC();
+				SoundMn.gI().loadSound(TileMap.mapID);
+				g.CreateLineMaterial();
+			}
+		}
+
+		public static void setBackupIcloud(string path)
+		{
+		}
+
+		public string GetMacAddress()
+		{
+			_ = string.Empty;
+			NetworkInterface[] allNetworkInterfaces = NetworkInterface.GetAllNetworkInterfaces();
+			for (int i = 0; i < allNetworkInterfaces.Length; i++)
+			{
+				PhysicalAddress physicalAddress = allNetworkInterfaces[i].GetPhysicalAddress();
+				if (physicalAddress.ToString() != string.Empty)
+				{
+					return physicalAddress.ToString();
+				}
+			}
+			return string.Empty;
+		}
+
+		public void doClearRMS()
+		{
+			if (isPC && Rms.loadRMSInt("lastZoomlevel") != mGraphics.zoomLevel)
+			{
+				Rms.saveRMSInt("lastZoomlevel", mGraphics.zoomLevel);
+				Rms.saveRMSInt("levelScreenKN", level);
+			}
+		}
+
+		public static void closeKeyBoard()
+		{
+			if (TouchScreenKeyboard.visible)
+			{
+				TField.kb.active = false;
+				TField.kb = null;
+			}
+		}
+
+		
+		private void FixedUpdate()
+		{
+			Rms.update();
+			count++;
+			if (count >= 10)
+			{
+				if (up == 0)
+				{
+					timeup = mSystem.currentTimeMillis();
+				}
+				else if (mSystem.currentTimeMillis() - timeup > 1000)
+				{
+					upmax = up;
+					up = 0;
+					timeup = mSystem.currentTimeMillis();
+				}
+				up++;
+				setsizeChange();
+				updateCount++;
+				ipKeyboard.update();
+				if (GameMidlet.gameCanvas != null && !NroPortableSaveMenu.BlocksGameplay)
+				{
+					GameMidlet.gameCanvas.update();
+				}
+				Image.update();
+				DataInputStream.update();
+				f++;
+				if (f > 8)
+				{
+					f = 0;
+				}
+			}
+		}
+
+        internal void checkInput()
+        {
+            if (Management.tab != TabType.Tab1 || GameMidlet.gameCanvas == null) return;
+            bool overlay = NroPortableSaveMenu.BlocksGameplay;
+            if (pointerSampleFrame != Time.frameCount)
+            {
+                pointerSampleFrame = Time.frameCount;
+                if (overlay || (Input.GetMouseButtonDown(0) && NroPortableSaveMenu.OwnsPointer(Input.mousePosition)))
+                    CancelInputForSaveOverlay();
+                if (blockPointerUntilLift)
+                {
+                    // Discard the matching release instead of forwarding it as a new game tap.
+                    if (!overlay && !Input.GetMouseButton(0) && !Input.GetMouseButtonUp(0)
+                        && Input.touchCount == 0)
+                        blockPointerUntilLift = false;
+                }
+                else
+                {
+                    LocalTraining.ExtraDodgeTouch();
+                    PollGameplayPointer();
+                }
+            }
+            if (overlay) return;
+			if (Input.anyKeyDown && Event.current.type == EventType.KeyDown)
+			{
+				int num = MyKeyMap.map(Event.current.keyCode);
+				if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
+				{
+					switch (Event.current.keyCode)
+					{
+					case KeyCode.Alpha2:
+						num = 64;
+						break;
+					case KeyCode.Minus:
+						num = 95;
+						break;
+					}
+				}
+				if (num != 0)
+				{
+					GameMidlet.gameCanvas.keyPressedz(num);
+				}
+			}
+			if (Event.current.type == EventType.KeyUp)
+			{
+				int num2 = MyKeyMap.map(Event.current.keyCode);
+				if (num2 != 0)
+				{
+					GameMidlet.gameCanvas.keyReleasedz(num2);
+				}
+			}
+        }
+
+        private void PollGameplayPointer()
+        {
+            var position = Input.mousePosition;
+            int x = (int)(position.x / mGraphics.zoomLevel);
+            int y = (int)((Screen.height - position.y) / mGraphics.zoomLevel) + mGraphics.addYWhenOpenKeyBoard;
+            if (Input.GetMouseButtonDown(0)) GameMidlet.gameCanvas.pointerPressed(x, y);
+            if (Input.GetMouseButton(0)) GameMidlet.gameCanvas.pointerDragged(x, y);
+            if (Input.GetMouseButtonUp(0)) GameMidlet.gameCanvas.pointerReleased(x, y);
+            if (isPC)
+            {
+                GameMidlet.gameCanvas.scrollMouse((int)(Input.GetAxis("Mouse ScrollWheel") * 10f));
+                GameMidlet.gameCanvas.pointerMouse(x, (Screen.height - (int)position.y) / mGraphics.zoomLevel);
+            }
+        }
+
+		private void OnApplicationQuit()
+		{
+            if (quitting || (main != null && main != this)) return;
+            quitting = true;
+            NroCup.SetForeground(false);
+            OfflineLivingWorld.World?.SuspendWorld();
+            NroCup.FlushLifecycle();
+            SaveOnLifecycle();
+			GameCanvas.bRun = false;
+			Session_ME.gI().close();
+			Session_ME2.gI().close();
+			if (isPC)
+			{
+				Application.Quit();
+			}
+		}
+
+		private void OnApplicationPause(bool paused)
+		{
+            if (main != null && main != this) return;
+            if (paused)
+            {
+                if (GameMidlet.gameCanvas != null) CancelInputForSaveOverlay();
+                NroCup.SetForeground(false);
+                OfflineLivingWorld.World?.SuspendWorld();
+                NroCup.FlushLifecycle();
+                SaveOnLifecycle();
+            }
+            else { lifecycleSavedUpdate = -1; OfflineLivingWorld.World?.ResumeWorld(); NroCup.SetForeground(true); }
+			isResume = false;
+			if (paused)
+			{
+				if (!LocalTraining.Enabled && GameCanvas.isWaiting())
+				{
+					isQuitApp = true;
+				}
+			}
+			else
+			{
+				isResume = true;
+			}
+			if (TouchScreenKeyboard.visible)
+			{
+				TField.kb.active = false;
+				TField.kb = null;
+			}
+			if (isQuitApp)
+			{
+				Application.Quit();
+			}
+		}
+
+		public static void exit()
+		{
+            if (LocalTraining.Enabled && !isPC)
+            {
+                try { LocalTraining.SaveAndReturnToTitle(); }
+                catch (Exception error)
+                {
+                    Debug.LogException(error);
+                    GameCanvas.bRun = true;
+                    GameCanvas.startOKDlg("Chưa lưu được nhân vật. Hãy thử lại trước khi thoát.");
+                }
+                return;
+            }
+            if (main != null) main.OnApplicationQuit();
+            else if (isPC) Application.Quit();
+		}
+
+		public static bool detectCompactDevice()
+		{
+			if (iPhoneSettings.generation != iPhoneGeneration.iPhone && iPhoneSettings.generation != iPhoneGeneration.iPhone3G && iPhoneSettings.generation != iPhoneGeneration.iPodTouch1Gen)
+			{
+				return iPhoneSettings.generation != iPhoneGeneration.iPodTouch2Gen;
+			}
+			return false;
+		}
+
+		public static bool checkCanSendSMS()
+		{
+			if (iPhoneSettings.generation != iPhoneGeneration.iPhone3GS && iPhoneSettings.generation != iPhoneGeneration.iPhone4)
+			{
+				return iPhoneSettings.generation > iPhoneGeneration.iPodTouch4Gen;
+			}
+			return true;
+		}
+	}
+}
+CS_NRO_AI20_CUP_Main_cs
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupRules.cs <<'CS_NRO_AI20_CUP_NroCupRules_cs'
+using System;
+using System.Collections.Generic;
+using M=global::System.Math;
+
+namespace Game1
+{
+    internal static partial class NroCup
+    {
+        internal const int SeasonDays=7, Exchanges=9, MaxLosses=3;
+        internal const string PlayerId="player";
+        internal const int SessionMs=3600000, BoutMs=45000, ExchangeMs=5000;
+        private const int MaxRoster=21, CombatStepMs=80;
+        internal const int HumanMoveMs=650, ArenaWidth=960;
+        internal const int MaxUndelivered=96;
+        private const long Hour=TimeSpan.TicksPerHour;
+        private const long DayTicks=TimeSpan.TicksPerDay;
+        [Serializable] public sealed class Fighter
+        {
+            // Legacy bracket fields retained for reading prior save records.
+            public string id,name; public long power; public int look,body,leg,wins,margin,seed,training;
+        }
+        [Serializable] public sealed class Match
+        {
+            public int a=-1,b=-1,winner=-1,scoreA,scoreB,played,seed;
+            public bool walkover,draw;
+            // Actual combat snapshots use the same kit/state as world AI. Arena
+            // HP, KI and cooldown clocks don't write to their world equivalents.
+            public Ai20Fighter left,right;
+            public int combatAt,moveAxis,moveUntil,skillIntent=-1;
+            public int pendingLeft=-1,pendingRight=-1,leftCue,leftImpact,rightCue,rightImpact;
+            public long leftEntropy,rightEntropy;
+            public bool dodgeIntent;
+            public int[] attacksA=new int[Exchanges],attacksB=new int[Exchanges],hpA=new int[Exchanges],hpB=new int[Exchanges];
+        }
+        [Serializable] public sealed class Honor { public int season,points; public string id,name; }
+        [Serializable] public sealed class SeasonRow { public string id,name; public int points,wins,bonus,days; }
+        [Serializable] public sealed class RankedReceipt
+        {
+            public long ordinal;
+            public int map,rankA,rankB;
+            public string a,b,winner;
+        }
+        [Serializable] public sealed class State
+        {
+            public int version,firstDay,season,day,rank,lastPayDay=-1,lastPayRank,lastPayAmount;
+            public long pending;
+            public bool joined,hasPlayed; // v1 import markers, not used to qualify ladder play
+            public string lastNotice;
+            public Fighter[] entrants;
+            public Match[] matches;
+            public Honor[] history=new Honor[0];
+            public SeasonRow[] ledger=new SeasonRow[0];
+            public int[] ladder;
+            public int losses,completed,serial,drawMask,snapshotDay=-1;
+            public long highTicks,deadline;
+            public bool active;
+            public string owner;
+            public bool running,queuedDefense;
+            public int liveMs,boutStartMs,boutKind,sessionNo,sessionDay,boutSerial,previousA=-1,previousB=-1;
+            public int queued=-1,queueWait,choice=-1,playerInputs;
+            public int arenaMap=129;
+            public int[] remote=new int[0];
+            public long officialSerial;
+            public RankedReceipt receipt;
+            public RankedReceipt[] outbox=new RankedReceipt[0];
+        }
+        internal static int DayKey(DateTime utc) => (int)((utc.Ticks+7L*Hour)/DayTicks);
+        internal static DateTime CutoffUtc(int day) => new DateTime(day*DayTicks+13L*Hour,DateTimeKind.Utc);
+        internal static int RewardForRank(int rank) => rank==1?300:rank>=2&&rank<=5?100:rank>=6&&rank<=10?50:0;
+        internal static bool ClockAllowed(State s,DateTime utc) => s!=null && DayKey(utc)>=s.day && utc.Ticks>=s.highTicks;
+        internal static int IndexMine(State s)=>s?.entrants==null?-1:Array.FindIndex(s.entrants,f=>f!=null&&f.id==PlayerId);
+        internal static int[] StandingOrder(State s)=>s?.ladder==null?new int[0]:(int[])s.ladder.Clone();
+        static int Mix(int seed,int n,int salt)
+        {
+            unchecked{
+                uint u=(uint)seed+0x9e3779b9u*(uint)(n+1)+(uint)salt*0x85ebca6bu;
+                u=(u^(u>>16))*0x21f0aaadu;u=(u^(u>>15))*0x735a2d97u;return (int)((u^(u>>15))&0x7fffffff);
+            }
+        }
+        static int Hash(string id)
+        {
+            unchecked{uint h=2166136261u;foreach(char c in id)h=(h^c)*16777619u;return (int)(h&0x7fffffff);}
+        }
+        static SeasonRow Row(State s,string id,string name)
+        {
+            foreach(var r in s.ledger)if(r.id==id){r.name=name;return r;}
+            var entry=new SeasonRow{id=id,name=name};
+            Array.Resize(ref s.ledger,s.ledger.Length+1);s.ledger[s.ledger.Length-1]=entry;return entry;
+        }
+        static List<Fighter> Unique(Fighter[] roster)
+        {
+            var all=new List<Fighter>();
+            if(roster==null)return all;
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var f in roster)if(f!=null&&!string.IsNullOrEmpty(f.id)&&seen.Add(f.id))all.Add(f);
+            all.Sort((a,b)=>{
+                if(a.id==PlayerId)return b.id==PlayerId?0:-1;if(b.id==PlayerId)return 1;
+                return string.CompareOrdinal(a.id,b.id);
+            });
+            if(all.Count>MaxRoster)all.RemoveRange(MaxRoster,all.Count-MaxRoster);
+            return all;
+        }
+        internal static bool RosterReady(Fighter[] roster)
+        {
+            var all=Unique(roster);if(all.Count!=MaxRoster||all[0].id!=PlayerId)return false;
+            for(int i=0;i<20;i++)if(!all.Exists(f=>f.id=="wanderer-"+i))return false;
+            return true;
+        }
+        static void Refresh(State s,Fighter[] roster,bool first)
+        {
+            var all=Unique(roster);
+            if(first){
+                s.entrants=new Fighter[all.Count];
+                s.ladder=new int[all.Count];
+                for(int i=0;i<all.Count;i++){s.entrants[i]=new Fighter{id=all[i].id};s.ladder[i]=i;}
+            }
+            foreach(var f in s.entrants){
+                var raw=all.Find(a=>a.id==f.id);
+                if(raw==null)continue; // keep identities/positions even if a later catalog omits one
+                var r=Row(s,raw.id,raw.name);
+                f.name=string.IsNullOrWhiteSpace(raw.name)?raw.id:raw.name;
+                f.training=f.id==PlayerId?0:r.bonus;f.power=(long)M.Min((100m+f.training)*M.Max(1L,raw.power)/100m,long.MaxValue);
+                f.look=raw.look;f.body=raw.body;f.leg=raw.leg;f.seed=Hash(f.id);
+            }
+        }
+        static void Rank(State s){s.rank=Array.IndexOf(s.ladder,IndexMine(s))+1;}
+        static void Promote(State s,int winner,int loser)
+        {
+            int a=Array.IndexOf(s.ladder,winner),b=Array.IndexOf(s.ladder,loser);
+            if(a>b&&b>=0){s.ladder[a]=loser;s.ladder[b]=winner;}
+        }
+        internal static State Create(DateTime utc,Fighter[] roster) => CreateCore(utc,roster);
+        static State CreateCore(DateTime utc,Fighter[] roster)
+        {
+            if(!RosterReady(roster))return null;
+            int day=DayKey(utc);
+            var s=new State{version=4,firstDay=day,day=day,season=1,highTicks=utc.Ticks};
+            Refresh(s,roster,true);
+            Array.Sort(s.ladder,(x,y)=>{
+                if(x==0)return y==0?0:1;if(y==0)return -1;
+                int c=s.entrants[y].power.CompareTo(s.entrants[x].power);
+                return c!=0?c:string.CompareOrdinal(s.entrants[x].id,s.entrants[y].id);
+            });
+            ResetRing(s);
+            Rank(s);
+            // An already-past cutoff for a new profile is not an opportunity to invent a reward.
+            if(utc>=CutoffUtc(day))s.snapshotDay=day;
+            return s;
+        }
+        static void ResetRing(State s)
+        {
+            s.matches=new[]{new Match(),new Match()};
+            s.running=false;s.boutKind=0;s.liveMs=s.boutStartMs=s.boutSerial=0;
+            s.previousA=s.previousB=s.queued=s.choice=-1;
+            s.queueWait=s.playerInputs=0;s.queuedDefense=false;s.remote=new int[0];
+        }
+        internal static bool CanChallenge(int challengerRank,int targetRank)
+            =>challengerRank>targetRank&&targetRank>0&&challengerRank-targetRank<=(challengerRank<=15?2:3);
+        static int Place(State s,int entrant)=>Array.IndexOf(s.ladder,entrant)+1;
+        static bool Eligible(State s,int rival,bool defense)
+        {
+            if(rival<0||rival>=s.entrants.Length||(s.drawMask&(1<<rival))!=0||!ReadyForArena(s,rival))return false;
+            int other=Place(s,rival);
+            return defense?s.rank==1&&CanChallenge(other,1):CanChallenge(s.rank,other);
+        }
+        internal static int[] Available(State s,bool defense=false)
+        {
+            if(s==null||!s.running||s.active||s.queued>=0||s.losses>=MaxLosses)return new int[0];
+            var found=new List<int>(3);
+            for(int i=0;i<s.ladder.Length;i++)if(Eligible(s,s.ladder[i],defense))found.Add(s.ladder[i]);
+            if(!defense)found.Reverse();
+            return found.ToArray();
+        }
+        internal static bool StartLive(State s,DateTime utc)
+        {
+            if(!ClockAllowed(s,utc)||s.running||s.active)return false;
+            if(s.outbox!=null&&s.outbox.Length>MaxUndelivered-SessionMs/BoutMs){
+                s.lastNotice="Đang đồng bộ kết quả Đại hội trước. Hãy thử lại.";return false;
+            }
+            ResetRing(s);s.running=true;s.highTicks=utc.Ticks;
+            if(s.sessionNo<int.MaxValue)s.sessionNo++;s.sessionDay=s.day;
+            s.lastNotice="Đã mở đài trực tiếp · 60 phút.";
+            BuildRemote(s);StartAi(s);
+            return s.running;
+        }
+        static void BuildRemote(State s)
+        {
+            var queue=new int[s.entrants.Length-1];int n=0,me=IndexMine(s);
+            for(int i=s.ladder.Length-1;i>=0;i--)if(s.ladder[i]!=me)queue[n++]=s.ladder[i];
+            s.remote=queue;
+        }
+        static void Rotate(State s,int entrant)
+        {
+            int old=Array.IndexOf(s.remote,entrant);
+            if(old<0||old==s.remote.Length-1)return;
+            Array.Copy(s.remote,old+1,s.remote,old,s.remote.Length-old-1);
+            s.remote[s.remote.Length-1]=entrant;
+        }
+        static int EligibleTarget(State s,int a,int skipA,int skipB)
+        {
+            int ap=Place(s,a),cap=ap<=15?2:3,me=IndexMine(s);
+            if(!ReadyForArena(s,a))return -1;
+            for(int delta=1;delta<=cap&&delta<ap;delta++){
+                int b=s.ladder[ap-1-delta];
+                if(b==me||b==skipA||b==skipB||!ReadyForArena(s,b))continue;
+                if((a==s.previousA&&b==s.previousB)||(a==s.previousB&&b==s.previousA))continue;
+                return b;
+            }
+            return -1;
+        }
+        internal static int VisibleWaiter(State s)
+        {
+            if(s==null||!s.running||s.remote==null)return -1;
+            var m=s.matches[s.boutKind==2?0:1];
+            for(int i=0;i<s.remote.Length;i++){
+                int a=s.remote[i];
+                if(a!=m.a&&a!=m.b&&EligibleTarget(s,a,m.a,m.b)>=0)return a;
+            }
+            return -1;
+        }
+        internal static int QueuedRemoteCount(State s)
+        {
+            if(s==null||!s.running||s.remote==null)return 0;
+            var m=s.matches[s.boutKind==2?0:1];
+            int n=s.remote.Length-(Array.IndexOf(s.remote,m.a)>=0?1:0)-(Array.IndexOf(s.remote,m.b)>=0?1:0);
+            return M.Max(0,n-(VisibleWaiter(s)>=0?1:0));
+        }
+        static bool ReadyForArena(State s,int index)
+        {
+            if(index<0||index>=s.entrants.Length)return false;
+            string id=s.entrants[index].id;
+            return id==PlayerId||OfflineLivingWorld.World?.CanArenaFight(id)==true;
+        }
+        static bool InitNative(State s,Match m,int elapsed=0)
+        {
+            if(m.a<0||m.b<0||m.a==m.b||m.a>=s.entrants.Length||m.b>=s.entrants.Length||!ReadyForArena(s,m.a)||!ReadyForArena(s,m.b))return false;
+            m.left=Ai20Combat.Load(s.entrants[m.a].id,elapsed);
+            m.right=Ai20Combat.Load(s.entrants[m.b].id,elapsed);
+            if(m.left==null||m.right==null||m.left.maxHp<1||m.right.maxHp<1||m.left.hp<1||m.right.hp<1||m.left.skills==null||m.left.skills.Length==0||m.right.skills==null||m.right.skills.Length==0)return false;
+            // A good prior season teaches quicker decisions, not free HP, damage or KI.
+            if(m.left.id!=PlayerId)m.left.tier=M.Min(4,m.left.tier+(s.entrants[m.a].training>=75?2:s.entrants[m.a].training>=15?1:0));
+            if(m.right.id!=PlayerId)m.right.tier=M.Min(4,m.right.tier+(s.entrants[m.b].training>=75?2:s.entrants[m.b].training>=15?1:0));
+            m.combatAt=elapsed;
+            m.left.x=410;m.left.y=0;m.right.x=550;m.right.y=0;
+            return true;
+        }
+        static void StartAi(State s)
+        {
+            if(s.remote==null||s.remote.Length!=s.entrants.Length-1)BuildRemote(s);
+            int count=s.remote.Length;
+            for(int i=0;i<count;i++){
+                int a=s.remote[i],b=EligibleTarget(s,a,-1,-1);
+                if(b<0)continue;
+                var m=new Match{a=a,b=b,seed=Mix(s.day^s.sessionNo,s.boutSerial,Hash(s.entrants[a].id)^Hash(s.entrants[b].id))};
+                if(!InitNative(s,m))continue;
+                s.boutKind=1;s.boutStartMs=s.liveMs;s.matches[1]=m;s.previousA=a;s.previousB=b;
+                Rotate(s,a);Rotate(s,b);
+                if(s.queued>=0)s.queueWait=1;
+                return;
+            }
+            // An unavailable native kit doesn't manufacture fights, tokens or results.
+            s.running=false;s.boutKind=0;s.queued=-1;s.queueWait=0;s.queuedDefense=false;
+            s.lastNotice="Chưa tải đủ bộ kỹ năng của võ sĩ. Hãy mở lại Đại hội.";
+        }
+        internal static bool Queue(State s,int rival,bool defense,DateTime utc)
+        {
+            if(!ClockAllowed(s,utc)||Array.IndexOf(Available(s,defense),rival)<0)return false;
+            s.queued=rival;s.queueWait=1;s.queuedDefense=defense;
+            s.highTicks=utc.Ticks;
+            s.lastNotice="Đã ghi danh. Chờ cặp trên đấu xong.";
+            return true;
+        }
+        internal static bool Withdraw(State s,DateTime utc)
+        {
+            if(!ClockAllowed(s,utc)||s.queued<0)return false;
+            s.queued=-1;s.queueWait=0;s.queuedDefense=false;s.highTicks=utc.Ticks;
+            s.lastNotice="Đã rời hàng chờ. Không mất lượt.";
+            return true;
+        }
+        static bool BeginPlayer(State s,int rival,string session)
+        {
+            int no=s.serial<int.MaxValue?s.serial+1:s.serial;
+            var m=new Match{a=IndexMine(s),b=rival,seed=Mix(s.day,no,Hash(s.entrants[rival].id))};
+            if(!InitNative(s,m))return false;
+            s.serial=no;s.matches[0]=m;
+            s.boutKind=2;s.boutStartMs=s.liveMs;
+            s.active=true;s.owner=session;s.choice=-1;s.playerInputs=0;
+            s.lastNotice="Đến lượt của bạn: "+s.entrants[rival].name+".";
+            return true;
+        }
+        static bool Ended(Match m)=>m.winner>=0||m.draw||m.walkover;
+        static int Outcome(int a,int b)=>a==b?0:((a+1)%3==b?1:-1);
+        static int Hit(int move,int outcome,int edge,int noise)
+            =>M.Max(1,(move==2?8:move==1?15:12)+(outcome>0?10:outcome<0?-8:0)+edge+noise);
+        static void LegacyStep(State s,Match m,int a,int b)
+        {
+            int i=m.played;int result=Outcome(a,b);
+            double ratio=M.Log10((double)s.entrants[m.a].power)-M.Log10((double)s.entrants[m.b].power);
+            int edge=(int)M.Round(M.Max(-6.0,M.Min(6.0,2.0*ratio)))+
+                M.Min(6,s.entrants[m.a].training/10)-M.Min(6,s.entrants[m.b].training/10);
+            int da=Hit(a,result,edge,Mix(m.seed,i,19)%5-2),db=Hit(b,-result,-edge,Mix(m.seed,i,23)%5-2);
+            if(result>0&&a==2)db=0;if(result<0&&b==2)da=0;
+            m.attacksA[i]=a;m.attacksB[i]=b;
+            m.scoreA=M.Min(100,m.scoreA+da);m.scoreB=M.Min(100,m.scoreB+db);
+            m.hpA[i]=100-m.scoreB;m.hpB[i]=100-m.scoreA;
+            m.played++;
+            if(m.scoreA>=100||m.scoreB>=100||m.played>=Exchanges){
+                if(m.scoreA!=m.scoreB)m.winner=m.scoreA>m.scoreB?m.a:m.b;
+                else m.winner=da!=db?(da>db?m.a:m.b):(s.entrants[m.a].seed<s.entrants[m.b].seed?m.a:m.b);
+            }
+        }
+        internal static Ai20Fighter NativeFighter(Match m,bool first)=>m==null?null:first?m.left:m.right;
+        static Ai20Skill NativeSkill(Ai20Fighter c,int id)
+        {
+            if(c?.skills==null)return null;
+            for(int i=0;i<c.skills.Length;i++)if(c.skills[i]!=null&&c.skills[i].id==id)return c.skills[i];
+            return null;
+        }
+        static bool PlayerAction(State s,DateTime utc,string owner,out Match m)
+        {
+            m=null;if(!ClockAllowed(s,utc)||!s.active||s.boutKind!=2||s.owner!=owner)return false;
+            m=s.matches[0];
+            return !Ended(m)&&m.left!=null&&m.right!=null&&m.left.hp>0&&m.right.hp>0;
+        }
+        internal static bool PlayRound(State s,int nativeId,DateTime utc,string owner)
+        {
+            if(!PlayerAction(s,utc,owner,out var m)||nativeId<0||m.skillIntent>=0)return false;
+            var opt=NativeSkill(m.left,nativeId);
+            if(m.pendingLeft>=0||!Ai20Combat.Ready(m.left,opt,s.liveMs-s.boutStartMs))return false;
+            m.skillIntent=nativeId;s.lastNotice="";return true;
+        }
+        internal static bool MoveIntent(State s,int direction,DateTime utc,string owner)
+        {
+            if(direction<-1||direction>1||!PlayerAction(s,utc,owner,out var m))return false;
+            m.moveAxis=direction;m.moveUntil=s.liveMs-s.boutStartMs+HumanMoveMs;
+            return true;
+        }
+        internal static bool DodgeIntent(State s,DateTime utc,string owner)
+        {
+            if(!PlayerAction(s,utc,owner,out var m)||m.dodgeIntent)return false;
+            m.dodgeIntent=true;return true;
+        }
+        static void Footwork(Ai20Fighter unit,Ai20Fighter rival,int dir,int stride,long now)
+        {
+            if(unit==null||rival==null||unit.stunUntil>now||unit.hp<=0||dir==0)return;
+            int next=M.Max(40,M.Min(ArenaWidth-40,unit.x+dir*stride));
+            if(M.Sign(rival.x-unit.x)==dir&&M.Abs(rival.x-next)<20)next=rival.x-dir*20;
+            unit.x=M.Max(40,M.Min(ArenaWidth-40,next));
+        }
+        static int Tactic(Ai20Fighter self,Ai20Fighter enemy,long now,bool casting)
+        {
+            if(casting||self.stunUntil>now)return 0;
+            int distance=M.Abs(enemy.x-self.x),direction=enemy.x>=self.x?1:-1,knownRange=0;
+            for(int i=0;i<self.skills.Length;i++){
+                var skill=self.skills[i];
+                if(!Ai20Combat.Support(skill.id)&&Ai20Combat.Ready(self,skill,now))knownRange=M.Max(knownRange,skill.dx);
+            }
+            int optimal=M.Max(42,M.Min(270,knownRange>0?knownRange:self.range));
+            if(distance>optimal+12)return direction;
+            if(distance<optimal-37&&(self.tier>1||self.hp<self.maxHp/4))return -direction;
+            return 0;
+        }
+        static int Windup(Ai20Skill sk)
+        {
+            if(Ai20Combat.Support(sk.id))return 240;
+            if(sk.id==20||sk.id==22||sk.id==10)return 1120;
+            return sk.dx>90?720:400;
+        }
+        static void WindUp(Match m,bool left,int skill,int clock,uint roll)
+        {
+            var a=left?m.left:m.right;
+            var sk=NativeSkill(a,skill);
+            if(!Ai20Combat.Ready(a,sk,clock))return;
+            int impact=clock+Windup(sk);
+            if(left){
+                m.pendingLeft=skill;m.leftCue=clock;m.leftImpact=impact;m.leftEntropy=roll;
+            }else{
+                m.pendingRight=skill;m.rightCue=clock;m.rightImpact=impact;m.rightEntropy=roll;
+            }
+        }
+        static void Impact(State s,Match m,bool left,int clock,bool human)
+        {
+            int skill=left?m.pendingLeft:m.pendingRight;
+            if(skill<0||clock<(left?m.leftImpact:m.rightImpact))return;
+            var source=left?m.left:m.right;var target=left?m.right:m.left;
+            uint entropy=(uint)(left?m.leftEntropy:m.rightEntropy);
+            if(left)m.pendingLeft=-1;else m.pendingRight=-1;
+            if(source.hp<=0||target.hp<=0)return;
+            if(Ai20Combat.TryCast(source,target,skill,clock,entropy,out _)){
+                if(left&&human){s.playerInputs++;s.lastNotice="";}
+            }else if(left&&human)s.lastNotice="Đòn bị ngắt, thiếu KI hoặc mục tiêu ngoài tầm.";
+        }
+        static void CombatStep(State s,Match m,int clock,bool human)
+        {
+            var a=m.left;var b=m.right;
+            if(a==null||b==null||a.hp<=0||b.hp<=0)return;
+            var n=clock/CombatStepMs;
+            uint ra=(uint)Mix(m.seed,n,17),rb=(uint)Mix(m.seed,n,39);
+            int leftMove=human?(m.moveUntil>=clock?m.moveAxis:0):Tactic(a,b,clock,m.pendingLeft>=0);
+            Footwork(a,b,leftMove,10,clock);Footwork(b,a,Tactic(b,a,clock,m.pendingRight>=0),9,clock);
+
+            // AI can react to an already visible wind-up, not to the human's
+            // uncommitted action. Shared tier delay/miss logic decides if it evades.
+            if(!human&&m.pendingRight>=0&&!Ai20Combat.Support(m.pendingRight)&&
+                Ai20Combat.ReactToWarning(a,2L*m.rightCue+1,m.rightCue,m.rightImpact,clock,ra))
+                Footwork(a,b,a.x<b.x?-1:1,56,clock);
+            if(m.pendingLeft>=0&&!Ai20Combat.Support(m.pendingLeft)&&
+                Ai20Combat.ReactToWarning(b,2L*m.leftCue,m.leftCue,m.leftImpact,clock,rb))
+                Footwork(b,a,b.x<a.x?-1:1,56,clock);
+            if(human&&m.dodgeIntent){
+                m.dodgeIntent=false;
+                int direction=leftMove!=0?leftMove:a.x<b.x?-1:1;
+                if(Ai20Combat.TryDodge(a,direction,clock)){
+                    Footwork(a,b,direction,56,clock);s.playerInputs++;
+                }
+            }
+            if((n&1)==0){Impact(s,m,true,clock,human);Impact(s,m,false,clock,human);}
+            else{Impact(s,m,false,clock,human);Impact(s,m,true,clock,human);}
+            if(a.hp<=0||b.hp<=0)return;
+            if(m.pendingRight<0)WindUp(m,false,Ai20Combat.Decide(b,a,clock,rb),clock,rb);
+            if(m.pendingLeft<0){
+                int sa=human?m.skillIntent:Ai20Combat.Decide(a,b,clock,ra);
+                if(sa>=0)WindUp(m,true,sa,clock,ra);
+                if(human)m.skillIntent=-1;
+            }
+        }
+        internal static int WindupSkill(Match m,bool first)=>m==null?-1:first?m.pendingLeft:m.pendingRight;
+        internal sealed class NativePractice
+        {
+            internal const int Limit=20000;
+            readonly Match match;
+            readonly State input=new State();
+            internal int Clock{get;private set;}
+            internal bool Finished=>Ended(match);
+            internal bool Won=>match.winner==0;
+            internal bool Tie=>match.draw;
+            internal Ai20Fighter Player=>match.left;
+            internal Ai20Fighter Rival=>match.right;
+            internal int PlayerWindup=>match.pendingLeft;
+            internal int RivalWindup=>match.pendingRight;
+            internal string Notice=>input.lastNotice;
+            internal static NativePractice Open(string rival)
+            {
+                if(string.IsNullOrEmpty(rival)||rival==PlayerId||OfflineLivingWorld.World?.CanArenaFight(rival)!=true)return null;
+                var a=Ai20Combat.Load(PlayerId);var b=Ai20Combat.Load(rival);
+                if(a?.skills==null||b?.skills==null||a.hp<=0||b.hp<=0)return null;
+                return new NativePractice(a,b);
+            }
+            NativePractice(Ai20Fighter a,Ai20Fighter b)
+            {
+                match=new Match{a=0,b=1,left=a,right=b,seed=Mix(Hash(b.id),Environment.TickCount,75)};
+                a.x=408;a.y=0;b.x=552;b.y=0;
+            }
+            internal void Step(int ms)
+            {
+                if(Finished||ms<=0||ms>250)return;
+                Clock=M.Min(Limit,Clock+ms);
+                while(match.combatAt+CombatStepMs<=Clock&&!Finished){
+                    match.combatAt+=CombatStepMs;CombatStep(input,match,match.combatAt,true);
+                    if(Player.hp<=0||Rival.hp<=0)Verdict(match);
+                }
+                if(!Finished&&Clock>=Limit)Verdict(match);
+            }
+            internal bool Use(int id)
+            {
+                if(Finished||match.pendingLeft>=0||match.skillIntent>=0||!Ai20Combat.Ready(Player,NativeSkill(Player,id),Clock))return false;
+                match.skillIntent=id;input.lastNotice="";return true;
+            }
+            internal void Move(int direction)
+            {
+                if(Finished)return;
+                match.moveAxis=M.Max(-1,M.Min(1,direction));match.moveUntil=Clock+HumanMoveMs;
+            }
+            internal void Dodge(){if(!Finished)match.dodgeIntent=true;}
+        }
+        static void Verdict(Match m)
+        {
+            if(Ended(m))return;
+            if(m.left==null||m.right==null){m.draw=true;return;}
+            // Time-limited result compares the exact remaining HP fraction, not
+            // gear tier, NPC personality seed, percentage rounding or a random draw.
+            decimal a=(decimal)M.Max(0L,m.left.hp)/M.Max(1L,m.left.maxHp);
+            decimal b=(decimal)M.Max(0L,m.right.hp)/M.Max(1L,m.right.maxHp);
+            if(a==b)m.draw=true;else m.winner=a>b?m.a:m.b;
+        }
+        static void RememberResult(State s,Match m)
+        {
+            if(m.walkover||(!m.draw&&m.winner<0))return;
+            if(s.officialSerial>=long.MaxValue-1)return;
+            s.receipt=new RankedReceipt{ordinal=++s.officialSerial,map=s.arenaMap,
+                a=s.entrants[m.a].id,b=s.entrants[m.b].id,winner=m.draw?null:s.entrants[m.winner].id,
+                rankA=Place(s,m.a),rankB=Place(s,m.b)};
+            // A complete hour has at most 80 outcomes; even if the shared world were
+            // temporarily unavailable, its durable order can be delivered later.
+            if(s.outbox==null)s.outbox=new RankedReceipt[0];
+            if(s.outbox.Length<MaxUndelivered){
+                Array.Resize(ref s.outbox,s.outbox.Length+1);s.outbox[s.outbox.Length-1]=s.receipt;
+            }
+        }
+        static void ResolvePlayer(State s,DateTime utc)
+        {
+            if(!s.active)return; // abandoned earlier; leave old result on the board until the bell
+            if(s.playerInputs==0){Forfeit(s,utc,"Hết 45 giây không ra đòn");return;}
+            var m=s.matches[0];Verdict(m);int oldRank=s.rank;
+            s.completed=M.Min(1000000,s.completed+1);s.active=false;s.owner=null;s.deadline=0;
+            if(m.draw){
+                s.drawMask|=1<<m.b;
+                s.lastNotice="Hòa: không đổi hạng hoặc lượt thua. Đổi đối thủ hôm nay.";
+            }else if(m.winner==m.a){
+                Promote(s,m.a,m.b);Rank(s);
+                s.entrants[m.a].wins=M.Min(1000000,s.entrants[m.a].wins+1);
+                s.lastNotice=s.rank<oldRank?"Thắng, lên #"+s.rank+".":"Thắng, giữ #"+s.rank+".";
+            }else{
+                Lose(s,m);s.lastNotice="Thua · "+s.losses+"/"+MaxLosses+" hôm nay · hạng #"+s.rank+".";
+            }
+            RememberResult(s,m);
+        }
+        static void ResolveAi(State s)
+        {
+            var m=s.matches[1];Verdict(m);if(m.winner<0){RememberResult(s,m);return;}
+            int loser=m.winner==m.a?m.b:m.a;
+            s.entrants[m.winner].wins=M.Min(1000000,s.entrants[m.winner].wins+1);
+            Promote(s,m.winner,loser);Rank(s);RememberResult(s,m);
+        }
+        static void AdvanceRing(State s,int elapsed,DateTime end,string owner,bool present)
+        {
+            while(s.running&&elapsed>0){
+                int old=s.liveMs-s.boutStartMs;
+                int advance=M.Min(M.Min(elapsed,BoutMs-old),SessionMs-s.liveMs);
+                if(advance<=0)break;
+                int next=old+advance;
+                var m=s.matches[s.boutKind==2?0:1];
+                if(s.boutKind==1||s.active){
+                    while(!Ended(m)&&m.combatAt+CombatStepMs<=next){
+                        m.combatAt+=CombatStepMs;
+                        CombatStep(s,m,m.combatAt,s.boutKind==2);
+                    }
+                }
+                s.liveMs+=advance;elapsed-=advance;
+                if(next<BoutMs){
+                    if(s.liveMs>=SessionMs){
+                        s.running=false;s.boutKind=0;s.queued=-1;s.queuedDefense=false;s.queueWait=0;
+                        s.lastNotice="Hết phiên Đại hội.";
+                    }
+                    break;
+                }
+                if(s.boutKind==1)ResolveAi(s);
+                else if(s.boutKind==2)ResolvePlayer(s,end.AddMilliseconds(-elapsed));
+                s.boutSerial++;
+                if(s.liveMs>=SessionMs){
+                    if(s.queued>=0)s.lastNotice="Hết phiên, đã xóa ghi danh. Không mất lượt.";
+                    s.running=false;s.boutKind=0;s.queued=-1;s.queuedDefense=false;s.queueWait=0;break;
+                }
+                if(s.queued>=0){
+                    if(s.queueWait>0)s.queueWait--;
+                    if(!Eligible(s,s.queued,s.queuedDefense)||s.losses>=MaxLosses){
+                        s.queued=-1;s.queueWait=0;s.queuedDefense=false;
+                        s.lastNotice="Đối thủ đã đổi hạng, ghi danh đã hủy. Không mất lượt.";
+                    }else if(s.queueWait==0&&present&&SessionMs-s.liveMs>=BoutMs&&!string.IsNullOrEmpty(owner)){
+                        int rival=s.queued;s.queued=-1;s.queuedDefense=false;
+                        if(BeginPlayer(s,rival,owner))continue;
+                        s.lastNotice="Không tải được bộ kỹ năng cho trận này. Không mất lượt.";
+                    }
+                }
+                StartAi(s);
+            }
+        }
+        static void Lose(State s,Match m)
+        {
+            s.losses=M.Min(MaxLosses,s.losses+1);
+            Promote(s,m.b,m.a);Rank(s);
+        }
+        internal static bool Forfeit(State s,DateTime utc,string reason)
+        {
+            if(s==null||!s.active)return false;
+            var m=s.matches[0];
+            m.walkover=true;m.winner=m.b; s.active=false;s.owner=null;s.deadline=0;
+            Lose(s,m);
+            s.highTicks=M.Max(s.highTicks,utc.Ticks);
+            s.lastNotice=reason+" · tính 1 lượt thua ("+s.losses+"/"+MaxLosses+").";
+            return true;
+        }
+        static void Snapshot(State s)
+        {
+            if(s.snapshotDay>=s.day)return;
+            // The completed flag is only based on a resolved match with real player inputs,
+            // never spectating, selecting an opponent, idle timeout or abandonment.
+            int rank=s.completed>0?s.rank:0;
+            int reward=RewardForRank(rank);
+            s.snapshotDay=s.day;s.lastPayDay=s.day;s.lastPayRank=rank;s.lastPayAmount=reward;
+            s.pending=s.pending>long.MaxValue-reward?long.MaxValue:s.pending+reward;
+            for(int i=0;i<s.ladder.Length;i++){
+                var f=s.entrants[s.ladder[i]];if(f.id==PlayerId&&rank==0)continue;
+                var r=Row(s,f.id,f.name);r.days++;r.wins+=M.Min(6,f.wins);r.points+=s.ladder.Length-i+(i==0?4:0);
+            }
+        }
+        static void EndSeason(State s,int next)
+        {
+            SeasonRow champion=null;
+            foreach(var r in s.ledger)
+                if(r.days>0&&(champion==null||r.points>champion.points||
+                   (r.points==champion.points&&(r.wins>champion.wins||
+                    (r.wins==champion.wins&&string.CompareOrdinal(r.id,champion.id)<0)))))champion=r;
+            if(champion!=null){
+                var h=new Honor{season=s.season,id=champion.id,name=champion.name,points=champion.points};
+                Array.Resize(ref s.history,s.history.Length+1);s.history[s.history.Length-1]=h;
+            }
+            foreach(var r in s.ledger){
+                if(r.id!=PlayerId&&r.days>0)r.bonus=M.Min(150,r.bonus+2+M.Min(15,r.points/r.days*3/4));
+                r.wins=r.days=r.points=0;
+            }
+            s.season=next;
+        }
+        internal static bool Due(State s,DateTime utc,string session)
+        {
+            if(!ClockAllowed(s,utc))return false;
+            return DayKey(utc)>s.day||(s.snapshotDay<s.day&&utc>=CutoffUtc(s.day))||(s.active&&s.owner!=session);
+        }
+        internal static bool Sync(State s,DateTime utc,string session,Fighter[] roster)
+        {
+            if(!Due(s,utc,session))return false;
+            int currentDay=DayKey(utc);bool rolling=currentDay>s.day;
+            DateTime cutoff=CutoffUtc(s.day);
+            bool snapshot=(rolling||utc>=cutoff)&&s.snapshotDay<s.day;
+            // Offline absence has no fabricated rounds. A lost process forfeits an already
+            // started player match, but never alters the rank as-of a past 20:00.
+            if(s.active&&(rolling||s.owner!=session)&&utc<cutoff)
+                Forfeit(s,utc,rolling?"Qua ngày mới":"Đã thoát giữa trận");
+            if(snapshot)Snapshot(s);
+            if(s.active&&(rolling||s.owner!=session))Forfeit(s,utc,rolling?"Qua ngày mới":"Đã thoát giữa trận");
+            if(rolling){
+                int season=M.Max(s.season,(currentDay-s.firstDay)/SeasonDays+1);
+                if(season>s.season)EndSeason(s,season);
+                s.day=currentDay;s.completed=0;s.losses=0;s.drawMask=0;s.serial=0;
+                foreach(var f in s.entrants)f.wins=0;
+                if(RosterReady(roster))Refresh(s,roster,false);
+                ResetRing(s);Rank(s);
+                if(utc>=CutoffUtc(currentDay))s.snapshotDay=currentDay;
+            }
+            s.highTicks=utc.Ticks;return true;
+        }
+        internal static bool TickLive(State s,DateTime utc,string owner,Fighter[] roster,int elapsed,bool present)
+        {
+            if(!ClockAllowed(s,utc))return false;
+            // Real foreground slices only. Never give a resumed process a queued hour of results.
+            if(elapsed<0||elapsed>2500||utc.Ticks-s.highTicks>2500L*TimeSpan.TicksPerMillisecond)elapsed=0;
+            if(DayKey(utc)!=s.day||(s.active&&s.owner!=owner))elapsed=0;
+            elapsed=(int)M.Min(elapsed,M.Max(0,(utc.Ticks-s.highTicks)/TimeSpan.TicksPerMillisecond));
+            long cutoff=CutoffUtc(s.day).Ticks;
+            if(elapsed>0&&s.running&&s.snapshotDay<s.day&&utc.Ticks>=cutoff){
+                // Rank changes exactly at 20:00 are after the closing snapshot.
+                long start=utc.Ticks-elapsed*TimeSpan.TicksPerMillisecond;
+                int before=(int)M.Min(elapsed,M.Max(0,(cutoff-start-1)/TimeSpan.TicksPerMillisecond));
+                if(before>0){AdvanceRing(s,before,new DateTime(cutoff-1,DateTimeKind.Utc),owner,present);elapsed-=before;}
+            }
+            bool changed=Sync(s,utc,owner,roster);
+            if(elapsed>0&&s.running){AdvanceRing(s,elapsed,utc,owner,present);s.highTicks=utc.Ticks;return true;}
+            if(s.running&&utc.Ticks>s.highTicks){s.highTicks=utc.Ticks;return true;}
+            return changed;
+        }
+        internal static State UpgradeRanked(State s,DateTime utc,string owner,Fighter[] roster)
+        {
+            if(s==null||s.version!=2||s.entrants==null||s.matches==null||s.matches.Length<1)return null;
+            if(s.active){
+                if(!ClockAllowed(s,utc)||s.matches[0]==null||s.matches[0].b<0||s.matches[0].b>=s.entrants.Length)return null;
+                var cutoff=CutoffUtc(s.day);
+                if(utc>=cutoff&&s.snapshotDay<s.day&&M.Min(utc.Ticks,s.deadline)>cutoff.Ticks)Snapshot(s);
+                Forfeit(s,utc,"Phiên cũ đã đóng");
+            }
+            s.active=false;s.owner=null;s.deadline=0;ResetRing(s);s.version=3;
+            Sync(s,utc,owner,roster);
+            return s;
+        }
+        internal static State UpgradeLive(State s,DateTime utc,string owner,Fighter[] roster)
+        {
+            if(s==null||s.version!=3||!RosterReady(roster)||!ClockAllowed(s,utc))return null;
+            var old=s.entrants;
+            if(s.active&&s.matches[0].b>=0&&s.matches[0].b<old.Length){
+                string rival=old[s.matches[0].b].id;
+                bool remains=Array.Exists(roster,f=>f!=null&&f.id==rival);
+                if(remains&&utc<CutoffUtc(s.day))Forfeit(s,utc,"Đã thoát giữa trận");
+                if(!remains){s.active=false;s.owner=null;s.deadline=0;s.lastNotice="Đối thủ cũ đã rời bảng. Không tính thua.";}
+            }
+            Sync(s,utc,owner,null);
+            var fresh=Create(utc,roster);
+            var live=fresh.entrants;
+            var order=new List<int>(MaxRoster);
+            for(int i=0;i<s.ladder.Length;i++){
+                var former=old[s.ladder[i]];
+                int index=Array.FindIndex(live,f=>f.id==former.id);
+                if(index<0)continue;
+                live[index].wins=former.wins;order.Add(index);
+            }
+            for(int i=0;i<live.Length;i++)if(!order.Contains(i))order.Add(i);
+            int SelectOld(int x)=>x<0||x>=old.Length?-1:Array.FindIndex(live,f=>f.id==old[x].id);
+            int remapped=0;
+            for(int i=0;i<old.Length;i++)if((s.drawMask&(1<<i))!=0){int next=SelectOld(i);if(next>=0)remapped|=1<<next;}
+            s.drawMask=remapped;s.queued=SelectOld(s.queued);
+            s.previousA=SelectOld(s.previousA);s.previousB=SelectOld(s.previousB);
+            s.entrants=live;s.ladder=order.ToArray();s.version=4;
+            Rank(s);Refresh(s,roster,false);
+            s.arenaMap=129;BuildRemote(s);
+            if(s.running){
+                var m=s.matches[s.boutKind==2?0:1];
+                int a=SelectOld(m.a),b=SelectOld(m.b);
+                if(s.boutKind==1&&a>=0&&b>=0){
+                    var converted=new Match{a=a,b=b,seed=m.seed};
+                    if(InitNative(s,converted,s.liveMs-s.boutStartMs)){
+                        if(m.played>0){
+                            converted.left.hp=(long)((decimal)converted.left.maxHp*M.Max(1,m.hpA[m.played-1])/100);
+                            converted.right.hp=(long)((decimal)converted.right.maxHp*M.Max(1,m.hpB[m.played-1])/100);
+                            converted.left.hp=M.Max(1L,converted.left.hp);converted.right.hp=M.Max(1L,converted.right.hp);
+                        }
+                        s.matches[1]=converted;
+                    }else StartAi(s);
+                }else StartAi(s);
+            }
+            s.active=false;s.owner=null;s.deadline=0;
+            s.matches[0]=new Match();
+            if(s.queued<0||!Eligible(s,s.queued,s.queuedDefense)){s.queued=-1;s.queuedDefense=false;s.queueWait=0;}
+            return s;
+        }
+        // A sealed v1 bracket can be present in older wallets at upgrade. Resolve
+        // only its remaining old receipt once; there is no v1 route or active UI.
+        static int LegacyAi(State s,Match m,bool left)
+        {
+            var f=s.entrants[left?m.a:m.b];int pattern=Mix(m.seed,m.played,left?3:7)%100;
+            uint h=2166136261u^47u;
+            unchecked{foreach(char c in f.id)h=(h^c)*16777619u;h^=h>>16;h*=2246822519u;h^=h>>13;h*=3266489917u;h^=h>>16;}
+            int style=(int)((h&0x7fffffff)%3);
+            if(m.played>0&&pattern<28+M.Min(22,f.training/3))
+                return ((left?m.attacksB[m.played-1]:m.attacksA[m.played-1])+2)%3;
+            return pattern<59?style:Mix(m.seed,m.played,left?11:13)%3;
+        }
+        static int LegacyReceipt(State source)
+        {
+            if(!source.hasPlayed||source.entrants==null||source.entrants.Length!=16||source.matches==null||source.matches.Length!=15)return 0;
+            const int count=16;
+            var copy=new State {entrants=new Fighter[count],matches=new Match[15]};
+            for(int i=0;i<count;i++){
+                var f=source.entrants[i];
+                if(f==null||string.IsNullOrEmpty(f.id)||f.power<1)return 0;
+                copy.entrants[i]=new Fighter{id=f.id,power=f.power,seed=f.seed,training=f.training,wins=f.wins,margin=f.margin};
+            }
+            for(int i=0;i<15;i++){
+                var m=source.matches[i];
+                if(m==null||m.a< -1||m.a>=count||m.b< -1||m.b>=count||m.winner< -1||m.winner>=count||
+                    m.played<0||m.played>Exchanges||m.attacksA==null||m.attacksA.Length!=Exchanges||m.attacksB==null||m.attacksB.Length!=Exchanges)return 0;
+                copy.matches[i]=new Match{a=m.a,b=m.b,winner=m.winner,seed=m.seed,played=m.played,
+                    scoreA=m.scoreA,scoreB=m.scoreB,attacksA=(int[])m.attacksA.Clone(),attacksB=(int[])m.attacksB.Clone()};
+            }
+            int me=IndexMine(copy);if(me<0)return 0;
+            for(int i=0;i<copy.matches.Length;i++){
+                var m=copy.matches[i];if(m.winner>=0)continue;
+                if(m.a<0||m.b<0)return 0;
+                if(m.a==me||m.b==me){
+                    m.winner=m.a==me?m.b:m.a;if(m.a==me)m.scoreB=100;else m.scoreA=100;
+                }else{
+                    while(m.played<Exchanges&&m.winner<0)LegacyStep(copy,m,LegacyAi(copy,m,true),LegacyAi(copy,m,false));
+                    if(m.winner<0)return 0;
+                }
+                copy.entrants[m.winner].wins++;
+                int spread=m.scoreA-m.scoreB;copy.entrants[m.a].margin+=spread;copy.entrants[m.b].margin-=spread;
+                if(i<14){
+                    int parent=i<8?8+i/2:i<12?12+(i-8)/2:14;
+                    if((i&1)==0)copy.matches[parent].a=m.winner;else copy.matches[parent].b=m.winner;
+                }
+            }
+            var player=copy.entrants[me];int rank=1;
+            foreach(var f in copy.entrants)
+                if(f.wins>player.wins||(f.wins==player.wins&&(f.margin>player.margin||
+                    (f.margin==player.margin&&f.seed<player.seed))))rank++;
+            return rank;
+        }
+        internal static State Migrate(State older,DateTime utc,Fighter[] roster)
+        {
+            if(older==null||older.version!=1||older.day<=0||older.day>3652057||older.lastPayDay>older.day)return null;
+            var s=CreateCore(utc,roster);if(s==null)return null;
+            s.pending=M.Max(0L,older.pending);s.highTicks=utc.Ticks;
+            s.firstDay=older.firstDay>0?M.Min(s.day,older.firstDay):s.day;
+            s.season=M.Max(1,older.season);
+            s.history=Array.FindAll(older.history??new Honor[0],h=>h!=null);
+            if(older.ledger!=null)foreach(var r in older.ledger)
+                if(r!=null&&!string.IsNullOrEmpty(r.id)){
+                    var fresh=Row(s,r.id,r.name);fresh.points=M.Max(0,r.points);fresh.wins=M.Max(0,r.wins);
+                    fresh.days=M.Max(0,r.days);fresh.bonus=M.Max(0,M.Min(150,r.bonus));
+                }
+            s.lastPayDay=older.lastPayDay<0?-1:older.lastPayDay+1;
+            s.lastPayRank=older.lastPayRank;s.lastPayAmount=older.lastPayAmount;
+            int previouslyPaid=s.lastPayDay, legacyRank=LegacyReceipt(older);
+            int carryRank=legacyRank>0?legacyRank:older.lastPayRank;
+            if(carryRank>0){
+                int start=M.Min(carryRank-1,s.ladder.Length-1);
+                int me=IndexMine(s),at=Array.IndexOf(s.ladder,me);
+                for(int i=at;i>start;i--)s.ladder[i]=s.ladder[i-1];
+                s.ladder[start]=me;
+            }
+            if(older.day>s.day){
+                s.day=older.day;s.highTicks=M.Max(s.highTicks,s.day*DayTicks-7L*Hour);
+                s.snapshotDay=M.Max(s.snapshotDay,previouslyPaid);
+            }
+            int legacyDue=older.day+1;
+            if(legacyRank>0&&legacyDue>previouslyPaid){
+                if(utc>=CutoffUtc(legacyDue)){
+                    int reward=RewardForRank(legacyRank);
+                    s.pending=s.pending>long.MaxValue-reward?long.MaxValue:s.pending+reward;
+                    s.lastPayDay=legacyDue;s.lastPayRank=legacyRank;s.lastPayAmount=reward;s.snapshotDay=M.Max(s.snapshotDay,legacyDue);
+                }else if(legacyDue==s.day){
+                    // Honour an earned legacy bracket result that has not reached its cutoff yet.
+                    s.completed=1;
+                }
+            }
+            s.snapshotDay=M.Max(s.snapshotDay,s.lastPayDay);
+            int nextSeason=(s.day-s.firstDay)/SeasonDays+1;
+            if(nextSeason>s.season)EndSeason(s,nextSeason);
+            Refresh(s,roster,false);
+            Rank(s);
+            s.lastNotice="Đã chuyển sang leo hạng. Giữ lịch sử mùa và ngọc chờ nhận.";
+            return s;
+        }
+    }
+}
+CS_NRO_AI20_CUP_NroCupRules_cs
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupBridge.cs <<'CS_NRO_AI20_CUP_NroCupBridge_cs'
+using System;
+using UnityEngine;
+using M=global::System.Math;
+
+namespace Game1
+{
+    internal static partial class NroCup
+    {
+        static readonly string ProcessSession=Guid.NewGuid().ToString("N");
+        static OfflineEconomy walletOwner;
+        static State basis,view;
+        static bool mustSave;
+        static double nextSample=-1,lastMono=-1,retryAt;
+        static long lastWall;
+        static bool foreground=true;
+        static int departSession=-1,departBout=-1;
+        static long departAt,forwardedReceipt;
+        static int announcedBout=-1,announcedSession=-1,announcedBanter;
+        internal static State Current
+        {
+            get {
+                var w=LocalTraining.AchievementWallet;
+                var raw=w?.Tournament;
+                return raw==null||raw.version!=4?null:w==walletOwner&&object.ReferenceEquals(raw,basis)?(mustSave?raw:view??raw):raw;
+            }
+        }
+        internal static int Mine()=>IndexMine(Current);
+        internal static int[] Standings()=>StandingOrder(Current);
+        internal static int[] Rivals()=>ClockAllowed(Current,DateTime.UtcNow)?Available(Current):new int[0];
+        internal static int[] Defenders()=>ClockAllowed(Current,DateTime.UtcNow)?Available(Current,true):new int[0];
+        static Fighter[] Roster()
+        {
+            var all=OfflineLivingWorld.GetRanking(); var roster=new Fighter[all.Length];
+            for(int i=0;i<all.Length;i++){
+                var x=all[i];var ch=x.IsPlayer?Char.myCharz():null;
+                roster[i]=new Fighter{id=x.Id,name=x.Name,power=x.Power,look=ch==null?x.Look:ch.head,
+                    body=ch==null?x.BodyPart:ch.body,leg=ch==null?x.LegPart:ch.leg};
+            }
+            return roster;
+        }
+        static State Copy(State s)=>JsonUtility.FromJson<State>(JsonUtility.ToJson(s));
+        static bool IsUsable(State s)
+        {
+            if(s==null||(s.version!=2&&s.version!=3&&s.version!=4)||s.firstDay<=0||s.day<s.firstDay||s.day>3652058||s.snapshotDay>s.day||
+                s.season<1||s.pending<0||s.highTicks<0||s.highTicks>DateTime.MaxValue.Ticks||
+                s.losses<0||s.losses>MaxLosses||s.completed<0||s.rank<1||
+                s.ledger==null||s.history==null||s.entrants==null||s.entrants.Length<11||s.entrants.Length>(s.version==4?MaxRoster:25)||
+                s.ladder==null||s.ladder.Length!=s.entrants.Length||s.matches==null||s.matches.Length!=(s.version==2?7:2)) return false;
+            var ids=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            int posMask=0;
+            foreach(var f in s.entrants)if(f==null||string.IsNullOrEmpty(f.id)||f.power<1||!ids.Add(f.id))return false;
+            foreach(int i in s.ladder){
+                if(i<0||i>=s.entrants.Length||(posMask&(1<<i))!=0)return false;
+                posMask|=1<<i;
+            }
+            if(s.rank>s.ladder.Length||s.entrants[s.ladder[s.rank-1]].id!=PlayerId)return false;
+            foreach(var r in s.ledger)if(r==null||string.IsNullOrEmpty(r.id))return false;
+            foreach(var m in s.matches){
+                if(m==null||m.played<0||m.played>Exchanges||m.a< -1||m.b< -1||m.a>=s.entrants.Length||m.b>=s.entrants.Length||
+                   m.winner< -1||m.winner>=s.entrants.Length||m.attacksA==null||m.attacksB==null||m.hpA==null||m.hpB==null||
+                   m.attacksA.Length!=Exchanges||m.attacksB.Length!=Exchanges||m.hpA.Length!=Exchanges||m.hpB.Length!=Exchanges)return false;
+                if(m.played>0&&(m.a<0||m.b<0||m.a==m.b))return false;
+                if(m.winner>=0&&m.winner!=m.a&&m.winner!=m.b)return false;
+            }
+            if(s.version==2)return !s.active||(s.matches[0].a==IndexMine(s)&&s.matches[0].b>=0&&!Ended(s.matches[0])&&
+                s.matches[0].played<Exchanges&&!string.IsNullOrEmpty(s.owner)&&s.deadline>s.highTicks);
+            if(s.version==4&&!ValidNativeState(s))return false;
+            return s.boutKind>=0&&s.boutKind<=2&&s.liveMs>=0&&s.liveMs<=SessionMs&&s.boutStartMs>=0&&
+                s.boutStartMs<=s.liveMs&&s.liveMs-s.boutStartMs<=BoutMs&&s.running==(s.boutKind!=0)&&
+                (!s.running||s.liveMs<SessionMs)&&s.queued>=-1&&s.queued<s.entrants.Length&&s.queued!=IndexMine(s)&&
+                (s.queued<0||s.boutKind==1)&&s.queueWait>=0&&s.queueWait<=1&&s.choice>=-1&&s.choice<=2&&
+                s.playerInputs>=0&&s.playerInputs<=(s.version==4?BoutMs/CombatStepMs:Exchanges)&&s.sessionNo>=0&&s.sessionDay>=0&&s.sessionDay<=s.day&&
+                (!s.active||(s.boutKind==2&&s.matches[0].a==IndexMine(s)&&s.matches[0].b>=0&&!string.IsNullOrEmpty(s.owner)))&&
+                (s.boutKind!=1||(s.matches[1].a>=0&&s.matches[1].b>=0&&s.matches[1].a!=s.matches[1].b));
+        }
+        static bool ValidNativeState(State s)
+        {
+            if(s.arenaMap!=52&&s.arenaMap!=129||s.entrants.Length!=MaxRoster||IndexMine(s)!=0||s.remote==null||
+                (s.running&&s.remote.Length!=MaxRoster-1)||s.officialSerial<0)return false;
+            int seen=0;
+            foreach(int i in s.remote){
+                if(i<=0||i>=s.entrants.Length||(seen&(1<<i))!=0)return false;
+                seen|=1<<i;
+            }
+            if(s.receipt!=null&&!ValidReceipt(s.receipt,s.officialSerial)||s.outbox==null||s.outbox.Length>MaxUndelivered)return false;
+            long prior=0;
+            foreach(var r in s.outbox){
+                if(!ValidReceipt(r,s.officialSerial)||r.ordinal<=prior)return false;
+                prior=r.ordinal;
+            }
+            if(!s.running)return true;
+            var m=s.matches[s.boutKind==2?0:1];
+            return (s.boutKind==2&&!s.active)||
+                (NativeOk(m.left)&&NativeOk(m.right)&&m.combatAt>=0&&m.combatAt<=BoutMs&&m.skillIntent>=-1);
+        }
+        static bool ValidReceipt(RankedReceipt r,long max)=>r!=null&&r.ordinal>0&&r.ordinal<=max&&
+            !string.IsNullOrEmpty(r.a)&&!string.IsNullOrEmpty(r.b)&&r.a!=r.b&&(string.IsNullOrEmpty(r.winner)||r.winner==r.a||r.winner==r.b);
+        static bool NativeOk(Ai20Fighter f)
+        {
+            if(f==null||string.IsNullOrEmpty(f.id)||f.maxHp<=0||f.hp<0||f.hp>f.maxHp||f.maxKi<0||f.ki<0||f.ki>f.maxKi||
+                f.x<0||f.x>ArenaWidth||f.y<0||f.skills==null||f.skills.Length==0||f.skills.Length>64)return false;
+            foreach(var skill in f.skills)if(skill==null||skill.id<0||skill.cooldown<0||skill.readyAt<0)return false;
+            return true;
+        }
+        static void Observe(OfflineEconomy w)
+        {
+            if(w==walletOwner&&object.ReferenceEquals(w?.Tournament,basis))return;
+            walletOwner=w;basis=w?.Tournament;view=null;mustSave=false;lastMono=-1;lastWall=0;nextSample=-1;
+            departSession=departBout=-1;departAt=forwardedReceipt=0;announcedBout=announcedSession=-1;announcedBanter=0;
+        }
+        static bool Commit(OfflineEconomy w,State s,int award,out string msg)
+        {
+            msg="Chưa lưu được Đại hội.";
+            if(s?.outbox!=null&&forwardedReceipt>0&&s.outbox.Length>0&&s.outbox[0].ordinal<=forwardedReceipt)
+                s.outbox=Array.FindAll(s.outbox,r=>r.ordinal>forwardedReceipt);
+            if(!IsUsable(s)||!w.CommitTournament(s,award,out msg))return false;
+            long previous=basis?.receipt?.ordinal??0;
+            walletOwner=w;basis=s;view=null;mustSave=false;
+            ForwardReceipt(s);
+            if(s.receipt!=null&&s.receipt.ordinal>previous&&previous>=0){
+                var r=s.receipt;bool tie=string.IsNullOrEmpty(r.winner);
+                string talk=tie?(r.a==PlayerId?r.b:r.a):r.winner;
+                if(talk==PlayerId)talk=r.a==PlayerId?r.b:r.a;
+                OfflineAiChat.Post(OfflineAiChat.Event.TournamentResult,talk,talk==r.a?r.b:r.a,r.map,
+                    OfflineAiChat.Channel.World,detail:tie?"Hòa":r.winner==PlayerId?"Thua":"Thắng");
+            }
+            return true;
+        }
+        static void ForwardReceipt(State s)
+        {
+            var receipts=s?.outbox;
+            if(receipts==null||receipts.Length==0||receipts[receipts.Length-1].ordinal<=forwardedReceipt)return;
+            var world=OfflineLivingWorld.World;if(world==null)return;
+            bool changed=false;
+            foreach(var r in receipts){
+                if(r.ordinal<=forwardedReceipt)continue;
+                string winner=string.IsNullOrEmpty(r.winner)?null:r.winner;
+                if(!world.RecordRankedResult(r.ordinal,r.a,r.b,winner,r.rankA,r.rankB))break;
+                string a=winner??r.a,b=a==r.b?r.a:r.b;
+                if(!OfflineAiSocial.ObserveOnce("cup:"+r.ordinal,winner==null?"draw":"win",a,b,r.map))break;
+                forwardedReceipt=r.ordinal;changed=true;
+            }
+            if(changed)LocalTraining.RequestAchievementSave();
+        }
+        static bool ArenaMap(int map)=>map==52||map==129;
+        static bool Venue(State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;
+        static bool Present()=>NroCupUi.IsOpen&&Venue(Current);
+        static bool InArenaMenu()=>NroCupUi.IsOpen&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&ArenaMap(TileMap.mapID);
+        internal static int ArenaRank(string id)
+        {
+            var s=Current;
+            if(s==null||string.IsNullOrEmpty(id))return 0;
+            for(int i=0;i<s.ladder.Length;i++)if(s.entrants[s.ladder[i]].id==id)return i+1;
+            return 0;
+        }
+        internal static string LiveBanter(State s,out int speaker)
+        {
+            speaker=-1;
+            if(s==null||!s.running)return "";
+            var m=s.matches[s.boutKind==2?0:1];
+            if(m.a>=0&&s.entrants[m.a].id!=PlayerId&&OfflineAiChat.TryReadBubble(s.entrants[m.a].id,s.arenaMap,out var a)){
+                speaker=m.a;return a;
+            }
+            if(m.b>=0&&s.entrants[m.b].id!=PlayerId&&OfflineAiChat.TryReadBubble(s.entrants[m.b].id,s.arenaMap,out var b)){
+                speaker=m.b;return b;
+            }
+            return "";
+        }
+        internal struct ArenaPose
+        {
+            internal int X,Y,Direction,Pose,NativeSkill,TargetX,TargetY;
+            internal long Hp,MaxHp,Ki,MaxKi;
+            internal bool Waiting,Hit;
+        }
+        internal static bool OwnsArenaProjection(int map)
+        {
+            var state=Current;
+            return state!=null&&state.running&&state.arenaMap==map;
+        }
+        internal static int CopyArenaReservations(int map,string[] three)
+        {
+            if(three==null||three.Length==0)return 0;
+            // Always clear the caller's fixed array, including on a legacy migration/end.
+            for(int i=0;i<M.Min(3,three.Length);i++)three[i]=null;
+            var s=Current;if(s==null||!s.running||s.arenaMap!=map)return 0;
+            var m=s.matches[s.boutKind==2?0:1];
+            int n=0,me=IndexMine(s);
+            if(m.a>=0&&m.a!=me)three[n++]=s.entrants[m.a].id;
+            if(n<three.Length&&m.b>=0&&m.b!=me&&m.b!=m.a)three[n++]=s.entrants[m.b].id;
+            int wait=VisibleWaiter(s);
+            if(wait>=0&&wait!=me&&wait!=m.a&&wait!=m.b&&n<three.Length)three[n++]=s.entrants[wait].id;
+            return n;
+        }
+        internal static bool TryArenaPose(string id,out ArenaPose pose)
+        {
+            pose=default;
+            var s=Current;if(s==null||!s.running||s.arenaMap!=TileMap.mapID||
+                string.IsNullOrEmpty(id)||id==PlayerId)return false;
+            var m=s.matches[s.boutKind==2?0:1];
+            bool a=m.a>=0&&s.entrants[m.a].id==id,b=m.b>=0&&s.entrants[m.b].id==id;
+            if(!a&&!b){
+                int waiter=VisibleWaiter(s);
+                if(waiter<0||s.entrants[waiter].id!=id)return false;
+                pose=new ArenaPose{X=102,Direction=1,Waiting=true,NativeSkill=-1};return true;
+            }
+            var self=a?m.left:m.right;var other=a?m.right:m.left;
+            if(self==null||other==null)return false;
+            int dt=s.liveMs-s.boutStartMs-(int)self.lastCastAt;
+            bool cast=self.lastSkill>=0&&dt>=0&&dt<=420;
+            int winding=WindupSkill(m,a);
+            bool hit=cast&&self.lastDamage>0;
+            pose=new ArenaPose{X=self.x,Y=self.y,Direction=self.x<other.x?1:-1,
+                Pose=(self.hp<=0?3:cast?(dt<100?1:2):winding>=0?1:0),NativeSkill=cast?self.lastSkill:winding,
+                TargetX=other.x,TargetY=other.y,Hp=self.hp,MaxHp=self.maxHp,Ki=self.ki,MaxKi=self.maxKi,Hit=hit};
+            return true;
+        }
+        internal static bool OpenOrSync()=>GetReady(DateTime.UtcNow);
+        static bool GetReady(DateTime utc)
+        {
+            var w=LocalTraining.AchievementWallet;
+            Observe(w);
+            if(w==null||!LocalTraining.CanCommitAchievementReward(w))return false;
+            if(basis==null||basis.version!=4){
+                State fresh;
+                if(basis==null||basis.version==0)fresh=Create(utc,Roster());
+                else if(basis.version==1)fresh=Migrate(basis,utc,Roster());
+                else if((basis.version==2||basis.version==3)&&IsUsable(basis)){
+                    var roster=Roster();var s=Copy(basis);
+                    if(s.version==2)s=UpgradeRanked(s,utc,ProcessSession,roster);
+                    fresh=UpgradeLive(s,utc,ProcessSession,roster);
+                }
+                else return false;
+                return fresh!=null&&Commit(w,fresh,0,out _);
+            }
+            // Opening tabs and reopening a saved tournament room never start a session.
+            return TickCurrent(utc,0,Present());
+        }
+        static bool TickCurrent(DateTime utc,int elapsed,bool present,bool foregroundSample=false)
+        {
+            if(basis==null||basis.version!=4||walletOwner==null)return false;
+            if(!ClockAllowed(view??Current,utc))return true; // show fixed view, never progress/rewind it
+            if(mustSave){
+                if(!Commit(walletOwner,view,0,out _))return false;
+                elapsed=0; // don't count frame time while the necessary save was stalled
+            }
+            bool leave=Current.active&&Current.sessionNo==departSession&&Current.boutSerial==departBout;
+            if(leave){
+                if(view==null)view=Copy(basis);
+                DateTime departed=new DateTime(M.Max(view.highTicks,M.Min(utc.Ticks,departAt)),DateTimeKind.Utc);
+                if(departed>=CutoffUtc(view.day))Sync(view,departed,ProcessSession,null);
+                if(view.active)Forfeit(view,departed,"Rời sàn đấu");
+                Sync(view,utc,ProcessSession,DayKey(utc)>view.day?Roster():null);
+                mustSave=true;
+                if(!Commit(walletOwner,view,0,out _))return false;
+                departSession=departBout=-1;departAt=0;
+                elapsed=0;
+            }
+            if(elapsed==0&&!Due(Current,utc,ProcessSession)&&
+                (!foregroundSample||!Current.running||utc.Ticks-Current.highTicks<=2500L*TimeSpan.TicksPerMillisecond))return true;
+            if(view==null){
+                if(!IsUsable(basis))return false;
+                view=Copy(basis);
+            }
+            if(!TickLive(view,utc,ProcessSession,DayKey(utc)>view.day?Roster():null,elapsed,present))return true;
+            bool hard=view.snapshotDay!=basis.snapshotDay||view.day!=basis.day||view.boutSerial!=basis.boutSerial||
+                view.active!=basis.active||view.running!=basis.running;
+            if(hard||view.liveMs-basis.liveMs>=15000){
+                mustSave=true;
+                return Commit(walletOwner,view,0,out _);
+            }
+            ForwardReceipt(basis);
+            return true;
+        }
+        static bool Prepare(DateTime utc,out OfflineEconomy w,out State s,out string msg)
+        {
+            w=LocalTraining.AchievementWallet;s=null;msg="";
+            if(w==null||!GetReady(utc)){msg="Chưa lưu được Đại hội. Hãy thử lại khi bản đồ đã tải xong.";return false;}
+            if(!ClockAllowed(Current,utc)){msg="Đồng hồ đang sớm hơn lúc đã lưu. Không thể mở lại kỳ cũ.";return false;}
+            s=Copy(Current);return s!=null;
+        }
+        static bool SaveAction(OfflineEconomy w,State s,out string msg)
+        {
+            if(!Commit(w,s,0,out msg))return false;
+            msg=s.lastNotice??"";return true;
+        }
+        internal static bool StartSession(out string msg)
+        {
+            if(!InArenaMenu()){msg="Vào Đại hội để bắt đầu thi đấu.";return false;}
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(s.running){msg="Đài đang có phiên thi đấu trực tiếp.";return false;}
+            s.arenaMap=TileMap.mapID;
+            if(!StartLive(s,utc)){msg=s.lastNotice??"Chưa thể mở phiên Đại hội.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool BeginRanked(int rival,out string msg)=>Join(rival,false,out msg);
+        internal static bool BeginDefense(int rival,out string msg)=>Join(rival,true,out msg);
+        static bool Join(int rival,bool defense,out string msg)
+        {
+            if(!Present()){msg="Hãy ghi danh tại đúng sàn đang thi đấu.";return false;}
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(s.losses>=MaxLosses){msg="Đã thua đủ 3 trận. Đấu tiếp từ 00:00 giờ Việt Nam.";return false;}
+            if(!Queue(s,rival,defense,utc)){msg="Không thể ghi danh: kiểm tra phiên, hàng chờ và hạng đối thủ.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        internal static bool CancelQueue(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!Withdraw(s,utc)){msg="Không còn tên trong hàng chờ.";return false;}
+            return SaveAction(w,s,out msg);
+        }
+        static bool InputView(DateTime utc,out State live,out string msg)
+        {
+            live=null;msg="";
+            if(!Present()||!GetReady(utc)||!ClockAllowed(Current,utc)||Current?.active!=true){
+                msg="Bạn chưa ở lượt đấu của mình.";return false;
+            }
+            if(view==null)view=Copy(Current);
+            live=view;return live!=null;
+        }
+        internal static bool Fight(int match,int skill,out string msg)
+        {
+            var t=DateTime.UtcNow;
+            if(!InputView(t,out var s,out msg))return false;
+            if(match!=0||!PlayRound(s,skill,t,ProcessSession)){msg="Chiêu đang hồi hoặc trận đã kết thúc.";return false;}
+            return true;
+        }
+        internal static bool Move(int direction,out string msg)
+        {
+            var t=DateTime.UtcNow;
+            return InputView(t,out var s,out msg)&&MoveIntent(s,direction,t,ProcessSession);
+        }
+        internal static bool Dodge(out string msg)
+        {
+            var t=DateTime.UtcNow;
+            return InputView(t,out var s,out msg)&&DodgeIntent(s,t,ProcessSession);
+        }
+        internal static bool Abandon(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!s.active){msg=s.lastNotice??"";return true;}
+            if(!Forfeit(s,utc,"Bỏ trận"))return false;
+            return SaveAction(w,s,out msg);
+        }
+        internal static string NextPayout()
+        {
+            var s=Current;if(s==null)return "20:00 giờ Việt Nam";
+            DateTime utc=DateTime.UtcNow,end=CutoffUtc(s.day);
+            if(s.snapshotDay>=s.day&&end<DateTime.MaxValue.AddDays(-1))end=end.AddDays(1);
+            var left=end-utc;
+            if(left.TotalSeconds<=0)return "Đang chốt 20:00";
+            return "20:00 giờ Việt Nam · còn "+(int)left.TotalHours+"g "+left.Minutes.ToString("00")+"p";
+        }
+        internal static string RemainingMatch()
+        {
+            var s=Current;if(s==null||!s.running)return "";
+            int left=M.Max(0,BoutMs-(s.liveMs-s.boutStartMs));
+            return ((left+999)/1000)+"s";
+        }
+        internal static bool Claim(out string msg)
+        {
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            long amount=s.pending;
+            if(amount<=0){msg="Không có thưởng chờ nhận. Chốt hạng 20:00 giờ Việt Nam.";return false;}
+            if(amount>int.MaxValue){msg="Phần thưởng vượt sức chứa của ví.";return false;}
+            s.pending=0;s.highTicks=utc.Ticks;
+            if(!Commit(w,s,(int)amount,out msg))return false;
+            msg="Đã nhận "+amount+" Ngọc Xanh.";return true;
+        }
+        internal static void SetForeground(bool active)
+        {
+            foreground=active;
+            lastMono=-1;lastWall=0;nextSample=-1;
+        }
+        internal static void FlushLifecycle()
+        {
+            var w=LocalTraining.AchievementWallet;
+            Observe(w);
+            if(w!=null&&view!=null&&LocalTraining.CanCommitAchievementReward(w))Commit(w,view,0,out _);
+            else if(w!=null)ForwardReceipt(basis);
+        }
+        internal static bool BeforeReturnToTitle()
+        {
+            var s=Current;if(s==null||!s.active)return true;
+            OnArenaDeparture();
+            return LocalTraining.CanCommitAchievementReward(walletOwner)&&TickCurrent(DateTime.UtcNow,0,false);
+        }
+        internal static void OnArenaDeparture()
+        {
+            var s=Current;
+            if(s?.active!=true||departSession==s.sessionNo&&departBout==s.boutSerial)return;
+            departSession=s.sessionNo;departBout=s.boutSerial;departAt=DateTime.UtcNow.Ticks;
+        }
+        static void SendArenaChat(State s)
+        {
+            if(s?.running!=true)return;
+            if(announcedSession!=s.sessionNo||announcedBout!=s.boutSerial){
+                announcedSession=s.sessionNo;announcedBout=s.boutSerial;announcedBanter=0;
+            }
+            var m=s.matches[s.boutKind==2?0:1];
+            if(m.left==null||m.right==null)return;
+            int ms=s.liveMs-s.boutStartMs;
+            if(ms>=300&&(announcedBanter&1)==0){
+                announcedBanter|=1;int a=s.boutKind==2?m.b:m.a,b=a==m.a?m.b:m.a;
+                var challenger=s.entrants[a].id;var rival=s.entrants[b].id;
+                OfflineAiChat.Post(OfflineAiChat.Event.TournamentTaunt,challenger,rival,s.arenaMap);
+            }
+            int waiter=VisibleWaiter(s);
+            if(ms>=12500&&(announcedBanter&2)==0&&waiter>=0&&(m.left.lastDamage>0||m.right.lastDamage>0)){
+                announcedBanter|=2;
+                OfflineAiChat.Post(OfflineAiChat.Event.TournamentCheer,s.entrants[waiter].id,
+                    s.entrants[m.a].id,s.arenaMap);
+            }
+        }
+        internal static void Poll()
+        {
+            if(!foreground)return;
+            var w=LocalTraining.AchievementWallet;
+            Observe(w);
+            if(basis==null||w==null||!LocalTraining.IsPlaying)return;
+            var current=Current;
+            if(current?.active==true&&!Venue(current))OnArenaDeparture();
+            double mono=Time.realtimeSinceStartupAsDouble;
+            if(mono<nextSample)return;
+            nextSample=mono+((current?.running==true ? .08 : 1.0));
+            DateTime utc=DateTime.UtcNow;
+            double since=lastMono<0?0:mono-lastMono;
+            double wall=(utc.Ticks-lastWall)/(double)TimeSpan.TicksPerSecond;
+            int elapsed=since>0&&since<=2.5&&wall>0&&wall<=2.5&&M.Abs(since-wall)<.7?
+                (int)(M.Min(since,wall)*1000):0;
+            lastMono=mono;lastWall=utc.Ticks;
+            if(!LocalTraining.CanCommitAchievementReward(w))return;
+            if(mustSave&&mono<retryAt)return;
+            bool ok=basis.version==4?TickCurrent(utc,elapsed,Present(),true):
+                (basis.version==1||basis.version==2||basis.version==3)&&GetReady(utc);
+            if(ok){ForwardReceipt(basis);SendArenaChat(Current);}
+            else retryAt=mono+1;
+        }
+    }
+}
+CS_NRO_AI20_CUP_NroCupBridge_cs
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupUi.cs <<'CS_NRO_AI20_CUP_NroCupUi_cs'
+using System;
+using UnityEngine;
+namespace Game1
+{
+    // Read-only live floor plus the player’s queued/ranked controls. Fighters are private
+    // sprite copies; the cup rules are the sole source for hits, rank and rewards.
+    internal static class NroCupUi
+    {
+        static readonly Color Ink = new Color(.045f,.085f,.13f,1f), Card = new Color(.09f,.16f,.23f,1f),
+            Gold = new Color(.99f,.77f,.34f,1f), Teal = new Color(.23f,.86f,.78f,1f),
+            Red = new Color(1,.44f,.33f,1f), Ice = new Color(.89f,.95f,1f,1f);
+        static readonly string[] Tabs = {"Xếp hạng", "BXH", "Sàn đấu", "Vô địch", "Thưởng"};
+        static int skillPage;
+        static GUIStyle text,title,middle,micro,btn,smallBtn;
+        static string notice="";
+        static int map,day,tab,page,duel=-1; 
+        static double nextSync, resultUntil;
+        enum ExitKind { None, Ladder, Close }
+        static ExitKind exitPrompt;
+        static bool open,seasonRanks,syncReady;
+        static NroCup.State cachedTable;static NroCup.SeasonRow[] seasonTable;
+        static int[] rankTable;
+        static void CacheRanks(NroCup.State s){
+            if(object.ReferenceEquals(cachedTable,s))return;
+            cachedTable=s;rankTable=NroCup.Standings();
+            seasonTable=System.Array.FindAll(s.ledger??new NroCup.SeasonRow[0],row=>row!=null&&row.days>0);
+            System.Array.Sort(seasonTable,(a,b)=>{
+                int c=b.points.CompareTo(a.points);if(c!=0)return c;
+                c=b.wins.CompareTo(a.wins);return c!=0?c:string.CompareOrdinal(a.id,b.id);
+            });
+        }
+        static readonly Char[] sprites=new Char[3];
+        static readonly int[] spriteKeys={-1,-1,-1};
+        static readonly mGraphics brush=new mGraphics();
+        internal static bool IsOpen => open;
+        static bool Arena(int id) => id==52 || id==129;
+        internal static void Open()
+        {
+            if (!LocalTraining.IsPlaying || !Arena(TileMap.mapID) || NroPortableSaveMenu.BlocksGameplay ||
+                !LocalTraining.CanOpenSaveOverlay()) { OfflineEconomy.Message("Hãy dừng giao chiến trước khi mở đấu hạng."); return; }
+            if (!NroCup.OpenOrSync() || NroCup.Current==null) { OfflineEconomy.Message("Chưa mở được sổ đấu hạng."); return; }
+            LocalTraining.SyncTrainingClockForOverlay();
+            var s=NroCup.Current;
+            map=TileMap.mapID; day=s.day; open=syncReady=true; tab=page=0; nextSync=0; seasonRanks=false;
+            notice=s.lastNotice ?? ""; ClearStage(); CancelInput();
+            if(Queued(s))tab=2;
+            if (s.active && !OtherArena(s) && HasPlayerTape(s)) EnterPlayerStage();
+        }
+        static void CancelInput(){ if(Main.main!=null) Main.main.CancelInputForSaveOverlay(); }
+        static void ClearStage(){duel=-1; resultUntil=0; exitPrompt=ExitKind.None; for(int i=0;i<3;i++){sprites[i]=null;spriteKeys[i]=-1;}skillPage=0;}
+        static void Close(){open=false;cachedTable=null;rankTable=null;seasonTable=null; ClearStage(); LocalTraining.SyncTrainingClockForOverlay(); CancelInput();}
+        static bool LiveRanked(NroCup.State s) => s!=null && s.active && s.arenaMap==map;
+        static bool HasPlayerTape(NroCup.State s) => s.matches!=null && s.matches.Length>0 && Ready(s,s.matches[0]);
+        static void FinishExit(ExitKind kind)
+        {
+            if (kind==ExitKind.Close) Close();
+            else { ClearStage(); tab=page=0; }
+        }
+        static void RequestExit(NroCup.State s,ExitKind kind)
+        {
+            if (LiveRanked(s)) { exitPrompt=kind; notice=""; return; }
+            FinishExit(kind);
+        }
+        static void ConfirmExit()
+        {
+            var kind=exitPrompt;
+            bool saved=NroCup.Abandon(out string msg);
+            var current=NroCup.Current;
+            if (saved || (current!=null && !current.active))
+            {
+                notice=msg ?? "";
+                if(kind==ExitKind.Close && notice.Length>0) OfflineEconomy.Message(notice);
+                FinishExit(kind);return;
+            }
+            // Keep the game on this decision surface until it can persist the forfeited match.
+            // Cancelling just returns to the same match; neither path exposes opponents.
+            notice=string.IsNullOrEmpty(msg)?"Chưa lưu được bỏ cuộc. Trận hạng vẫn đang giữ.":msg;
+        }
+        static void LeaveWorld()
+        {
+            if (LiveRanked(NroCup.Current))
+            {
+                bool saved=NroCup.Abandon(out string msg);
+                if (LocalTraining.IsPlaying)
+                    OfflineEconomy.Message(saved || !LiveRanked(NroCup.Current) ? msg : "Chưa lưu được bỏ cuộc. Trở lại Đại hội để tiếp tục hoặc bỏ trận.");
+            }
+            // A failed abandon keeps the persisted active match. Reopening always restores it;
+            // input in the new map is not trapped by this overlay.
+            Close();
+        }
+        static Rect R(float x,float y,float w,float h)=>new Rect(x,y,w,h);
+        static void Fill(Rect r,Color c)
+        {
+            if(Event.current.type!=EventType.Repaint||r.width<=0||r.height<=0)return;
+            var prev=GUI.color; GUI.color=c;GUI.DrawTexture(r,Texture2D.whiteTexture);GUI.color=prev;
+        }
+        static void Write(Rect r,string s,GUIStyle style,Color col)
+        {
+            var previous=GUI.contentColor; GUI.contentColor=col; GUI.Label(r,s,style);GUI.contentColor=previous;
+        }
+        static bool Button(Rect r,string s,bool enabled=true,bool small=false)
+        {
+            bool prev=GUI.enabled; GUI.enabled=prev&&enabled;
+            bool hit=GUI.Button(r,s,small?smallBtn:btn);GUI.enabled=prev;return hit;
+        }
+        static GUIStyle Style(GUIStyle basis,int size,TextAnchor anchor,bool bold)
+        {
+            var s=new GUIStyle(basis){fontSize=size,alignment=anchor,wordWrap=false,clipping=TextClipping.Clip,
+                fontStyle=bold?FontStyle.Bold:FontStyle.Normal};s.normal.textColor=Color.white;return s;
+        }
+        static void Styles()
+        {
+            if(text!=null)return;
+            text=Style(GUI.skin.label,14,TextAnchor.MiddleLeft,false);
+            micro=Style(text,12,TextAnchor.MiddleLeft,false);
+            title=Style(text,18,TextAnchor.MiddleLeft,true);
+            middle=Style(text,15,TextAnchor.MiddleCenter,true);
+            btn=Style(GUI.skin.button,14,TextAnchor.MiddleCenter,true);
+            smallBtn=Style(GUI.skin.button,12,TextAnchor.MiddleCenter,false);
+            smallBtn.wordWrap=true;
+        }
+        static bool Valid(NroCup.State s,int idx) => s.entrants!=null&&idx>=0&&idx<s.entrants.Length&&s.entrants[idx]!=null;
+        static string Name(NroCup.State s,int idx) => Valid(s,idx)?s.entrants[idx].name:"Chờ đối thủ";
+        static bool Ready(NroCup.State s,NroCup.Match m) => m!=null&&Valid(s,m.a)&&Valid(s,m.b);
+        static double Clock=>Time.realtimeSinceStartupAsDouble;
+        internal static void Paint(float width,float height)
+        {
+            if(!open)return;
+            if(!LocalTraining.IsPlaying||TileMap.mapID!=map){LeaveWorld();return;}
+            // Gameplay FixedUpdate is paused underneath this modal; keep only the ring clock live.
+            double now=Clock;
+            if(now>=nextSync){nextSync=now+.8;syncReady=NroCup.OpenOrSync();}
+            var s=NroCup.Current;
+            if(s==null){Close();return;}
+            if(day!=s.day){
+                day=s.day; ClearStage();page=0;notice=s.lastNotice??"";
+                if (s.active && !OtherArena(s) && HasPlayerTape(s)) EnterPlayerStage();
+            }
+            // Restore a persisted active match, never allow a free exit to another opponent.
+            if(s.active && !OtherArena(s) && duel!=0 && HasPlayerTape(s)) EnterPlayerStage();
+            if(duel==0 && !s.active && syncReady && exitPrompt==ExitKind.None){
+                if(resultUntil<=0){resultUntil=now+3;notice=s.lastNotice??"";}
+                else if(now>=resultUntil){ClearStage();tab=page=0;}
+            }
+            Styles();
+            // A transient tiny safe-area report (rotation/resume) must not count as an escape
+            // nor dismiss this overlay. Render again once it has a usable size.
+            float w=Mathf.Min(610,width-8), h=Mathf.Min(409,height-8);
+            if(w<190||h<165)return;
+            float sc=Mathf.Min(1,Mathf.Min(w/397f,h/306f));
+            w/=sc;h/=sc;
+            Matrix4x4 old=GUI.matrix;
+            Fill(R(0,0,width,height),new Color(.014f,.026f,.045f,.92f));
+            GUI.BeginGroup(R((width-w*sc)/2,(height-h*sc)/2,w*sc,h*sc));
+            try
+            {
+                GUIUtility.ScaleAroundPivot(new Vector2(sc,sc),Vector2.zero);
+                Fill(R(0,0,w,h),Ink); Fill(R(0,0,4,h),Gold);
+                if(Button(R(w-65,6,58,32),"Đóng",exitPrompt==ExitKind.None)){RequestExit(s,ExitKind.Close);return;}
+                Write(R(13,5,w-83,32),"ĐẠI HỘI VÕ THUẬT   /   MÙA "+s.season,title,Gold);
+                if(exitPrompt!=ExitKind.None) { PaintExit(w,h);return; }
+                if(duel>=0) { PaintStage(s,w,h);return; }
+                float tw=(w-22)/Tabs.Length;
+                for(int i=0;i<Tabs.Length;i++){
+                    var r=R(11+i*tw,44,tw-3,34);
+                    if(Button(r,Tabs[i],true,true)){tab=i;page=0;notice="";}
+                    if(tab==i)Fill(R(r.x,r.yMax-3,r.width,3),Teal);
+                }
+                if(tab==0) Ladder(s,w,h); else if(tab==1) Rankings(s,w,h); else if(tab==2) LiveFloor(s,w,h);
+                else if(tab==3) Honors(s,w,h); else Rewards(s,w,h);
+                if(!syncReady) Write(R(13,h-34,w-26,30),"Chưa đồng bộ được dữ liệu. Các nút thay đổi trận đã khóa.",micro,Red);
+                else if(!string.IsNullOrEmpty(notice)) Write(R(13,h-34,w-26,30),notice,micro,Gold);
+            }
+            finally{GUI.matrix=old;GUI.EndGroup();}
+        }
+        static int Rows(float h) => Mathf.Clamp((int)((h-184)/35),2,6);
+        static void Pager(float w,float y,int length,int rows)
+        {
+            int max=global::System.Math.Max(0,(length-1)/rows);page=Mathf.Clamp(page,0,max);
+            if(Button(R(w-155,y,40,32),"‹",page>0))page--;
+            Write(R(w-113,y,58,32),(page+1)+"/"+(max+1),middle,Ice);
+            if(Button(R(w-56,y,44,32),"›",page<max))page++;
+        }
+        static void EnterPlayerStage()
+        {
+            ClearStage();duel=0;
+
+        }
+        static void PaintExit(float w,float h)
+        {
+            Fill(R(12,65,w-24,112),Card);
+            Write(R(20,76,w-40,29),"Rời trận đấu hạng?",middle,Gold);
+            Write(R(20,111,w-40,28),"Bỏ cuộc tính 1 trận thua và có thể tụt hạng.",middle,Ice);
+            if(!string.IsNullOrEmpty(notice)) Write(R(19,179,w-38,30),notice,micro,Red);
+            if(Button(R((w-272)/2,h-58,131,38),"Tiếp tục đấu")) exitPrompt=ExitKind.None;
+            if(Button(R((w-272)/2+141,h-58,131,38),"Bỏ cuộc")) ConfirmExit();
+        }
+        static void Ladder(NroCup.State s,float w,float h)
+        {
+            if(OtherArena(s)){HostedElsewhere(s,w,h);return;}
+            int limit=NroCup.MaxLosses;
+            Write(R(16,87,Mathf.Min(190,w/2),27),"Hạng của bạn: #"+s.rank,title,Gold);
+            Write(R(w-161,87,145,27),"Thua hôm nay: "+s.losses+"/"+limit,text,s.losses>=limit?Red:Teal);
+            if(!s.running){WaitingRoom(s,w,h);return;}
+            bool blocked=s.losses>=limit;
+            bool queued=Queued(s);
+            Write(R(16,116,w-32,26),
+                queued?"Đã vào hàng chờ · qua Sàn đấu để xem trận đang đánh.":
+                blocked?"Đã thua 3 trận. Mở đấu lại lúc 00:00 giờ Việt Nam.":
+                s.rank==1?"Hạng #1 không chủ động thách đấu, chỉ nhận lời thủ hạng.":
+                s.rank<=15?"Top 15: thách đấu đối thủ cao hơn 1 hoặc 2 hạng.":"Ngoài top 15: thách đấu đối thủ cao hơn tối đa 3 hạng.",
+                micro,blocked?Red:Ice);
+            bool defense=s.rank==1;
+            var rivals=!blocked&&!s.active&&!queued?(defense?NroCup.Defenders():NroCup.Rivals()):null;
+            CacheRanks(s);
+            int count=rivals==null?0:rivals.Length;
+            for(int i=0;i<count&&i<3;i++){
+                int rival=rivals[i];if(!Valid(s,rival))continue;
+                float y=138+i*34; int rank=rankTable==null?-1:System.Array.IndexOf(rankTable,rival);
+                Fill(R(12,y,w-24,32),Card);
+                Write(R(19,y,70,32),rank<0?"–":"#"+(rank+1),middle,Gold);
+                Write(R(92,y,w-199,32),Name(s,rival),text,Ice);
+                if(Button(R(w-113,y,99,32),defense?"Nhận đấu":"Xếp hàng",syncReady)){
+                    bool accepted=defense?NroCup.BeginDefense(rival,out notice):NroCup.BeginRanked(rival,out notice);
+                    if(accepted){
+                        var fresh=NroCup.Current;
+                        if(fresh!=null && fresh.active && HasPlayerTape(fresh)) EnterPlayerStage();
+                        else {tab=2;page=0;}
+                    }
+                    return;
+                }
+            }
+            if(count==0&&!blocked&&!s.active&&!queued)
+                Write(R(17,147,w-34,33),defense?"Chưa có AI xin thách đấu.":"Hiện không có đối thủ hợp lệ.",text,Ice);
+            if(Button(R(13,h-67,138,34),queued?"Xem trong lúc chờ":"Sang sàn đấu",true,true)){tab=2;page=0;}
+        }
+
+        static void WaitingRoom(NroCup.State s,float w,float h)
+        {
+            Fill(R(12,122,w-24,105),Card);
+            Write(R(20,130,w-40,32),s.sessionDay==s.day?"Phiên trước đã kết thúc":"Đại hội chưa bắt đầu",middle,Gold);
+            Write(R(20,165,w-40,26),"Bắt đầu phiên 60 phút, AI đấu từng lượt 45 giây.",micro,Ice);
+            Write(R(20,191,w-40,25),"Muốn lên sàn, chọn đối thủ rồi xếp hàng.",micro,Ice);
+            if(Button(R((w-176)*.5f,h-74,176,40),"Bắt đầu thi đấu",syncReady))
+            {
+                if(NroCup.StartSession(out notice)){tab=2;page=0;}
+            }
+        }
+
+        static bool OtherArena(NroCup.State s)=>s.running&&s.arenaMap!=TileMap.mapID;
+        static void HostedElsewhere(NroCup.State s,float w,float h){
+            Fill(R(12,88,w-24,93),Card);
+            Write(R(18,96,w-36,32),"Phiên đang chạy ở Đại hội "+s.arenaMap,middle,Gold);
+            Write(R(18,135,w-36,25),"Đến đúng map để xem trực tiếp hoặc ghi danh.",middle,Ice);
+            Write(R(20,h-75,w-40,31),"Phiên còn "+Duration(NroCup.SessionMs-s.liveMs),middle,Teal);
+        }
+        static bool Queued(NroCup.State s)=>s.queued>=0;
+        static string Duration(int ms)
+        {
+            int seconds=(global::System.Math.Max(0,ms)+999)/1000;
+            return (seconds/60).ToString("00")+":"+(seconds%60).ToString("00");
+        }
+        static int MatchMs(NroCup.State s)=>global::System.Math.Max(0,s.liveMs-s.boutStartMs);
+        static void LiveFloor(NroCup.State s,float w,float h)
+        {
+            var m=s.matches!=null&&s.matches.Length>1?s.matches[1]:null;
+            float top=109,bottom=h-86;
+            if(OtherArena(s)){HostedElsewhere(s,w,h);return;}
+            if(!s.running){WaitingRoom(s,w,h);return;}
+            Write(R(12,82,w*.53f,26),"● TRỰC TIẾP  /  PHIÊN "+s.sessionNo,micro,Teal);
+            Write(R(w-164,82,155,26),"Phiên còn "+Duration(NroCup.SessionMs-s.liveMs),micro,Gold);
+            if(s.boutKind==1&&Ready(s,m)){
+                int ms=MatchMs(s);
+                PaintNativeRing(s,m,w,top,bottom,ms,true);
+                Write(R(14,top+42,w-28,18),NroCup.RemainingMatch(),middle,Gold);
+                var banter=NroCup.LiveBanter(s,out int speaker);
+                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))
+                    Banter(w,top+54,speaker==m.a,banter);
+            }else {
+                PaintGround(w,top,bottom);
+                Fill(R(17,top+7,w-34,30),Ink);
+                Write(R(21,top+7,w-42,30),"Sàn đấu đang đổi lượt…",middle,Ice);
+            }
+            int waiting=NroCup.VisibleWaiter(s),remote=NroCup.QueuedRemoteCount(s);
+            string waitingText=Valid(s,waiting)?"Chờ tại sàn: "+Name(s,waiting):"Chưa có AI chờ cạnh sàn";
+            Write(R(14,h-91,w-28,19),waitingText+" · "+remote+" AI chờ từ xa",micro,Ice);
+            bool queued=Queued(s);
+            if(queued){
+                string name=Name(s,s.queued);
+                string seat=s.queuedDefense?"Thủ hạng với ":"Chờ đấu với ";
+                string status=seat+name+(s.queueWait>0?" · còn "+s.queueWait+" trận":" · sắp lên sàn");
+                Write(R(15,h-70,w-133,32),status,micro,Teal);
+                if(Button(R(w-116,h-70,104,34),"Hủy chờ",syncReady,true)) NroCup.CancelQueue(out notice);
+            } else{
+                Write(R(15,h-70,w-153,32),"Xem đấu trực tiếp",micro,Teal);
+                if(Button(R(w-135,h-70,123,34),"Chọn đối thủ",true,true)){tab=0;page=0;notice="";}
+            }
+        }
+        static void Banter(float w,float y,bool left,string phrase)
+        {
+            float bw=global::System.Math.Min(184f,w*.43f),x=left?17:w-bw-17;
+            Fill(R(x+1,y+2,bw,20),new Color(.03f,.04f,.07f,.70f));
+            Fill(R(x,y,bw,19),new Color(.11f,.17f,.23f,.96f));
+            Fill(R(x,y,2,19),left?Teal:Gold);
+            Write(R(x+6,y,bw-9,19),phrase,micro,Ice);
+        }
+        static void Rankings(NroCup.State s,float w,float h)
+        {
+            CacheRanks(s);
+            if(seasonRanks){
+                int rows=Rows(h),len=seasonTable.Length;
+                for(int j=0;j<rows&&page*rows+j<len;j++){
+                    int k=page*rows+j;var r=seasonTable[k];float y=85+j*35;
+                    Fill(R(12,y,w-24,32),Card);Write(R(22,y,52,32),"#"+(k+1),middle,Gold);
+                    Write(R(81,y,w-186,32),r.name,text,r.id==NroCup.PlayerId?Teal:Ice);
+                    Write(R(w-102,y,90,32),r.points+" điểm",text,Ice);
+                }
+                if(len==0)Write(R(14,96,w-28,36),"Điểm mùa cập nhật sau lần chốt hạng đầu tiên.",middle,Ice);
+                if(Button(R(14,h-75,135,32),"Xem BXH kỳ này",true,true)){seasonRanks=false;page=0;}
+                Pager(w,h-75,len,rows);return;
+            }
+            var ranks=rankTable;if(ranks==null)return;
+            int n=Rows(h);int top=page*n;int me=NroCup.Mine();
+            for(int j=0;j<n&&top+j<ranks.Length;j++){
+                int i=ranks[top+j]; if(!Valid(s,i))continue;var f=s.entrants[i];float y=85+j*35;
+                Fill(R(12,y,w-24,32),Card);Write(R(21,y,53,32),"#"+(top+j+1),middle,Gold);
+                Write(R(82,y,w-180,32),f.name+(i==me?"  (bạn)":""),text,i==me?Teal:Ice);
+                Write(R(w-97,y,83,32),f.wins+" thắng",text,Ice);
+            } 
+            if(Button(R(14,h-75,135,32),"Xem BXH cả mùa",true,true)){seasonRanks=true;page=0;}
+            Pager(w,h-75,ranks.Length,n);
+        }
+        static void Honors(NroCup.State s,float w,float h)
+        {
+            int count=s.history==null?0:s.history.Length,n=Rows(h);
+            for(int j=0;j<n&&j+page*n<count;j++){
+                var f=s.history[count-1-(j+page*n)];if(f==null)continue;float y=86+j*35;
+                Fill(R(12,y,w-24,32),Card);Write(R(21,y,103,32),"Mùa "+f.season,middle,Gold);
+                Write(R(130,y,w-149,32),f.name,text,Ice);
+            }
+            if(count==0)Write(R(18,100,w-36,48),"Chưa có mùa nào khép lại.",middle,Ice);
+            Write(R(14,h-76,w-172,34),NroCup.SeasonDays+" ngày / mùa",text,Teal);Pager(w,h-75,count,n);
+        }
+        static void Rewards(NroCup.State s,float w,float h)
+        {
+            float y=85,step=Mathf.Min(29,(h-168)/6);
+            Write(R(16,y,w-32,step),"20:00 mỗi tối · giờ Việt Nam",title,Gold);y+=step;
+            Write(R(16,y,w-32,step),"Top 1: 300 ngọc   •   Top 2–5: 100   •   Top 6–10: 50",micro,Ice);y+=step;
+            Write(R(16,y,w-32,step),"Hạng #"+s.rank+" · trận hạng hoàn thành hôm nay: "+s.completed,text,Teal);y+=step;
+            Write(R(16,y,w-32,step),"Cần hoàn thành ít nhất 1 trận hạng trước 20:00 trong ngày.",micro,Ice);y+=step;
+            Write(R(16,y,w-32,step),"Chốt tiếp: "+NroCup.NextPayout(),micro,Ice);y+=step;
+            if(s.lastPayDay>0)Write(R(16,y,w-32,step),"Lần chốt trước: "+(s.lastPayRank>0?"#"+s.lastPayRank:"Không đủ điều kiện")+" · "+s.lastPayAmount+" ngọc",micro,Ice);
+            if(Button(R(15,h-76,Mathf.Min(298,w-30),37),"Nhận "+s.pending+" ngọc xanh",syncReady&&s.pending>0))NroCup.Claim(out notice);
+        }
+        static readonly int[] Frames={0,7,15,17};
+        static void PaintStage(NroCup.State s,float w,float h)
+        {
+            if(!HasPlayerTape(s)){ClearStage();return;}
+            var m=s.matches[0];
+            bool mine=s.active&&s.boutKind==2;
+            int ms=MatchMs(s);
+            float top=49,bottom=h-123;
+            PaintNativeRing(s,m,w,top,bottom,ms,mine);
+            if(mine){
+                Write(R(16,top+39,w-32,19),NroCup.RemainingMatch(),middle,Gold);
+                var banter=NroCup.LiveBanter(s,out int speaker);
+                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))Banter(w,top+59,speaker==m.a,banter);
+            }
+            string line=!syncReady?"Chưa đồng bộ. Chờ lưu rồi thử lại.":mine?
+                (string.IsNullOrEmpty(notice)?"Chọn kỹ năng · chạm điều hướng để di chuyển":notice):
+                m.draw?"Hòa · giữ nguyên hạng":m.walkover?"Trận đã kết thúc do bỏ cuộc hoặc hết giờ":
+                m.winner>=0?"Chiến thắng: "+Name(s,m.winner):"Không có kết quả";
+            Write(R(13,bottom+1,w-26,25),line,middle,mine?Ice:Gold);
+            if(!mine&&!string.IsNullOrEmpty(notice))Write(R(13,bottom+26,w-26,25),notice,micro,Gold);
+            if(Button(R(12,h-51,77,36),"‹ Trở lại",true,true)){
+                if(mine) RequestExit(s,ExitKind.Ladder);
+                else {ClearStage();tab=page=0;}
+                return;
+            }
+            if(!mine)return;
+            var fighter=NroCup.NativeFighter(m,true);
+            if(fighter!=null)PaintSkills(fighter,ms,w,h,NroCup.WindupSkill(m,true)>=0);
+            float step=(w-104)/4, x=92;
+            if(Button(R(x,h-51,step-4,36),"← Trái",syncReady,true))NroCup.Move(-1,out notice);
+            x+=step;
+            if(Button(R(x,h-51,step-4,36),"Dừng",syncReady,true))NroCup.Move(0,out notice);
+            x+=step;
+            if(Button(R(x,h-51,step-4,36),"Phải →",syncReady,true))NroCup.Move(1,out notice);
+            x+=step;
+            if(Button(R(x,h-51,step-4,36),"Né",syncReady,true))NroCup.Dodge(out notice);
+        }
+
+        // This renderer never executes skills or predicts a hit. Native runtime hp, x and
+        // cast/damage events are authoritative; easing only smooths positions between samples.
+        static string Number(long n)
+        {
+            if(n<10000)return n.ToString();
+            if(n<1000000)return (n/1000d).ToString("0.#")+"k";
+            if(n<1000000000)return (n/1000000d).ToString("0.#")+"tr";
+            return (n/1000000000d).ToString("0.##")+"t";
+        }
+        static string CostText(Ai20Fighter fighter,Ai20Skill skill)
+        {
+            if(skill.manaCost<=0)return "0 KI";
+            return skill.manaType==1?skill.manaCost+"% KI":Ai20Combat.Cost(fighter,skill)+" KI";
+        }
+        static void PaintSkills(Ai20Fighter fighter,int ms,float w,float h,bool winding)
+        {
+            var set=fighter.skills;
+            if(set==null||set.Length==0)return;
+            int n=global::System.Math.Min(set.Length,4);
+            bool multi=set.Length>n;
+            skillPage=global::System.Math.Min(skillPage,(set.Length-1)/n);
+            float left=multi?46:12, right=multi?46:12, step=(w-left-right)/n, row=h-94;
+            if(multi){
+                if(Button(R(12,row,29,37),"‹",skillPage>0,true))skillPage--;
+                if(Button(R(w-41,row,29,37),"›",skillPage<(set.Length-1)/n,true))skillPage++;
+            }
+            for(int j=0;j<n;j++){
+                int i=skillPage*n+j;if(i>=set.Length)break;
+                Ai20Skill skill=set[i];
+                if(object.ReferenceEquals(skill,null)||skill.id<0)continue;
+                long leftMs=global::System.Math.Max(0L,skill.readyAt-ms);
+                string cost=CostText(fighter,skill);
+                string detail=leftMs>0?(((leftMs+99)/100)/10d).ToString("0.#")+"s · "+cost:cost;
+                string caption=Ai20Combat.SkillName(skill.id);
+                if(string.IsNullOrEmpty(caption))caption="Chiêu "+skill.id;
+                Rect box=R(left+j*step,row,step-4,37);
+                if(Button(box,caption+"\n"+detail,syncReady&&!winding&&leftMs==0&&fighter.hp>0&&fighter.stunUntil<=ms&&fighter.ki>=Ai20Combat.Cost(fighter,skill),true)){
+                    NroCup.Fight(0,skill.id,out notice);
+                    return;
+                }
+            }
+        }
+        static float StatRatio(long value,long maximum)=>
+            maximum<=0?0:Mathf.Clamp01((float)((double)value/maximum));
+        static void PaintVital(float x,float y,float w,string name,Ai20Fighter f,Color tag)
+        {
+            Fill(R(x,y,w,39),Ink); Fill(R(x,y,2,39),tag);
+            Write(R(x+6,y+1,w-12,15),name,micro,Ice);
+            float size=(w-14)/2;
+            Write(R(x+6,y+17,size,14),"HP "+Number(f.hp),micro,Teal);
+            Write(R(x+11+size,y+17,size,14),"KI "+Number(f.ki),micro,Gold);
+            Fill(R(x+6,y+32,size,3),Card); Fill(R(x+6,y+32,size*StatRatio(f.hp,f.maxHp),3),Teal);
+            Fill(R(x+11+size,y+32,size,3),Card); Fill(R(x+11+size,y+32,size*StatRatio(f.ki,f.maxKi),3),Gold);
+        }
+        static readonly float[] shownX={0,0},shownY={0,0};
+        static readonly int[] lastVisualPair={-1,-1};
+        static int lastVisualSeed;
+        static double lastVisualAt;
+        static void PaintNativeRing(NroCup.State s,NroCup.Match m,float w,float top,float bottom,int ms,bool live)
+        {
+            PaintGround(w,top,bottom);
+            var a=NroCup.NativeFighter(m,true);var b=NroCup.NativeFighter(m,false);
+            if(a==null||b==null){
+                Write(R(14,top+8,w-28,26),"Đang đồng bộ dữ liệu võ đài…",middle,Ice);
+                return;
+            }
+            float bars=(w-51)*.5f;
+            PaintVital(16,top+3,bars,Name(s,m.a),a,Teal);
+            PaintVital(w-16-bars,top+3,bars,Name(s,m.b),b,Gold);
+            if(Event.current.type!=EventType.Repaint)return;
+            bool reset=lastVisualSeed!=m.seed||lastVisualPair[0]!=m.a||lastVisualPair[1]!=m.b;
+            float smooth=reset?1:Mathf.Clamp01((float)(Clock-lastVisualAt)*14f);
+            lastVisualAt=Clock;lastVisualSeed=m.seed;lastVisualPair[0]=m.a;lastVisualPair[1]=m.b;
+            shownX[0]=Mathf.Lerp(shownX[0],a.x,smooth);shownX[1]=Mathf.Lerp(shownX[1],b.x,smooth);
+            shownY[0]=Mathf.Lerp(shownY[0],a.y,smooth);shownY[1]=Mathf.Lerp(shownY[1],b.y,smooth);
+            float pad=48, ground=top+(bottom-top)*.84f;
+            float ax=pad+(w-2*pad)*Mathf.Clamp01(shownX[0]/960f),bx=pad+(w-2*pad)*Mathf.Clamp01(shownX[1]/960f);
+            float ay=ground-Mathf.Clamp(shownY[0]*.22f,0,30),by=ground-Mathf.Clamp(shownY[1]*.22f,0,30);
+            float size=Mathf.Clamp((bottom-top-46)*.65f,36,79);
+            int waiter=live?NroCup.VisibleWaiter(s):-1;
+            if(Valid(s,waiter)&&waiter!=m.a&&waiter!=m.b&&waiter!=NroCup.Mine()){
+                PaintSprite(s,waiter,2,w*.5f,ground-19,1,0,24);
+            }
+            int face=ax<=bx?1:-1;
+            NativeActor(s,m.a,0,a,b,ax,ay,face,size,ms,live,Teal,bx,by,NroCup.WindupSkill(m,true));
+            NativeActor(s,m.b,1,b,a,bx,by,-face,size,ms,live,Gold,ax,ay,NroCup.WindupSkill(m,false));
+        }
+        static void NativeActor(NroCup.State s,int idx,int slot,Ai20Fighter f,Ai20Fighter opponent,
+            float x,float y,int face,float size,int now,bool live,Color accent,float enemyX,float enemyY,int windup)
+        {
+            long age=f.lastSkill<0?int.MaxValue:now-f.lastCastAt;
+            long hitAge=opponent.lastDamage<=0||opponent.lastSkill<0?int.MaxValue:now-opponent.lastCastAt;
+            bool casting=live&&age>=0&&age<720, hurt=live&&hitAge>=0&&hitAge<460;
+            int frame=!live?0:f.stunUntil>now||hurt?3:casting?(age<120?1:2):windup>=0?1:0;
+            if(live&&f.shieldUntil>now){
+                Fill(R(x-size*.30f,y-size*.83f,size*.60f,size*.79f),new Color(.29f,.70f,1,.23f));
+            }
+            // Use the recorded event only. A buff or miss cannot emit a fake damage spark.
+            if(casting&&f.lastDamage>0&&Mathf.Abs(x-enemyX)>size*.8f){
+                float t=Mathf.Clamp01(age/720f);
+                Blast(x,enemyX,y-size*.40f,enemyY-size*.40f,.21f+t*.41f,accent);
+            }
+            PaintSprite(s,idx,slot,x,y,face,frame,size);
+            if(live&&windup>=0&&!hurt){
+                float cap=global::System.Math.Max(17f,y-size*.64f);
+                Fill(R(x-66,cap,132,17),new Color(.06f,.13f,.20f,.90f));
+                Write(R(x-63,cap,126,17),"Vận: "+Ai20Combat.SkillName(windup),micro,accent);
+            }
+            if(hurt){
+                float fade=1f-hitAge/460f;
+                Spark(x,y-size*.57f,fade,accent);
+                Write(R(x-43,y-size*.88f-8,86,19),"-"+Number(opponent.lastDamage),middle,Red);
+            }
+        }
+        static void PaintGround(float w,float y,float bottom)
+        {
+            Rect zone=R(11,y,w-22,bottom-y);
+            Fill(zone,new Color(.12f,.22f,.30f));
+            if(Event.current.type!=EventType.Repaint)return;
+            var bg=NroArenaArt.Backdrop;
+            if(bg!=null) GUI.DrawTexture(zone,bg,ScaleMode.ScaleAndCrop,false);
+            else{
+                Fill(R(11,y+zone.height*.40f,w-22,zone.height*.36f),new Color(.20f,.31f,.39f));
+                Fill(R(11,y+zone.height*.76f,w-22,zone.height*.24f),new Color(.25f,.36f,.39f));
+            }
+            Fill(R(11,bottom-13,w-22,2),Gold);
+        }
+        static void Blast(float x,float end,float y,float ey,float t,Color color)
+        {
+            if(t<.21f||t>.61f)return;
+            float p=Mathf.Clamp01((t-.32f)/.26f),a=Mathf.Lerp(x,end,p),b=Mathf.Lerp(y,ey,p);
+            int dir=end>=x?1:-1;
+            Fill(R(dir>0?a-21:a,b-2,21,4),color);Fill(R(a-7,b-5,14,10),color);Fill(R(a-4,b-3,8,6),Color.white);
+        }
+        static void Spark(float x,float y,float k,Color color)
+        {
+            for(int i=0;i<8;i++){float a=i*Mathf.PI/4,r=6+12*k; 
+                Fill(R(x+Mathf.Cos(a)*r-2,y+Mathf.Sin(a)*r-2,4,4),color);}
+            Fill(R(x-7*k,y-2,14*k,4),Color.white);Fill(R(x-2,y-7*k,4,14*k),Color.white);
+        }
+        static bool Part(int id)=>GameScr.parts!=null&&id>=0&&id<GameScr.parts.Length&&GameScr.parts[id]!=null&&GameScr.parts[id].pi!=null;
+        static Char Build(NroCup.State s,int idx)
+        {
+            var f=s.entrants[idx]; int look=(f.look&int.MaxValue)%9,g=look%3;
+            int hd=CreateCharScr.hairIDOld[g][look/3],b=Part(f.body)?f.body:CreateCharScr.defaultBody[g],l=Part(f.leg)?f.leg:CreateCharScr.defaultLeg[g];
+            if(idx==NroCup.Mine()){var p=Char.myCharz();if(p!=null&&Part(p.head)&&Part(p.body)&&Part(p.leg)){hd=p.head;b=p.body;l=p.leg;g=p.cgender;}}
+            if(!Part(hd)||!Part(l)||!Part(b))return null;
+            return new Char{ cName=f.name, head=hd,body=b,leg=l,cgender=g,bag=-1,statusMe=1,cHP=100,cHPFull=100};
+        }
+        static void PaintSprite(NroCup.State s,int idx,int k,float x,float y,int dir,int pose,float height)
+        {
+            if(Event.current.type!=EventType.Repaint)return;
+            if(spriteKeys[k]!=idx){sprites[k]=Build(s,idx);spriteKeys[k]=idx;}
+            var sp=sprites[k];Fill(R(x-height*.23f,y-2,height*.46f,4),new Color(.05f,.08f,.13f,.65f));
+            if(sp==null){
+                // Parts may still be loading on a stripped mobile build; preserve the duel silhouette.
+                Color c=k==0?Teal:Gold;float p=height/22;
+                Fill(R(x-3*p,y-20*p,6*p,5*p),c);Fill(R(x-4*p,y-16*p,8*p,9*p),c);
+                Fill(R(x-4*p,y-8*p,3*p,8*p),c);Fill(R(x+p,y-8*p,3*p,8*p),c);
+                Fill(R(dir>0?x:x-8*p,y-14*p,pose==2?8*p:5*p,2*p),Ice);return;
+            }
+            int z=global::System.Math.Max(1,mGraphics.zoomLevel);float fac=height/(34f*z);var previous=GUI.matrix;
+            try{GUIUtility.ScaleAroundPivot(new Vector2(fac,fac),new Vector2(x,y));sp.paintCharBody(brush,Mathf.RoundToInt(x/z),Mathf.RoundToInt(y/z),dir,Frames[Mathf.Clamp(pose,0,3)],false);}
+            finally{GUI.matrix=previous;}
+        }
+    }
+}
+CS_NRO_AI20_CUP_NroCupUi_cs
+cat > Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingDuel.cs <<'CS_NRO_AI20_CUP_OfflineLivingDuel_cs'
+using System;
+using UnityEngine;
+
+namespace Game1
+{
+    internal sealed class OfflineLivingDuel : MonoBehaviour
+    {
+        private static OfflineLivingDuel instance;
+        private OfflineLivingWorld.Profile opponent;
+        private NroCup.NativePractice bout;
+        private int skillPage;
+        private float millisecondRemainder;
+        private int map;
+        private bool suspended, skipFrame;
+        private GUIStyle heading, line, small;
+        private readonly mGraphics portraitGraphics = new mGraphics();
+        private readonly Color panel = new Color(.065f,.10f,.15f,.99f);
+        private readonly Color ink = new Color(.87f,.93f,1);
+        private readonly Color aqua = new Color(.40f,.86f,.75f);
+        private readonly Color red = new Color(.95f,.46f,.32f);
+        internal static bool Active => instance!=null && instance.opponent!=null;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void Install()
+        {
+            if (instance!=null) return;
+            var obj=new GameObject("NRO-OfflineLivingDuel");
+            DontDestroyOnLoad(obj);
+            instance=obj.AddComponent<OfflineLivingDuel>();
+        }
+
+        internal static bool TryOpen(OfflineLivingWorld.Profile profile, out string message)
+        {
+            if (profile==null || profile.IsPlayer || string.IsNullOrEmpty(profile.Id) || instance==null ||
+                !LocalTraining.IsPlaying)
+            { message="Không mở được lời mời đấu tập."; return false; }
+            var player=Char.myCharz();
+            if (player==null || player.cHP<=0 || player.isDie || Char.ischangingMap)
+            { message="Không mở được lời mời đấu tập."; return false; }
+            if (Active || NroPortableSaveMenu.BlocksGameplay || !LocalTraining.CanOpenSaveOverlay())
+            { message="Hãy rời giao chiến rồi mới gửi lời mời."; return false; }
+            LocalTraining.SyncTrainingClockForOverlay();
+            instance.opponent=profile;
+            instance.map=TileMap.mapID;
+            instance.bout=null;
+            instance.skipFrame=true;
+            instance.suspended=false;
+            if (GameCanvas.menu!=null) GameCanvas.menu.showMenu=false;
+            Main.main?.CancelInputForSaveOverlay();
+            message="";
+            return true;
+        }
+
+        private bool WorldStillSafe()
+        {
+            if (!LocalTraining.IsPlaying || !LocalTraining.WorldReady || TileMap.mapID!=map || Char.ischangingMap) return false;
+            var player=Char.myCharz();
+            return player!=null && player.cHP>0 && !player.isDie;
+        }
+
+        private void StartBout()
+        {
+            if (!WorldStillSafe() || !LocalTraining.CanOpenSaveOverlay()) { Close(); return; }
+            bout=NroCup.NativePractice.Open(opponent.Id);
+            if(bout==null){OfflineEconomy.Message("Đối thủ đang bận hoặc không đủ thể lực.");Close();return;}
+            skillPage=0;millisecondRemainder=0;
+            skipFrame=true;
+        }
+
+        private void Close()
+        {
+            LocalTraining.SyncTrainingClockForOverlay();
+            opponent=null;
+            bout=null;
+            Main.main?.CancelInputForSaveOverlay();
+        }
+
+        private void OnApplicationPause(bool paused)
+        {
+            suspended=paused;
+            if (Active) skipFrame=true;
+        }
+
+        private void Update()
+        {
+            if (opponent==null) return;
+            if (!WorldStillSafe()) { Close(); return; }
+            if (suspended || bout==null || bout.Finished) return;
+            if (skipFrame) { skipFrame=false; return; }
+            float ms=1000f*Mathf.Min(.15f,Time.unscaledDeltaTime)+millisecondRemainder;
+            int step=Mathf.FloorToInt(ms);millisecondRemainder=ms-step;
+            bout.Step(step);
+            RecordCompletedBout();
+        }
+
+        private NroCup.NativePractice recorded;
+        private void RecordCompletedBout()
+        {
+            if (bout==null || ReferenceEquals(recorded,bout) || !bout.Finished)
+                return;
+            recorded=bout;
+            OfflineLivingWorld.RecordDuelResult(opponent.Id,bout.Won,bout.Tie);
+        }
+
+        private void EnsureStyles()
+        {
+            if (heading!=null) return;
+            heading=new GUIStyle(GUI.skin.label){alignment=TextAnchor.MiddleCenter,fontSize=20,fontStyle=FontStyle.Bold};
+            line=new GUIStyle(heading){fontSize=14,fontStyle=FontStyle.Normal,wordWrap=true};
+            small=new GUIStyle(line){fontSize=12};
+            heading.normal.textColor=ink;line.normal.textColor=ink;small.normal.textColor=ink;
+        }
+
+        private static void Fill(Rect rect,Color tint)
+        {
+            if (rect.width<=0 || Event.current.type!=EventType.Repaint) return;
+            var old=GUI.color; GUI.color=tint;
+            GUI.DrawTexture(rect,Texture2D.whiteTexture); GUI.color=old;
+        }
+
+        private void Bar(Rect r,long value,long max,Color tint)
+        {
+            Fill(r,new Color(.17f,.23f,.31f,1f));
+            Fill(new Rect(r.x,r.y,r.width*(float)global::System.Math.Max(0d,global::System.Math.Min(1d,(double)value/global::System.Math.Max(1L,max))),r.height),tint);
+        }
+
+        private void OnGUI()
+        {
+            if (opponent==null || suspended || !WorldStillSafe()) return;
+            Rect safe=Screen.safeArea;
+            if (safe.width<=0 || safe.height<=0) return;
+            float px=Mathf.Min(safe.width/350f,safe.height/350f);
+            const float w=330,h=330;
+            float x=safe.xMin+(safe.width-w*px)/2;
+            float y=Screen.height-safe.yMax+(safe.height-h*px)/2;
+            Matrix4x4 previous=GUI.matrix;
+            int depth=GUI.depth;
+            Color color=GUI.color;
+            bool enabled=GUI.enabled;
+            try
+            {
+                GUI.matrix=Matrix4x4.TRS(new Vector3(x,y,0),Quaternion.identity,new Vector3(px,px,1));
+                GUI.depth=-160; GUI.color=Color.white; GUI.enabled=true;
+                EnsureStyles();
+                Fill(new Rect(0,0,w,h),new Color(.30f,.39f,.49f));
+                Fill(new Rect(1,1,w-2,h-2),panel);
+                GUI.Label(new Rect(8,5,w-16,32),"ĐẤU TẬP OFFLINE",heading);
+                GUI.Label(new Rect(9,34,w-18,24),opponent.Name+" · "+opponent.Role,line);
+                if (bout==null)
+                {
+                    GUI.Label(new Rect(24,65,w-48,61),"Mời đối thủ AI đấu tập 20 giây? Không cược, không mất HP/KI hay đồ thật.",line);
+                    PaintFighter(w/2,217,0,68f);
+                    GUI.Label(new Rect(20,222,w-40,42),"Dùng bộ chiêu thật, canh né và di chuyển để phản đòn.",small);
+                    if (GUI.Button(new Rect(18,275,123,42),"Hủy")) { Close(); return; }
+                    if (GUI.Button(new Rect(151,275,161,42),"Đồng ý đấu tập")) StartBout();
+                    return;
+                }
+
+                var a=bout.Player;var b=bout.Rival;
+                GUI.Label(new Rect(15,63,145,23),"HP "+a.hp+" · KI "+a.ki,small);
+                GUI.Label(new Rect(172,63,145,23),"HP "+b.hp+" · KI "+b.ki,small);
+                Bar(new Rect(18,85,141,6),a.hp,a.maxHp,aqua);Bar(new Rect(171,85,141,6),b.hp,b.maxHp,red);
+                Bar(new Rect(18,93,141,4),a.ki,a.maxKi,new Color(.47f,.64f,.96f));
+                Bar(new Rect(171,93,141,4),b.ki,b.maxKi,new Color(.47f,.64f,.96f));
+                int seconds=(NroCup.NativePractice.Limit-bout.Clock+999)/1000;
+                GUI.Label(new Rect(8,103,w-16,19),"Còn "+seconds+" giây",small);
+                PaintRing(w,a,b);
+                string cue=bout.Finished?(bout.Won?"Bạn thắng trận tập!":bout.Tie?"Hòa trận tập.":"Đối thủ thắng trận tập."):
+                   bout.RivalWindup>=0?"Đối thủ vận "+Ai20Combat.SkillName(bout.RivalWindup):
+                   bout.PlayerWindup>=0?"Đang vận "+Ai20Combat.SkillName(bout.PlayerWindup):bout.Notice??"Chọn chiêu hoặc tiến/lùi để giữ tầm.";
+                GUI.Label(new Rect(10,207,w-20,28),cue,line);
+                if(bout.Finished){
+                    if(GUI.Button(new Rect(88,270,154,42),"Xong"))Close();
+                }else{
+                    if(GUI.Button(new Rect(12,237,51,34),"←"))bout.Move(-1);
+                    if(GUI.Button(new Rect(65,237,53,34),"Dừng"))bout.Move(0);
+                    if(GUI.Button(new Rect(120,237,51,34),"→"))bout.Move(1);
+                    GUI.enabled=bout.Clock>=a.dodgeReady;
+                    if(GUI.Button(new Rect(174,237,60,34),"Né"))bout.Dodge();
+                    GUI.enabled=true;
+                    if(GUI.Button(new Rect(239,237,76,34),"Thoát")){Close();return;}
+                    var kit=a.skills;int pages=global::System.Math.Max(1,(kit.Length+2)/3);
+                    if(pages>1&&GUI.Button(new Rect(12,282,30,36),"›"))skillPage=(skillPage+1)%pages;
+                    for(int i=0;i<3&&skillPage*3+i<kit.Length;i++){
+                        var sk=kit[skillPage*3+i];string name=Ai20Combat.SkillName(sk.id);
+                        long cd=global::System.Math.Max(0L,sk.readyAt-bout.Clock);
+                        GUI.enabled=bout.PlayerWindup<0&&Ai20Combat.Ready(a,sk,bout.Clock);
+                        if(GUI.Button(new Rect(44+91*i,282,89,36),cd>0?name+"\n"+(cd+999)/1000+"s":name,small))bout.Use(sk.id);
+                    }
+                    GUI.enabled=true;
+                }
+            }
+            finally { GUI.matrix=previous;GUI.depth=depth;GUI.color=color;GUI.enabled=enabled; }
+        }
+
+        private void PaintRing(float w,Ai20Fighter a,Ai20Fighter b)
+        {
+            if(Event.current.type!=EventType.Repaint)return;
+            Fill(new Rect(16,123,w-32,81),bout.RivalWindup>=0?new Color(.28f,.12f,.16f):new Color(.12f,.18f,.23f));
+            Fill(new Rect(20,197,w-40,3),new Color(.33f,.42f,.5f));
+            float ax=27+(w-54)*a.x/NroCup.ArenaWidth,bx=27+(w-54)*b.x/NroCup.ArenaWidth;
+            int dir=ax<bx?1:-1;
+            float y=194;
+            int poseA=Pose(a,bout.PlayerWindup),poseB=Pose(b,bout.RivalWindup);
+            int z=global::System.Math.Max(1,mGraphics.zoomLevel);var player=Char.myCharz();
+            if(player!=null){
+                Matrix4x4 previous=GUI.matrix;float scale=61f/(34f*z);
+                try{
+                    GUIUtility.ScaleAroundPivot(new Vector2(scale,scale),new Vector2(ax,y));
+                    player.paintCharBody(portraitGraphics,Mathf.RoundToInt(ax/z),Mathf.RoundToInt(y/z),dir,
+                        poseA==1?7:poseA==2?15:poseA==3?17:0,false);
+                }
+                finally{GUI.matrix=previous;}
+            }
+            PaintFighter(bx,y,poseB,61f,-dir);
+            if(b.lastDamage>0&&bout.Clock-b.lastCastAt<450)
+                GUI.Label(new Rect(ax-24,y-72,60,24),"-"+b.lastDamage,small);
+            if(a.lastDamage>0&&bout.Clock-a.lastCastAt<450)
+                GUI.Label(new Rect(bx-24,y-72,60,24),"-"+a.lastDamage,small);
+        }
+
+        private int Pose(Ai20Fighter who,int windup)
+        {
+            if(who.hp<=0)return 3;
+            if(windup>=0)return 1;
+            return who.lastSkill>=0&&bout.Clock-who.lastCastAt<360?2:0;
+        }
+
+        private void PaintFighter(float x,float y,int pose,float referenceHeight,int direction=-1)
+        {
+            if (Event.current.type!=EventType.Repaint) return;
+            int zoom=global::System.Math.Max(1,mGraphics.zoomLevel);
+            float scale=referenceHeight/(34f*zoom);
+            Matrix4x4 previous=GUI.matrix;
+            try
+            {
+                GUIUtility.ScaleAroundPivot(new Vector2(scale,scale),new Vector2(x,y));
+                LivingWorldActors.PaintDuelOpponent(portraitGraphics,opponent,
+                    Mathf.RoundToInt(x/zoom),Mathf.RoundToInt(y/zoom),direction,pose);
+            }
+            finally { GUI.matrix=previous; }
+        }
+    }
+}
+CS_NRO_AI20_CUP_OfflineLivingDuel_cs
+
+
+# Native AI20 monster combat and one map projection per active identity.
+python3 - <<'PY_NRO_AI20_NATIVE'
+from pathlib import Path
+from hashlib import sha256
+d=Path("Assets/Scripts/Assembly-CSharp/Game1")
+expected={'LivingWorldActors.cs': 'c72f34361aead49fb25addd32784ec420458eac8da308ddce2e6679a4b59b2bb', 'LocalWorldActors.cs': '9cd191544f5570a9b57c363ecb3a7de10ef4b9813594acfcb7dbcd792e5c43b5'}
+for n,h in expected.items():
+    p=d/n
+    if not p.is_file() or sha256(p.read_bytes()).hexdigest()!=h:raise SystemExit("AI20 native requires the clean ab75a16 actor: "+n)
+def transform(name,operation):
+    p=d/name
+    s=p.read_text(encoding="utf-8-sig")
+    p.write_text(operation(s),encoding="utf-8")
+def region(s,a,b,new):
+    if s.count(a)!=1 or s.count(b)!=1:raise SystemExit("AI20 ambiguous native region")
+    i=s.index(a);j=s.index(b,i)
+    return s[:i]+new+s[j:]
+def once(s,a,b):
+    if s.count(a)!=1:raise SystemExit("AI20 ambiguous native hook: "+repr(a))
+    return s.replace(a,b,1)
+transform("LocalTraining.cs",lambda s:region(s,"        private static bool CanLivingWorldFight =>","        internal static void ReleaseLivingTarget",'        internal static bool Ai20StageVisible(int id) => playing&&currentMap?.id==id&&\n            currentMap.configOk&&currentMap.width>=20&&pendingMap==null&&!Flying&&!WaitingForRevive&&!Char.ischangingMap;\n        private static bool CanLivingWorldFight => Ai20StageVisible(TileMap.mapID)&&!TeleportSwordCasting;\n        internal static bool LivingPlayerFocus(Mob mob) => Char.myCharz()?.mobFocus==mob;\n        internal static bool ProtectLivingWorldMob(int template)=>campaign?.ProtectLivingWorldMob(template)==true;\n        internal static bool ProtectLivingBoss(string key)=>campaign?.ProtectLivingBoss(key,TileMap.mapID,dungeons?.Arena==true)==true;\n        internal static Mob FindLivingTarget(int actorId,int x,int y,bool wantsBoss,Mob preferred=null) =>\n            CanLivingWorldFight?actors?.FindLivingTarget(actorId,x,y,wantsBoss,preferred):null;\n        internal static bool AttackFromLiving(int actorId,Mob mob,int x,int y,long damage,int sleepMs,out long landed,out bool killed)\n        {\n            landed=0;killed=false;\n            return CanLivingWorldFight&&actors!=null&&actors.AttackFromLiving(actorId,mob,x,y,damage,sleepMs,out landed,out killed);\n        }\n\n'))
+transform("OfflineCampaign.cs",lambda s:once(s,'        internal void Defeat(int map, int mob, string boss, bool arena)','        internal bool ProtectLivingBoss(string key,int map,bool arena)\n        {\n            var step=Step;\n            return step!=null && (step.kind=="b"&&key!=null&&step.bosses.Contains(key) ||\n                step.kind=="a"&&arena&&step.values.Contains(map));\n        }\n\n        internal void Defeat(int map, int mob, string boss, bool arena)'))
+transform("OfflineDungeons.cs",lambda s:once(s,'                    wallet.Credit(current.reward);','                    wallet.Credit(current.reward);\n                    OfflineLivingWorld.World?.PlayerPartyCleared(current);'))
+PY_NRO_AI20_NATIVE
+cat > Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs <<'CS_NRO_AI20_NATIVE_LivingWorldActors_cs'
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Game1
+{
+    // Presentation and navigation only. LocalWorldActors owns the real HP/kill decision.
+    internal static class LivingWorldActors
+    {
+        private const int VisibleLimit = 3, DropLimit = 6, GridLimit = 96, Tile = 24;
+        private const float PlanInterval = .22f, RosterInterval = .85f, Windup = .24f, Recover = .38f;
+        private static readonly List<Unit> units = new List<Unit>(VisibleLimit);
+        private static readonly List<Drop> drops = new List<Drop>(DropLimit);
+        private static readonly GridNode[] frontier = new GridNode[GridLimit];
+        private static readonly HashSet<int> visited = new HashSet<int>();
+        private static readonly int[] RowOffsets = { 0, -1, 1, -2, 2 };
+        private static int map = -1;
+        private static float rosterAt;
+        private static string duelId;
+        private static readonly Stack<Unit> pool=new Stack<Unit>(VisibleLimit);
+        private static readonly string[] arenaIds=new string[VisibleLimit];
+        private static readonly Ai20Fighter[] arenaLive=new Ai20Fighter[VisibleLimit];
+        private static bool RenderCup=> (TileMap.mapID==52||TileMap.mapID==129)&&NroCupUi.IsOpen;
+        private static bool ArenaMap(int id)=>id==52||id==129;
+        private static long Ms(float t)=>(long)(t*1000f);
+        private static VisualActor duelSprite;
+
+        private sealed class Unit
+        {
+            internal OfflineLivingWorld.Profile profile;
+            internal VisualActor sprite;
+            internal Mob target;
+            internal Ai20Fighter native, enemy, spar;
+            internal float sparOrigin,sparGround;
+            internal int poseMs,gateDestination;
+            internal int plannedSkill=-1;
+            internal float decisionPhase;
+            internal float arrivedAt;
+            internal bool cup;
+            internal float decisionAt, readyAt, hitAt, effectUntil, travelAt;
+            internal float x, y, fromX, fromY, toX, toY, stepAge, stepDuration, arc;
+            internal int strikeX, strikeY;
+            internal bool moving, attacking, departed;
+        }
+
+        private sealed class VisualActor : Char
+        {
+            internal Unit unit;
+            internal int tint;
+            // This local NPC is not a network/pet Char. No stock update or networking.
+            public override void update() { }
+            public override void paint(mGraphics g)
+            {
+                if (GameScr.notPaint || RenderCup || !isPaint() || ModFunc.AnPlayer || !CanPaint(this)) return;
+                Matrix4x4 matrix=GUI.matrix;
+                try {
+                    if(unit!=null&&!unit.cup){
+                        float now=LocalTraining.Focus.Clock;
+                        float fade=unit.travelAt>0?Mathf.Clamp01((unit.travelAt-now)/.35f):
+                            Mathf.Clamp01((now-unit.arrivedAt)/.28f);
+                        if(fade<1f){
+                            int zoom=global::System.Math.Max(1,mGraphics.zoomLevel);
+                            GUIUtility.ScaleAroundPivot(Vector2.one*global::System.Math.Max(.08f,fade),
+                                new Vector2((cx+g.getTranslateX())*zoom,(cy+g.getTranslateY())*zoom));
+                        }
+                    }
+                    paintCharBody(g,cx,cy,cdir,cf,true);
+                } finally {GUI.matrix=matrix;}
+                if (unit != null){PaintStrike(g,unit);if(unit.native!=null)PaintVitals(g,unit);}
+                if(unit!=null)OfflineAiChat.PaintBubble(g,unit.sprite.charID,unit.sprite.cx,unit.sprite.cy-54);
+                mFont.tahoma_7b_white.drawString(g, cName, cx, cy - 39, mFont.CENTER);
+                g.setColor(tint);
+                g.fillRect(cx - 2, cy - 42, 4, 1);
+            }
+        }
+
+        private struct Drop
+        {
+            internal int owner, x, y, tint;
+            internal float expires;
+        }
+
+        private struct GridNode
+        {
+            internal int x, row, firstX, firstRow;
+            internal GridNode(int x, int row, int firstX, int firstRow)
+            { this.x = x; this.row = row; this.firstX = firstX; this.firstRow = firstRow; }
+        }
+
+        internal static bool IsActor(Char actor) => actor is VisualActor visual && visual.unit != null;
+
+        private static bool ValidPart(int i) =>
+            GameScr.parts != null && i >= 0 && i < GameScr.parts.Length && GameScr.parts[i] != null && GameScr.parts[i].pi != null;
+
+        private static bool CanPaint(Char actor) =>
+            ValidPart(actor.head) && ValidPart(actor.body) && ValidPart(actor.leg);
+
+        private static VisualActor MakeCharacter(OfflineLivingWorld.Profile profile)
+        {
+            int look = (profile.Look & 0x7fffffff) % 9;
+            int gender = look % 3, hair = look / 3;
+            int h = ValidPart(profile.HeadPart)?profile.HeadPart:CreateCharScr.hairIDOld[gender][hair];
+            int b = ValidPart(profile.BodyPart) ? profile.BodyPart : CreateCharScr.defaultBody[gender];
+            int l = ValidPart(profile.LegPart) ? profile.LegPart : CreateCharScr.defaultLeg[gender];
+            if (!ValidPart(h) || !ValidPart(b) || !ValidPart(l)) return null;
+            return new VisualActor
+            {
+                charID = profile.ActorId, cName = profile.Name, cgender = gender, head = h, body = b, leg = l,
+                bag = -1, statusMe = 1, cHP = 5000, cHPFull = 5000, cMP = 5000, cMPFull = 5000,
+                isShadown = false, tint = profile.BadgeColor
+            };
+        }
+
+        internal static void PaintDuelOpponent(mGraphics g, OfflineLivingWorld.Profile profile, int x, int y, int direction, int pose)
+        {
+            if (profile == null) return;
+            if (!string.Equals(duelId, profile.Id, StringComparison.Ordinal) || duelSprite == null)
+            {
+                duelId = profile.Id;
+                duelSprite = MakeCharacter(profile);
+            }
+            if (duelSprite == null || !CanPaint(duelSprite)) return;
+            int frame = pose == 1 ? 7 : pose == 2 ? 15 : pose == 3 ? 17 : 0;
+            duelSprite.paintCharBody(g, x, y, direction < 0 ? -1 : 1, frame, false);
+        }
+
+        internal static string IdFor(int actorId)
+        {
+            int index=-20000-actorId;
+            return index>=0&&index<OfflineLivingWorld.Ids.Length?OfflineLivingWorld.Ids[index]:null;
+        }
+        internal static bool CanShareDungeon(int actorId)
+        {
+            string id=IdFor(actorId);
+            if(id==null||!OfflineAiSocial.IsPlayerDungeonParty(id))return false;
+            var c=OfflineLivingWorld.World?.ReadState(id);
+            return c!=null&&c.map==TileMap.mapID&&c.partyRoute>0&&c.partyRoute==LocalTraining.DungeonId;
+        }
+        internal static bool TryGetAvatar(int actorId,out Char ch)
+        {
+            ch=null;for(int i=0;i<units.Count;i++){
+                var u=units[i];
+                if(!u.cup&&u.spar==null&&u.sprite.charID==actorId&&u.native!=null&&u.native.hp>0){ch=u.sprite;return true;}
+            }
+            return false;
+        }
+        private static void SyncBody(Unit u)
+        {
+            var f=u.native;if(f==null)return;var ch=u.sprite;
+            ch.cHP=f.hp;ch.cHPFull=f.maxHp;ch.cMP=f.ki;ch.cMPFull=f.maxKi;ch.cDefull=f.armor;
+        }
+        private static Unit Acquire(OfflineLivingWorld.Profile p,float x,float y,float now,bool cup)
+        {
+            Unit u=pool.Count==0?null:pool.Pop();
+            if(u==null){
+                var ch=MakeCharacter(p);if(ch==null)return null;
+                u=new Unit{sprite=ch,enemy=new Ai20Fighter()};
+            }else{
+                var ch=u.sprite;int look=(p.Look&int.MaxValue)%9,gender=look%3;
+                ch.head=ValidPart(p.HeadPart)?p.HeadPart:CreateCharScr.hairIDOld[gender][look/3];
+                ch.body=ValidPart(p.BodyPart)?p.BodyPart:CreateCharScr.defaultBody[gender];
+                ch.leg=ValidPart(p.LegPart)?p.LegPart:CreateCharScr.defaultLeg[gender];
+                if(!CanPaint(ch)){pool.Push(u);return null;}
+                ch.cgender=gender;ch.charID=p.ActorId;ch.cName=p.Name;ch.tint=p.BadgeColor;
+                ch.cf=0;ch.statusMe=1;ch.chatInfo=null;ch.isDie=false;ch.bag=-1;
+            }
+            u.profile=p;u.cup=cup;u.arrivedAt=now;u.decisionAt=now+units.Count*.09f;u.readyAt=now;u.travelAt=0;
+            u.moving=u.attacking=u.departed=false;u.target=null;u.plannedSkill=-1;
+            u.hitAt=u.effectUntil=u.decisionPhase=0;
+            u.spar=null;u.gateDestination=-2;u.native=cup?null:OfflineLivingWorld.World?.SnapshotActor(p.Id,Ms(LocalTraining.Focus.Clock));
+            if(!cup&&(u.native==null||u.native.hp<=0)){pool.Push(u);return null;}
+            u.sprite.unit=u;Place(u,x,y);SyncBody(u);
+            GameScr.vCharInMap.addElement(u.sprite);units.Add(u);
+            if(!cup)OfflineLivingWorld.SetPresence(u.sprite,p.Id);
+            return u;
+        }
+        private static void Remove(Unit unit)
+        {
+            if(unit.target!=null)LocalTraining.ReleaseLivingTarget(unit.sprite.charID,unit.target);
+            if(!unit.cup&&unit.spar==null&&unit.native!=null)
+                OfflineLivingWorld.World?.StoreActor(unit.profile.Id,unit.native,Ms(LocalTraining.Focus.Clock));
+            OfflineLivingWorld.RemovePresence(unit.sprite);
+            GameScr.vCharInMap.removeElement(unit.sprite);
+            var player=Char.myCharz();if(player!=null&&player.charFocus==unit.sprite)player.charFocus=null;
+            unit.sprite.unit=null;unit.sprite.chatInfo=null;unit.target=null;unit.native=null;unit.spar=null;unit.profile=null;
+            if(pool.Count<VisibleLimit)pool.Push(unit);
+        }
+
+        internal static void Reset()
+        {
+            for (int i = 0; i < units.Count; i++) Remove(units[i]);
+            units.Clear();
+            drops.Clear();
+            OfflineLivingWorld.ClearPresence();
+            map = -1;
+            rosterAt = 0f;
+        }
+
+        private static bool ClearOfPortal(int x, int y)
+        {
+            for (int i = 0; i < TileMap.vGo.size(); i++)
+            {
+                if (TileMap.vGo.elementAt(i) is Waypoint w && x >= w.minX - 22 && x <= w.maxX + 22 &&
+                    y >= w.minY - 22 && y <= w.maxY + 22) return false;
+            }
+            return true;
+        }
+
+        private static bool SafeFoot(int x, int row) =>
+            x >= 36 && x <= TileMap.pxw - 36 && row >= 2 && LocalTraining.Walkable(x, row)
+            && (!TileMap.isInAirMap() || row * Tile < TileMap.pxh - 48) && ClearOfPortal(x, row * Tile);
+
+        private static bool FindSpawn(int aroundX, int aroundY, int slot, out int x, out int y)
+        {
+            int col = aroundX / Tile, row = aroundY / Tile;
+            int side = slot % 2 == 0 ? 1 : -1;
+            for (int k = 0; k < 12; k++)
+            {
+                int dx = (2 + slot + k / 2) * side * (k % 2 == 0 ? 1 : -1);
+                x = (col + dx) * Tile + Tile / 2;
+                if (global::System.Math.Abs(x - aroundX) < 42) continue;
+                bool distant = true;
+                for (int i = 0; i < units.Count; i++)
+                    if (global::System.Math.Abs(units[i].x - x) < 24) { distant = false; break; }
+                if (!distant) continue;
+                for (int r = 0; r < 7; r++)
+                {
+                    int candidateRow = row + (r + 1) / 2 * (r % 2 == 0 ? 1 : -1);
+                    if (!SafeFoot(x, candidateRow)) continue;
+                    y = candidateRow * Tile;
+                    return true;
+                }
+            }
+            x = y = 0;
+            return false;
+        }
+
+        private static bool IsWanted(string id, OfflineLivingWorld.Profile[] roster)
+        {
+            for(int i=0;i<roster.Length;i++){var p=roster[i];if(p!=null&&p.Id==id)return true;}
+            return false;
+        }
+
+        private static readonly OfflineLivingWorld.Profile[] partyView=new OfflineLivingWorld.Profile[VisibleLimit];
+        private static int partyCount;
+        private static void ReadParty()
+        {
+            var w=OfflineLivingWorld.World;
+            int stage=TileMap.mapID, route=LocalTraining.DungeonId;
+            w?.SyncPlayerParty(stage,route);
+            var ids=OfflineLivingWorld.Ids;partyCount=0;
+            for(int i=0;i<ids.Length&&partyCount<VisibleLimit;i++){
+                string id=ids[i];if(!OfflineAiSocial.IsPlayerDungeonParty(id))continue;
+                var p=OfflineLivingWorld.ProfileFor(id);var c=w?.ReadState(id);
+                if(p!=null&&c!=null&&c.hp>0&&c.map==stage&&c.partyRoute==route&&route>0)partyView[partyCount++]=p;
+            }
+            for(int i=partyCount;i<VisibleLimit;i++)partyView[i]=null;
+        }
+        private static bool TryArrival(OfflineLivingWorld.Profile p,Char player,out int x,out int y)
+        {
+            var scene=LocalWorldCatalog.FindMap(map);int from=OfflineLivingWorld.World?.EntryFrom(p.Id)??-1;
+            if(scene?.portals!=null&&from>=0){
+                foreach(var gate in scene.portals){
+                    if(gate==null||gate.mapId!=from)continue;
+                    int side=(gate.minX+gate.maxX)/2<TileMap.pxw/2?1:-1;
+                    for(int i=0;i<5;i++){
+                        int goal=((side>0?gate.maxX+26+i*Tile:gate.minX-26-i*Tile)/Tile)*Tile+Tile/2;
+                        for(int r=0;r<RowOffsets.Length;r++){
+                            int row=gate.maxY/Tile+RowOffsets[r];
+                            if(SafeFoot(goal,row)){x=goal;y=row*Tile;return true;}
+                        }
+                    }
+                }
+            }
+            // No portal for an offline arrival/companion: prefer an off-camera walkable edge.
+            int edge=player.cx<TileMap.pxw/2?GameScr.cmx+GameScr.gW+46:GameScr.cmx-46;
+            edge=Mathf.Clamp(edge,50,TileMap.pxw-50);
+            if(FindSpawn(edge,player.cy,units.Count,out x,out y)&&
+               (x<GameScr.cmx-10||x>GameScr.cmx+GameScr.gW+10))return true;
+            // On tiny maps an entry fade is preferable to silently creating a duplicate.
+            return FindSpawn(player.cx,player.cy,units.Count,out x,out y);
+        }
+        private static void SyncRoster(int activeMap,float now)
+        {
+            bool dungeon=LocalTraining.InDungeon;
+            if(dungeon)ReadParty();
+            var roster=dungeon?partyView:OfflineLivingWorld.VisibleRoster(activeMap);
+            for(int i=units.Count-1;i>=0;i--){
+                Unit u=units[i];
+                if(!u.cup&&roster!=null&&IsWanted(u.profile.Id,roster)&&
+                   (dungeon||OfflineLivingWorld.World?.IsArenaMember(u.profile.Id)!=true)&&GameScr.vCharInMap.contains(u.sprite))continue;
+                Remove(u);units.RemoveAt(i);
+            }
+            var player=Char.myCharz();if(roster==null||player==null)return;
+            for(int i=0;i<roster.Length;i++){
+                var p=roster[i];
+                if(p==null||p.IsPlayer||p.ActorId>=0||p.ActorId==player.charID||
+                   !dungeon&&OfflineLivingWorld.World?.IsArenaMember(p.Id)==true)continue;
+                Unit existing=null;
+                for(int j=0;j<units.Count;j++)if(units[j].profile.Id==p.Id){existing=units[j];break;}
+                if(existing!=null){
+                    existing.profile=p;
+                    if(ValidPart(p.BodyPart))existing.sprite.body=p.BodyPart;
+                    if(ValidPart(p.LegPart))existing.sprite.leg=p.LegPart;
+                    continue;
+                }
+                if(units.Count>=VisibleLimit||GameScr.findCharInMap(p.ActorId)!=null||
+                   !TryArrival(p,player,out int x,out int y))continue;
+                Acquire(p,x,y,now,false);
+            }
+            for(int i=0;i<units.Count;i++)OfflineLivingWorld.SetPresence(units[i].sprite,units[i].profile.Id);
+        }
+        private static void ProjectCup(float now)
+        {
+            // The modal owns its three sprite slots, not a fourth on the map canvas.
+            var s=NroCup.Current;
+            Array.Clear(arenaIds,0,arenaIds.Length);Array.Clear(arenaLive,0,arenaLive.Length);
+            if(!RenderCup&&NroCup.OwnsArenaProjection(map)){
+                NroCup.CopyArenaReservations(map,arenaIds);
+                var m=s?.matches[s.boutKind==2?0:1];
+                if(m!=null)for(int i=0;i<VisibleLimit;i++){
+                    string id=arenaIds[i];
+                    if(id==null)continue;
+                    if(m.a>=0&&s.entrants[m.a].id==id)arenaLive[i]=NroCup.NativeFighter(m,true);
+                    else if(m.b>=0&&s.entrants[m.b].id==id)arenaLive[i]=NroCup.NativeFighter(m,false);
+                }
+            }
+            for(int i=units.Count-1;i>=0;i--){
+                var u=units[i];
+                if(u.cup&&Array.IndexOf(arenaIds,u.profile.Id)>=0&&GameScr.vCharInMap.contains(u.sprite))continue;
+                Remove(u);units.RemoveAt(i);
+            }
+            int floor=map==129?411:336;
+            for(int i=0;i<VisibleLimit;i++){
+                string id=arenaIds[i];if(id==null)continue;
+                if(!NroCup.TryArenaPose(id,out var pose))continue;
+                var f=arenaLive[i];
+                float x=32+(TileMap.pxw-64)*Mathf.Clamp01(pose.X/960f),y=floor-Mathf.Min(38,pose.Y*.22f);
+                if(pose.Waiting)y-=12;
+                Unit u=null;for(int j=0;j<units.Count;j++)if(units[j].profile.Id==id){u=units[j];break;}
+                if(u==null&&units.Count<VisibleLimit){var p=OfflineLivingWorld.ProfileFor(id);if(p!=null)u=Acquire(p,x,y,now,true);}
+                if(u==null)continue;
+                u.native=f;SyncBody(u);Place(u,x,y);
+                u.sprite.cdir=pose.Direction;
+                int skill=pose.NativeSkill;
+                u.sprite.cf=pose.Pose==3?17:pose.Pose==0?0:SkillFrame(f?.Skill(skill),pose.Pose-1,pose.Pose==1?7:15);
+            }
+        }
+
+        private static void Place(Unit u, float x, float y)
+        {
+            u.x = x;
+            u.y = y;
+            var ch = u.sprite;
+            ch.cx = ch.cxSend = ch.cxFocus = Mathf.RoundToInt(x);
+            ch.cy = ch.cySend = ch.cyFocus = Mathf.RoundToInt(y);
+        }
+
+        private static bool Traversable(int fromX, int fromY, int endX, int endY, float arc)
+        {
+            // Samples both feet and head even on stairs/jumps; never set any waypoint command.
+            for (int i = 1; i <= 5; i++)
+            {
+                float t = i / 6f;
+                int x = Mathf.RoundToInt(Mathf.Lerp(fromX, endX, t));
+                int y = Mathf.RoundToInt(Mathf.Lerp(fromY, endY, t) - arc * (4f * t * (1f - t)));
+                if (y < 26 || !ClearOfPortal(x, y) || TileMap.tileTypeAt(x, y - 3, 2) ||
+                    TileMap.tileTypeAt(x, y - 26, 2)) return false;
+            }
+            return true;
+        }
+
+        private static float ArcHeight(int x1, int y1, int x2, int y2)
+        {
+            if (y1 == y2 && global::System.Math.Abs(x2 - x1) <= Tile) return 0f;
+            return 15f + global::System.Math.Abs(y1 - y2) * .30f;
+        }
+
+        private static bool SearchStep(Unit u, int wantedX, int wantedY, out int toX, out int toY)
+        {
+            toX = Mathf.RoundToInt(u.x);
+            toY = Mathf.RoundToInt(u.y);
+            int startX = toX, startRow = toY / Tile;
+            int best = Score(startX, startRow * Tile, wantedX, wantedY);
+            frontier[0] = new GridNode(startX, startRow, -1, -1);
+            visited.Clear();
+            visited.Add(startRow * TileMap.tmw + startX / Tile);
+            int head = 0, end = 1;
+            while (head < end && end < GridLimit)
+            {
+                GridNode node = frontier[head++];
+                int preferred = wantedX < node.x ? -1 : 1;
+                for (int sideIndex = 0; sideIndex < 2 && end < GridLimit; sideIndex++)
+                {
+                    int side = sideIndex == 0 ? preferred : -preferred;
+                    for (int width = 1; width <= 2 && end < GridLimit; width++)
+                    {
+                        int destX = node.x + side * width * Tile;
+                        for (int r = 0; r < RowOffsets.Length && end < GridLimit; r++)
+                        {
+                            int destRow = node.row + RowOffsets[r], y = destRow * Tile;
+                            int key = destRow * TileMap.tmw + destX / Tile;
+                            if (visited.Contains(key) || !SafeFoot(destX, destRow)) continue;
+                            float arc = ArcHeight(node.x, node.row * Tile, destX, y);
+                            if (!Traversable(node.x, node.row * Tile, destX, y, arc)) continue;
+                            int firstX = node.firstX < 0 ? destX : node.firstX;
+                            int firstRow = node.firstRow < 0 ? destRow : node.firstRow;
+                            frontier[end++] = new GridNode(destX, destRow, firstX, firstRow);
+                            visited.Add(key);
+                            int score = Score(destX, y, wantedX, wantedY);
+                            if (score >= best) continue;
+                            toX = firstX;
+                            toY = firstRow * Tile;
+                            best = score;
+                            if (best <= 13) return true;
+                        }
+                    }
+                }
+            }
+            return toX != startX;
+        }
+
+        private static int Score(int x, int y, int dx, int dy) => global::System.Math.Abs(x - dx) + 2 * global::System.Math.Abs(y - dy);
+
+        private static bool BeginStep(Unit u, int x, int y)
+        {
+            if (!SearchStep(u, x, y, out int endX, out int endY)) return false;
+            u.fromX = u.x;
+            u.fromY = u.y;
+            u.toX = endX;
+            u.toY = endY;
+            u.arc = ArcHeight((int)u.x, (int)u.y, endX, endY);
+            u.stepAge = 0f;
+            u.stepDuration = Mathf.Clamp(global::System.Math.Abs(endX - u.x) / 105f, .22f, .52f);
+            u.sprite.cdir = endX >= u.x ? 1 : -1;
+            u.moving = true;
+            return true;
+        }
+
+        private static void Move(Unit u, float dt)
+        {
+            u.stepAge += dt;
+            float f = Mathf.Clamp01(u.stepAge / u.stepDuration);
+            Place(u, Mathf.Lerp(u.fromX, u.toX, f),
+                Mathf.Lerp(u.fromY, u.toY, f) - u.arc * (4f * f * (1f - f)));
+            if (f >= 1f)
+            {
+                u.moving = false;
+                u.sprite.cf = 0;
+                u.sprite.statusMe = 1;
+            }
+            else
+            {
+                u.sprite.cf = u.arc > 0f ? (f < .52f ? 7 : 12) : 2 + (int)(u.stepAge * 19f) % 5;
+                u.sprite.statusMe = u.arc > 0f ? 3 : 2;
+            }
+        }
+
+        private static int OwnedDrop(int actorId)
+        {
+            for (int i = 0; i < drops.Count; i++) if (drops[i].owner == actorId) return i;
+            return -1;
+        }
+
+        private static void AddDrop(Unit u, int x, int y, float now)
+        {
+            if (drops.Count >= DropLimit) drops.RemoveAt(0);
+            // A private visual token, not ItemMap, never part of any wallet/inventory.
+            int floor = Mathf.Clamp((y + Tile - 1) / Tile, 2, global::System.Math.Max(2, TileMap.tmh - 2));
+            for (int i = 0; i < 5; i++)
+            {
+                if (floor + i >= TileMap.tmh - 1) break;
+                if (!SafeFoot(x, floor + i)) continue;
+                drops.Add(new Drop { owner = u.sprite.charID, x = x, y = (floor + i) * Tile, tint = u.sprite.tint, expires = now + 8f });
+                return;
+            }
+        }
+
+        private static bool SeekDrop(Unit u, float now)
+        {
+            int index = OwnedDrop(u.sprite.charID);
+            if (index < 0) return false;
+            var d = drops[index];
+            if (global::System.Math.Abs(d.x - u.x) <= 25f && global::System.Math.Abs(d.y - u.y) <= 28f)
+            {
+                drops.RemoveAt(index);
+                OfflineLivingWorld.World?.Collect(u.profile.Id);
+                u.readyAt = global::System.Math.Max(u.readyAt, now + .28f);
+                return true;
+            }
+            return BeginStep(u, d.x, d.y);
+        }
+
+        private static bool StrikeClear(int x, int y, Mob target)
+        {
+            int height = global::System.Math.Max(8, global::System.Math.Min(24, target.h / 2));
+            for (int i = 1; i < 7; i++)
+            {
+                float t = i / 7f;
+                int px = Mathf.RoundToInt(Mathf.Lerp(x, target.x, t));
+                int py = Mathf.RoundToInt(Mathf.Lerp(y - 17, target.y - height, t));
+                if (TileMap.tileTypeAt(px, py, 2)) return false;
+            }
+            return true;
+        }
+
+        private static bool IsFighting(int goal)=>goal==(int)Ai20Goal.Train||goal==(int)Ai20Goal.Hunt||
+            goal==(int)Ai20Goal.Contest||goal==(int)Ai20Goal.Dungeon;
+        private static bool TryDepart(Unit u,float now)
+        {
+            if(LocalTraining.InDungeon||u.target!=null)return false;
+            var w=OfflineLivingWorld.World;int destination=w?.Destination(u.profile.Id)??-2;
+            if(destination< -1){u.travelAt=0;u.gateDestination=-2;return false;}
+            if(u.gateDestination!=destination){u.gateDestination=destination;u.travelAt=0;}
+            var scene=LocalWorldCatalog.FindMap(map);int gx=0,gy=0,best=int.MaxValue;
+            if(scene?.portals!=null)
+                foreach(var gate in scene.portals){
+                    if(gate==null||destination>=0&&gate.mapId!=destination)continue;
+                    int side=(gate.minX+gate.maxX)/2<TileMap.pxw/2?1:-1;
+                    for(int j=0;j<4;j++){
+                        int x=((side>0?gate.maxX+26+j*8:gate.minX-26-j*8)/Tile)*Tile+Tile/2;
+                        for(int k=0;k<RowOffsets.Length;k++){
+                            int r=gate.maxY/Tile+RowOffsets[k];
+                            int cost=Score((int)u.x,(int)u.y,x,r*Tile);
+                            if(cost>=best||!SafeFoot(x,r))continue;
+                            gx=x;gy=r*Tile;best=cost;
+                        }
+                    }
+                }
+            if(best==int.MaxValue){
+                // The manager can also select a legitimate capsule/desk route. Prefer actual
+                // directed portals above, but recover through the nearest offscreen edge here.
+                int x=u.x<TileMap.pxw*.5f?Tile+Tile/2:((TileMap.pxw-2*Tile)/Tile)*Tile+Tile/2;
+                for(int i=0;i<RowOffsets.Length;i++){
+                    int r=(int)u.y/Tile+RowOffsets[i];
+                    if(!SafeFoot(x,r))continue;gx=x;gy=r*Tile;best=Score((int)u.x,(int)u.y,x,gy);break;
+                }
+                if(best==int.MaxValue)return false;
+            }
+            if(best>24)return BeginStep(u,gx,gy);
+            // Move to the actual catalog portal, then ease out instead of instantly
+            // rendering out-of-map movement in front of the human's camera.
+            if(u.travelAt<=0){u.travelAt=now+.35f;return true;}
+            if(now<u.travelAt)return true;
+            u.departed=w.FinishExit(u.profile.Id);
+            u.travelAt=0;
+            return u.departed;
+        }
+        private static void TargetSnapshot(Unit u,Mob monster)
+        {
+            var e=u.enemy;e.x=monster.x;e.y=monster.y;e.hp=monster.hp;e.maxHp=monster.maxHp;
+            e.stunUntil=LocalTraining.TeleportSwordLocks(monster)?long.MaxValue:0;
+            e.shieldUntil=e.invulnerableUntil=0;
+        }
+        private static void Release(Unit u)
+        {
+            if(u.target!=null)LocalTraining.ReleaseLivingTarget(u.sprite.charID,u.target);
+            u.target=null;
+        }
+        private static void Plan(Unit u,float now,long ms)
+        {
+            var w=OfflineLivingWorld.World;var c=w?.ReadState(u.profile.Id);var f=u.native;var ch=u.sprite;
+            if(c==null||f==null||f.hp<=0)return;
+            f.x=ch.cx;f.y=ch.cy;f.direction=ch.cdir;
+            bool companion=LocalTraining.InDungeon?OfflineAiSocial.IsPlayerDungeonParty(u.profile.Id):OfflineAiSocial.IsPlayerParty(u.profile.Id);
+            if(f.hp<f.maxHp/3&&ms>=f.beanReady){
+                f.beanReady=ms+1000;
+                if(w.ConsumeBean(u.profile.Id,ms)){
+                    // Uses the same capped actual heal/ki carried by the wallet's bean resolver.
+                    f.hp=global::System.Math.Min(f.maxHp,c.hp);f.ki=global::System.Math.Min(f.maxKi,c.ki);
+                    f.beanReady=ms+OfflineEconomy.BeanCooldownMs;SyncBody(u);
+                }
+            }
+            if(f.hp<f.maxHp/5&&f.shieldUntil<=ms&&f.beanReady>ms){
+                if(u.target!=null){
+                    int retreat=ch.cx<u.target.x?-1:1;Release(u);
+                    BeginStep(u,Mathf.Clamp(ch.cx+retreat*90,42,TileMap.pxw-42),ch.cy);u.readyAt=now+1.15f;
+                }
+                return;
+            }
+            var player=Char.myCharz();
+            bool wantsTalk=!companion&&OfflineLivingWorld.RivalApproaches(u.profile.Id);
+            if(player!=null&&(companion||wantsTalk)){
+                long dx=global::System.Math.Abs((long)player.cx-ch.cx),dy=global::System.Math.Abs((long)player.cy-ch.cy);
+                if(wantsTalk&&dx<=72&&dy<=50)OfflineLivingWorld.TryRivalOffer(u.profile);
+                if(companion&&(dx>112||dy>64)||wantsTalk&&dx<=170&&dy<=100&&LocalTraining.CanOpenSaveOverlay()){
+                    Release(u);if(wantsTalk&&dx<=72&&dy<=50)return;
+                    BeginStep(u,player.cx+(ch.cx<player.cx?-42:42),player.cy);return;
+                }
+            }
+            if(!companion&&w.Destination(u.profile.Id)>=-1){
+                Release(u);if(TryDepart(u,now))return;
+            }
+            if(SeekDrop(u,now))return;
+            if(now<u.readyAt||ms<f.stunUntil)return;
+            Mob aid=OfflineAiWitness.ProtectionTarget(u.profile.Id);
+            bool activity=companion||IsFighting(c.goal)||aid!=null;
+            if(!activity){Release(u);return;}
+            bool boss=c.goal==(int)Ai20Goal.Hunt||c.goal==(int)Ai20Goal.Contest;
+            Mob found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,boss,aid);
+            if(found==null&&companion&&LocalTraining.InDungeon)
+                found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,!boss,aid);
+            if(!ReferenceEquals(u.target,found)){
+                Release(u);u.target=found;
+            }
+            if(found==null||found.hp<=0)return;
+            TargetSnapshot(u,found);
+            ch.cdir=found.x>=ch.cx?1:-1;f.direction=ch.cdir;
+            if(StrikeClear(ch.cx,ch.cy,found)){
+                int selected=Ai20Combat.Decide(f,u.enemy,ms,OfflineLivingWorld.Session.Next(c));
+                if(selected>=0){
+                    u.plannedSkill=selected;u.attacking=true;u.hitAt=now+.24f;
+                    u.strikeX=found.x;u.strikeY=found.y-global::System.Math.Max(8,found.h/2);
+                    ch.cf=SkillFrame(f.Skill(selected),0,7);
+                    return;
+                }
+            }
+            int reach=global::System.Math.Max(36,global::System.Math.Min(120,f.range));
+            if(global::System.Math.Abs((long)ch.cx-found.x)>reach||
+                global::System.Math.Abs((long)ch.cy-found.y)>40||
+                !StrikeClear(ch.cx,ch.cy,found))
+                BeginStep(u,found.x-ch.cdir*global::System.Math.Min(65,reach-8),found.y);
+        }
+        private static void ResolveStrike(Unit u,float now,long ms)
+        {
+            u.attacking=false;var ch=u.sprite;var f=u.native;var mob=u.target;
+            int id=u.plannedSkill;u.plannedSkill=-1;
+            var w=OfflineLivingWorld.World;var c=w?.ReadState(u.profile.Id);
+            if(f==null||c==null||mob==null||mob.hp<=0||!Ai20Combat.Support(id)&&!StrikeClear(ch.cx,ch.cy,mob)){
+                ch.cf=0;return;
+            }
+            f.x=ch.cx;f.y=ch.cy;TargetSnapshot(u,mob);
+            if(!Ai20Combat.TryCast(f,u.enemy,id,ms,OfflineLivingWorld.Session.Next(c),out long estimate)){ch.cf=0;return;}
+            int sleep=(int)global::System.Math.Max(0,global::System.Math.Min(15000,u.enemy.stunUntil-ms));
+            bool killed=false;
+            if(estimate>0||sleep>0){
+                if(LocalTraining.AttackFromLiving(ch.charID,mob,ch.cx,ch.cy,estimate,sleep,out long result,out killed))f.lastDamage=result;
+                else f.lastDamage=0;
+            }
+            ch.cf=SkillFrame(f.Skill(id),3,15);u.effectUntil=now+.42f;
+            SyncBody(u);w.StoreActor(u.profile.Id,f,ms);
+            if(killed){AddDrop(u,mob.x,mob.y,now);Release(u);}
+        }
+
+        private static bool ProjectSparring(Unit u,float now)
+        {
+            var w=OfflineLivingWorld.World;Ai20Fighter f=null;int foeId=0,clock=0;bool left=false;
+            if(w==null||!w.SparPose(u.profile.Id,out f,out foeId,out left,out clock)||f==null){
+                if(u.spar!=null){
+                    u.spar=null;u.native=w?.SnapshotActor(u.profile.Id,Ms(now));SyncBody(u);
+                }
+                return false;
+            }
+            int idx=-1;for(int i=0;i<units.Count;i++)if(units[i].sprite.charID==foeId){idx=i;break;}
+            if(idx<0){
+                // The authoritative social bout still advances. Never create a fourth
+                // projection solely to display its second member.
+                Release(u);u.attacking=false;u.plannedSkill=-1;u.spar=f;u.poseMs=clock;return true;
+            }
+            var other=units[idx];
+            if(u.spar==null){
+                u.sparOrigin=other.spar!=null?other.sparOrigin:(u.x+other.x)*.5f;
+                u.sparGround=other.spar!=null?other.sparGround:(Mathf.Abs(u.y-other.y)<28?(u.y+other.y)*.5f:u.y);
+            }
+            Release(u);u.attacking=u.moving=false;u.plannedSkill=-1;
+            u.spar=f;u.poseMs=clock;
+            var ch=u.sprite;
+            float range=92f;
+            float x=Mathf.Clamp(u.sparOrigin+(f.x-480)*range/480f,39,TileMap.pxw-39);
+            float y=u.sparGround-Mathf.Clamp(f.y*.22f,0,30);
+            Place(u,Mathf.Lerp(u.x,x,.25f),Mathf.Lerp(u.y,y,.25f));
+            ch.cdir=u.x<=other.x?1:-1;
+            long castAge=clock-f.lastCastAt;
+            ch.cf=f.hp<=0||f.stunUntil>clock?17:f.lastSkill>=0&&castAge>=0&&castAge<=700?
+                SkillFrame(f.Skill(f.lastSkill),(int)(castAge/68),15):0;
+            return true;
+        }
+        internal static void Tick()
+        {
+            if(!LocalTraining.IsPlaying){if(map>=0)Reset();return;}
+            int activeMap=TileMap.mapID;
+            float now=LocalTraining.Focus.Clock;
+            if(activeMap!=map){Reset();map=activeMap;}
+            if(!LocalTraining.Ai20StageVisible(activeMap))return;
+            if(ArenaMap(activeMap)){
+                if(RenderCup||!NroPortableSaveMenu.BlocksGameplay)ProjectCup(now);
+                return;
+            }
+            if(LocalTraining.ImperialCasting||LocalTraining.TeleportSwordCasting||NroPortableSaveMenu.BlocksGameplay)return;
+            if(!LocalTraining.InDungeon&&!LocalTraining.CanShowLivingActors(activeMap)){
+                if(units.Count>0)Reset();return;
+            }
+            if(now>=rosterAt){rosterAt=now+RosterInterval;SyncRoster(activeMap,now);}
+            long ms=Ms(now);float dt=Mathf.Min(.10f,Time.unscaledDeltaTime);
+            for(int i=drops.Count-1;i>=0;i--)if(drops[i].expires<=now)drops.RemoveAt(i);
+            for(int i=0;i<units.Count;i++){
+                Unit u=units[i];
+                if(ProjectSparring(u,now))continue;
+                var f=u.native;
+                if(f==null||f.hp<=0||u.departed){
+                    Remove(u);units.RemoveAt(i--);rosterAt=now;continue;
+                }
+                if(u.moving){Move(u,dt);continue;}
+                if(u.attacking){
+                    if(now>=u.hitAt)ResolveStrike(u,now,ms);
+                    continue;
+                }
+                if(now>u.effectUntil&&u.sprite.cf!=0)u.sprite.cf=0;
+                if(now<u.decisionAt)continue;
+                var c=OfflineLivingWorld.World?.ReadState(u.profile.Id);
+                u.decisionAt=now+(u.target!=null?.08f:c!=null&&IsFighting(c.goal)?.24f:.9f);
+                Plan(u,now,ms);
+            }
+        }
+        internal static void ReactToWarning(Mob mob,RectInt area,float started,float impact,float now)
+        {
+            long ms=Ms(now),key=((long)mob.mobId<<40)+(long)(impact*1000f);
+            var w=OfflineLivingWorld.World;
+            for(int i=0;i<units.Count;i++){
+                Unit u=units[i];
+                if(ProjectSparring(u,now))continue;
+                var f=u.native;
+                if(u.cup||u.target!=mob||f==null||!area.Contains(new Vector2Int(u.sprite.cx,u.sprite.cy)))continue;
+                var c=w?.ReadState(u.profile.Id);if(c==null)continue;
+                // Keep the per-cast random draw stable; no event is emitted for a perceived but failed dodge.
+                uint roll=unchecked((uint)c.seed^(uint)key^((uint)c.index*2654435761u));
+                if(!Ai20Combat.ReactToWarning(f,key,Ms(started),Ms(impact),ms,roll))continue;
+                u.attacking=false;u.plannedSkill=-1;u.moving=false;
+                int step=u.sprite.cx<area.x+area.width/2?-52:52;
+                BeginStep(u,u.sprite.cx+step,u.sprite.cy);u.sprite.cf=7;
+            }
+        }
+        private static void NativeHurt(Unit u,Mob mob,long damage,float now)
+        {
+            if(damage<=0||u.native==null||u.native.hp<=0)return;
+            var f=u.native;long old=f.hp;
+            Ai20Combat.Receive(f,damage,Ms(now));SyncBody(u);
+            if(f.hp<old){
+                OfflineAiWitness.Hurt(mob,u.sprite.charID,old,f.hp,f.maxHp);
+                if(f.hp<=0){Release(u);u.departed=true;}
+            }
+            OfflineLivingWorld.World?.StoreActor(u.profile.Id,f,Ms(now));
+        }
+        internal static bool ReceiveNative(Char target,Mob mob,long damage,float now)
+        {
+            if(!(target is VisualActor v)||v.unit==null||v.unit.cup)return false;
+            NativeHurt(v.unit,mob,damage,now);
+            return true;
+        }
+        internal static void ReceiveWarning(Mob mob,RectInt area,long raw,float now)
+        {
+            for(int i=0;i<units.Count;i++){
+                Unit u=units[i];
+                if(u.cup||u.target!=mob||u.native==null||!area.Contains(new Vector2Int(u.sprite.cx,u.sprite.cy)))continue;
+                NativeHurt(u,mob,LocalTraining.DungeonIncoming(global::System.Math.Max(1L,raw-u.native.armor)),now);
+            }
+        }
+        private static int SkillFrame(Ai20Skill skill,int elapsed,int fallback)
+        {
+            if(skill==null||GameScr.sks==null||skill.sprite<0||skill.sprite>=GameScr.sks.Length)return fallback;
+            var rows=GameScr.sks[skill.sprite]?.skillStand;
+            if(rows==null||rows.Length==0)return fallback;
+            int n=rows[global::System.Math.Min(rows.Length-1,elapsed)]?.status??fallback;
+            return Char.CharInfo!=null&&n>=0&&n<Char.CharInfo.Length?n:fallback;
+        }
+        private static void PaintFx(mGraphics g,VisualActor ch,int id,int x,int y,int elapsed)
+        {
+            var table=GameScr.efs;if(table==null||id<0||id>=table.Length)return;
+            var frames=table[id]?.arrEfInfo;if(frames==null||frames.Length==0)return;
+            var f=frames[global::System.Math.Min(elapsed,frames.Length-1)];if(f==null)return;
+            SmallImage.drawSmallImage(g,f.idImg,ch.cx+(x+f.dx)*ch.cdir,ch.cy+y+f.dy,
+                ch.cdir<0?2:0,mGraphics.HCENTER|mGraphics.VCENTER);
+        }
+        private static void PaintStrike(mGraphics g,Unit u)
+        {
+            var f=u.spar??u.native;if(f==null)return;
+            long now=u.spar!=null?u.poseMs:u.cup?global::System.Math.Max(0,(NroCup.Current?.liveMs??0)-(NroCup.Current?.boutStartMs??0)):Ms(LocalTraining.Focus.Clock);
+            long age=now-f.lastCastAt;
+            if(f.lastSkill<0||age<0||age>730)return;
+            var skill=f.Skill(f.lastSkill);
+            if(skill==null||GameScr.sks==null||skill.sprite<0||skill.sprite>=GameScr.sks.Length)return;
+            var frames=GameScr.sks[skill.sprite]?.skillStand;if(frames==null||frames.Length==0)return;
+            int i=global::System.Math.Min(frames.Length-1,(int)(age/68));
+            var row=frames[i];if(row==null)return;
+            if(row.effS0Id>0)PaintFx(g,u.sprite,row.effS0Id,row.e0dx,row.e0dy,i);
+            if(row.effS1Id>0)PaintFx(g,u.sprite,row.effS1Id,row.e1dx,row.e1dy,i);
+            if(row.effS2Id>0)PaintFx(g,u.sprite,row.effS2Id,row.e2dx,row.e2dy,i);
+        }
+        private static void PaintVitals(mGraphics g,Unit u)
+        {
+            var f=u.spar??u.native;if(f==null||f.maxHp<=0)return;int x=u.sprite.cx-14,y=u.sprite.cy-46;
+            g.setColor(0x282c32);g.fillRect(x,y,28,2);
+            g.setColor(0x78f29d);g.fillRect(x,y,Mathf.Clamp((int)(28d*f.hp/f.maxHp),0,28),2);
+        }
+
+        internal static void PaintLoot(mGraphics g)
+        {
+            if (!LocalTraining.IsPlaying || RenderCup || map != TileMap.mapID) return;
+            float t = LocalTraining.Focus.Clock;
+            for (int i = 0; i < drops.Count; i++)
+            {
+                var d = drops[i];
+                if (t >= d.expires || d.x < GameScr.cmx - 12 || d.x > GameScr.cmx + GameScr.gW + 12) continue;
+                int y = d.y - 5 - Mathf.RoundToInt(Mathf.Sin(t * 5f + i) * 2f);
+                g.setColor(d.tint); g.fillRect(d.x - 1, y - 3, 3, 7);
+                g.fillRect(d.x - 3, y - 1, 7, 3);
+                g.setColor(0xffffe8); g.fillRect(d.x, y, 1, 1);
+            }
+        }
+    }
+}
+CS_NRO_AI20_NATIVE_LivingWorldActors_cs
+cat > Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs <<'CS_NRO_AI20_NATIVE_LocalWorldActors_cs'
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Game1
+{
+    internal sealed class LocalWorldActors
+    {
+        private sealed class Actor
+        {
+            internal Mob mob;
+            internal int spawnX, spawnY;
+            internal int respawnSeconds;
+            internal long damage;
+            internal bool fixedSprite;
+            internal LocalWorldCatalog.BossDefinition boss;
+            internal float nextAttack, respawnAt;
+            internal int attackIndex;
+            internal float sleepUntil, nextSpecial, warningUntil, warningDuration;
+            internal long warningDamage;
+            internal RectInt warningArea;
+            internal string warningName;
+            internal bool plasma;
+            internal int shape;
+            internal int normalBossSkill; // 0 = existing special, 1 = Kame, 2 = Atomic.
+            internal uint fxSeed;
+            internal float blastTime = float.NegativeInfinity;
+            internal string nextPhase;
+            internal string rootBoss;
+            internal string dungeonSpawn;
+            internal bool reinforced;
+            internal Char target;
+            internal bool engaged;
+            internal float lastStep, nextTaunt;
+            internal int patrol = 1;
+            internal int livingOwner;
+            internal float livingLeaseUntil;
+            internal bool humanClaimed, livingDefeated;
+            internal float[] livingBossUntil;
+            internal int catalogSlot=-1;
+        }
+
+        private static readonly HashSet<int> LoadedSprites = new HashSet<int>();
+        private static readonly LocalWorldCatalog.EntityCatalog Definitions = LocalWorldCatalog.Entities;
+        private const int BossTemplateStart = 85;
+        private readonly List<Actor> actors = new List<Actor>();
+        private readonly OfflineDungeons.StageState dungeonStage;
+
+        private bool IsRequired(Actor actor) =>
+            actor != drill && (actor.damage > 0 || actor.mob.isBoss) &&
+            actor.mob.templateId != 0 && actor.mob.templateId != 82;
+
+        // Potaufeu's entry map is deliberately empty; the encounter is in the next map.
+        internal bool DungeonRosterReady => dungeonStage != null &&
+            (actors.Exists(IsRequired) || dungeonStage.route == 8 && dungeonStage.map == 139);
+
+        private static void RestoreHP(Actor actor, long hp)
+        {
+            actor.mob.hp = global::System.Math.Max(0L, global::System.Math.Min(hp, actor.mob.maxHp));
+            if (actor.mob.hp == 0) actor.mob.startDie();
+            actor.mob.updateHp_bar();
+        }
+
+        private bool RestoreDungeonBosses()
+        {
+            if (dungeonStage?.bosses == null || dungeonStage.bosses.Count == 0) return false;
+            bool restored = false;
+            foreach (OfflineDungeons.BossState saved in dungeonStage.bosses)
+            {
+                if (saved == null || saved.maxHp <= 0L || IsRemovedBoss(saved.key)) continue;
+                int index = Array.FindIndex(Definitions.bosses, boss => boss.key == saved.key);
+                if (index < 0) continue;
+                Actor actor = CreateBoss(Definitions.bosses[index], index, actors.Count, new Vector2Int(saved.x, saved.y));
+                actor.mob.maxHp = saved.maxHp;
+                actor.damage = saved.damage;
+                actor.rootBoss = saved.root;
+                actor.reinforced = saved.reinforced;
+                RestoreHP(actor, saved.hp);
+                if (actor.mob.hp == 0 && saved.next != null && !IsRemovedBoss(saved.next) &&
+                    Array.Exists(Definitions.bosses, boss => boss.key == saved.next))
+                {
+                    actor.nextPhase = saved.next;
+                    actor.respawnAt = LocalTraining.Focus.Clock + 2f;
+                }
+                Add(actor);
+                restored = true;
+            }
+            return restored;
+        }
+
+        private void SaveDungeonActor(Actor actor, bool died)
+        {
+            if (dungeonStage == null || !IsRequired(actor)) return;
+            if (actor.boss == null)
+            {
+                // Ordinary surviving mobs do not need a snapshot; native bosses keep wounded HP too.
+                if (actor.dungeonSpawn == null || (!died && !actor.mob.isBoss)) return;
+                var state = dungeonStage.mobs.Find(mob => mob != null && mob.key == actor.dungeonSpawn);
+                if (state == null)
+                {
+                    state = new OfflineDungeons.MobState { key = actor.dungeonSpawn };
+                    dungeonStage.mobs.Add(state);
+                }
+                state.hp = actor.mob.hp;
+            }
+            else
+            {
+                // Preserve the exact roster, including summoned children and the pending next boss phase.
+                dungeonStage.bosses = new List<OfflineDungeons.BossState>();
+                foreach (Actor active in actors)
+                {
+                    if (active.boss == null || !IsRequired(active)) continue;
+                    dungeonStage.bosses.Add(new OfflineDungeons.BossState
+                    {
+                        key = active.boss.key, root = active.rootBoss, next = active.nextPhase,
+                        hp = active.mob.hp, maxHp = active.mob.maxHp, damage = active.damage,
+                        x = active.spawnX, y = active.spawnY, reinforced = active.reinforced
+                    });
+                }
+            }
+            LocalTraining.MarkDungeonDirty();
+        }
+        private readonly int overworldMap;
+        private readonly bool rememberBosses;
+        private static readonly Dictionary<int, List<BossMemory>> OverworldBosses = new Dictionary<int, List<BossMemory>>();
+
+        private sealed class BossMemory
+        {
+            internal string key, root, next;
+            internal long hp, maxHp, damage;
+            internal int x, y, slot, template;
+            internal float respawn;
+            internal bool reinforced;
+        }
+
+        internal static void ResetOverworldBossMemory() => OverworldBosses.Clear();
+
+        private static bool IsRemovedBoss(string key) => key == "BROLY" || key == "SUPER_BROLY"
+            || key == "SUPER_BROLY_RED" || key == "BROLYKHOINGUYEN";
+
+        internal void RememberOverworldBosses()
+        {
+            if (!rememberBosses) return;
+            var saved = new List<BossMemory>();
+            foreach (Actor actor in actors)
+            {
+                if (actor == drill || (actor.boss == null && !actor.mob.isBoss) || IsRemovedBoss(actor.boss?.key)) continue;
+                saved.Add(new BossMemory
+                {
+                    key = actor.boss?.key, root = actor.rootBoss, next = actor.nextPhase,
+                    slot = actor.mob.mobId, template = actor.mob.templateId,
+                    hp = actor.mob.hp, maxHp = actor.mob.maxHp, damage = actor.damage,
+                    x = actor.spawnX, y = actor.spawnY, respawn = actor.respawnAt,
+                    reinforced = actor.reinforced
+                });
+            }
+            OverworldBosses[overworldMap] = saved;
+        }
+
+        private bool RestoreOverworldBosses()
+        {
+            if (!rememberBosses || !OverworldBosses.TryGetValue(overworldMap, out var saved)) return false;
+            foreach (BossMemory boss in saved)
+            {
+                if (boss.key == null)
+                {
+                    // Catalog mobs are inserted in a deterministic order before ambient bosses.
+                    if (boss.slot >= 0 && boss.slot < actors.Count)
+                    {
+                        Actor native = actors[boss.slot];
+                        if (native.mob.isBoss && native.boss == null && native.mob.templateId == boss.template
+                            && native.spawnX == boss.x && native.spawnY == boss.y)
+                            ApplyBossMemory(native, boss);
+                    }
+                    continue;
+                }
+                int index = Array.FindIndex(Definitions.bosses, item => item.key == boss.key && !IsRemovedBoss(item.key));
+                if (index < 0) continue;
+                Actor actor = CreateBoss(Definitions.bosses[index], index, actors.Count, new Vector2Int(boss.x, boss.y));
+                ApplyBossMemory(actor, boss);
+                Add(actor);
+            }
+            return true;
+        }
+
+        private static void ApplyBossMemory(Actor actor, BossMemory boss)
+        {
+            actor.mob.maxHp = boss.maxHp;
+            actor.mob.hp = boss.hp;
+            actor.damage = boss.damage;
+            actor.rootBoss = boss.root;
+            actor.nextPhase = boss.next;
+            actor.respawnAt = boss.respawn;
+            actor.reinforced = boss.reinforced;
+            if (boss.hp <= 0) actor.mob.startDie();
+            actor.mob.updateHp_bar();
+        }
+
+        internal static bool ValidPortableBossQueue(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return true;
+            var part = new BossQueueState { cursor = int.MinValue };
+            UnityEngine.JsonUtility.FromJsonOverwrite(json, part);
+            return part.cursor >= 0 && part.hp >= -1 && part.hp != 0 && part.coolUntil >= 0;
+        }
+
+        [Serializable]
+        private sealed class BossQueueState
+        {
+            public int cursor;
+            public long hp = -1, coolUntil;
+        }
+
+        private int[] bossQueue;
+        private BossQueueState bossQueueState;
+        private Actor queuedBoss;
+        private bool queuedBossDefeated;
+        private float nextBossQueueFlush;
+        private bool pendingBossQueueFlush;
+
+        private bool SetupBossQueue(int mapId)
+        {
+            // The dungeon instances share these map IDs but retain their own daily rules.
+            if (LocalTraining.InDungeon || (mapId != 114 && mapId != 129)) return false;
+            var order = new List<int>();
+            for (int i = 0; i < Definitions.bosses.Length; i++)
+            {
+                var boss = Definitions.bosses[i];
+                if (boss.dungeon == 0 && !IsRemovedBoss(boss.key) && boss.hp > 0
+                    && Array.IndexOf(boss.maps, mapId) >= 0 && !AppearsWithParent(boss.key, mapId))
+                    order.Add(i);
+            }
+            order.Sort((a, b) =>
+            {
+                int hpOrder = Definitions.bosses[a].hp.CompareTo(Definitions.bosses[b].hp);
+                return hpOrder != 0 ? hpOrder : a.CompareTo(b);
+            });
+            bossQueue = order.ToArray();
+            string saved = NroSaveCopy.GetGameString(NroSaveCopy.BossQueueKey("Game1", mapId));
+            try { bossQueueState = string.IsNullOrEmpty(saved) ? null : JsonUtility.FromJson<BossQueueState>(saved); }
+            catch (ArgumentException) { bossQueueState = null; }
+            if (bossQueueState == null || bossQueueState.cursor < 0 || bossQueueState.cursor > bossQueue.Length
+                || bossQueueState.hp < -1 || bossQueueState.hp == 0 || bossQueueState.coolUntil < 0)
+                bossQueueState = new BossQueueState();
+            TickBossQueue();
+            return true;
+        }
+
+        internal bool BossDefeatCheckpointPending { get; private set; }
+
+        internal bool HasSaveOverlayThreat => actors.Exists(actor =>
+            actor.mob.hp > 0 &&
+            ((actor.engaged || actor.warningUntil != 0f || actor.mob.isBusyAttackSomeOne) &&
+             !LivingWorldActors.IsActor(actor.target) ||
+             actor == drill && Practicing && Mathf.Abs(actor.mob.x - Char.myCharz().cx) <= 180 ||
+             actor.damage > 0 && actor.target != null && !LivingWorldActors.IsActor(actor.target) && actor.target.cHP > 0 &&
+             Mathf.Abs(actor.mob.x - actor.target.cx) <= 72 && Mathf.Abs(actor.mob.y - actor.target.cy) <= 64));
+
+        internal void StageBossDefeatCheckpoint()
+        {
+            if (BossDefeatCheckpointPending) WriteBossQueue(false);
+        }
+
+        internal void ConfirmBossDefeatCheckpoint()
+        {
+            if (!BossDefeatCheckpointPending) return;
+            BossDefeatCheckpointPending = false;
+            pendingBossQueueFlush = false;
+            nextBossQueueFlush = Time.realtimeSinceStartup + 1f;
+        }
+
+        private void WriteBossQueue(bool flush)
+        {
+            NroSaveCopy.SetGameString(NroSaveCopy.BossQueueKey("Game1", overworldMap), JsonUtility.ToJson(bossQueueState));
+            if (flush) PlayerPrefs.Save();
+        }
+
+        private bool RecordBossQueueHit(Actor actor, bool died)
+        {
+            if (bossQueueState == null || actor != queuedBoss) return false;
+            if (died)
+            {
+                if (queuedBossDefeated || actor.mob.hp > 0 || bossQueueState.cursor >= bossQueue.Length) return true;
+                queuedBossDefeated = true;
+                bossQueueState.cursor++;
+                bossQueueState.hp = -1;
+                if (bossQueueState.cursor == bossQueue.Length)
+                    bossQueueState.coolUntil = DateTime.UtcNow.AddMinutes(30).Ticks;
+                // Prefs flushes from unrelated menus or damage must not commit this
+                // change before the rest of the kill reward is ready.
+                BossDefeatCheckpointPending = true;
+            }
+            else
+            {
+                bossQueueState.hp = actor.mob.hp;
+                if (BossDefeatCheckpointPending) return true;
+                WriteBossQueue(false);
+                pendingBossQueueFlush = true;
+                FlushBossQueueDamage();
+            }
+            return true;
+        }
+
+        private void FlushBossQueueDamage()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (!pendingBossQueueFlush || now < nextBossQueueFlush) return;
+            PlayerPrefs.Save();
+            pendingBossQueueFlush = false;
+            nextBossQueueFlush = now + 1f;
+        }
+
+        private void TickBossQueue()
+        {
+            if (BossDefeatCheckpointPending) return;
+            FlushBossQueueDamage();
+            if (bossQueueState == null || bossQueue.Length == 0 || queuedBoss?.mob.hp > 0) return;
+            if (bossQueueState.cursor >= bossQueue.Length)
+            {
+                if (DateTime.UtcNow.Ticks < bossQueueState.coolUntil) return;
+                bossQueueState = new BossQueueState();
+                WriteBossQueue(true);
+            }
+
+            int index = bossQueue[bossQueueState.cursor];
+            int slot = queuedBoss == null ? actors.Count : queuedBoss.mob.mobId;
+            // Keep the boss away from the NPCs; the arena has a separate upper platform.
+            Vector2Int point = LocalTraining.FindGround(TileMap.pxw / 2 + 12, overworldMap == 129 ? 17 * 24 : 0);
+            Actor next = CreateBoss(Definitions.bosses[index], index, slot, point);
+            if (bossQueueState.hp > 0 && bossQueueState.hp < next.mob.maxHp)
+            {
+                next.mob.hp = bossQueueState.hp;
+                next.mob.updateHp_bar();
+            }
+            if (queuedBoss == null) Add(next);
+            else
+            {
+                actors[slot] = next;
+                for (int i = 0; i < GameScr.vMob.size(); i++)
+                    if (GameScr.vMob.elementAt(i) == queuedBoss.mob)
+                    {
+                        GameScr.vMob.setElementAt(next.mob, i);
+                        break;
+                    }
+            }
+            queuedBoss = next;
+            queuedBossDefeated = false;
+        }
+
+        internal int HostilesRemaining
+        {
+            get
+            {
+                int remaining = 0;
+                foreach (Actor actor in actors)
+                {
+                    if (IsRequired(actor) && (actor.mob.hp > 0 || actor.nextPhase != null)) remaining++;
+                }
+                return remaining;
+            }
+        }
+
+        internal static void InitTemplates()
+        {
+            LoadedSprites.Clear();
+            Mob.lastMob.removeAllElements();
+            var mobs = new MobTemplate[BossTemplateStart + Definitions.bosses.Length];
+            foreach (LocalWorldCatalog.MobDefinition definition in Definitions.mobs)
+            {
+                mobs[definition.id] = new MobTemplate
+                {
+                    mobTemplateId = (sbyte)definition.id, name = definition.name, hp = definition.hp,
+                    rangeMove = (sbyte)definition.range, speed = (sbyte)definition.speed,
+                    type = (sbyte)definition.type, dartType = (sbyte)definition.dart
+                };
+            }
+            for (int i = 0; i < Definitions.bosses.Length; i++)
+            {
+                LocalWorldCatalog.BossDefinition definition = Definitions.bosses[i];
+                mobs[BossTemplateStart + i] = new MobTemplate { name = definition.name, hp = definition.hp };
+            }
+            Mob.arrMobTemplate = mobs;
+            Npc.arrNpcTemplate = new NpcTemplate[global::System.Math.Max(Definitions.npcs.Length, NroAchievementScreen.NpcTemplateId + 1)];
+            foreach (LocalWorldCatalog.NpcDefinition definition in Definitions.npcs)
+            {
+                Npc.arrNpcTemplate[definition.id] = new NpcTemplate
+                {
+                    npcTemplateId = definition.id, name = definition.name, headId = definition.head,
+                    bodyId = definition.body, legId = definition.leg, menu = Array.Empty<string[]>()
+                };
+            }
+        }
+
+        internal LocalWorldActors(LocalWorldCatalog.Map map)
+        {
+            overworldMap = map.id;
+            rememberBosses = !LocalTraining.InDungeon;
+            dungeonStage = LocalTraining.DungeonStageFor(map.id);
+            foreach (int previous in LoadedSprites)
+            {
+                MobTemplate template = Mob.arrMobTemplate[previous];
+                Image image = template.data?.img;
+                if (image?.texture != null)
+                {
+                    UnityEngine.Object.Destroy(image.texture);
+                }
+                template.data = null;
+            }
+            LoadedSprites.Clear();
+            Mob.lastMob.removeAllElements();
+            Mob.newMob.removeAllElements();
+            foreach (LocalWorldCatalog.NpcSpawn spawn in map.npcs)
+            {
+                Vector2Int point = spawn.offlinePlacement
+                    ? LocalTraining.FindGround(spawn.x, 0)
+                    : new Vector2Int(spawn.x, spawn.y + 3);
+                int prop = (spawn.typeId == 24 || spawn.typeId == 27) ? 32765 : spawn.typeId == 76 ? 32766 : spawn.typeId == 4 ? (map.id == 22 ? 371 : map.id == 23 ? 378 : 84)
+                    : spawn.typeId == 50 ? 4664
+                    : spawn.typeId == 51 ? 1040
+                    : spawn.typeId == 5 ? GameScr.parts[Npc.arrNpcTemplate[5].headId].pi[0].id
+                    : -1;
+                Npc npc = prop > 0
+                    ? new LocalPropNpc(GameScr.vNpc.size(), point.x, point.y, spawn.typeId, spawn.avatar, prop)
+                    : new Npc(GameScr.vNpc.size(), 0, point.x, point.y, spawn.typeId, spawn.avatar);
+                GameScr.vNpc.addElement(npc);
+            }
+            if (map.id == NroAchievementScreen.AruMap)
+            {
+                const int type = NroAchievementScreen.NpcTemplateId;
+                var model = Npc.arrNpcTemplate[49]; // Đường Tăng, original body and portrait.
+                Npc.arrNpcTemplate[type] = new NpcTemplate
+                {
+                    npcTemplateId = type, name = "Sứ giả Thành tựu", headId = model.headId,
+                    bodyId = model.bodyId, legId = model.legId, menu = Array.Empty<string[]>()
+                };
+                int x = NroAchievementScreen.AruX;
+                int y = 432;
+                if (!TileMap.tileTypeAt(x, y, 2)) y = LocalTraining.FindGround(x, 0).y;
+                GameScr.vNpc.addElement(new Npc(GameScr.vNpc.size(), 0, x, y + 3, type, 4544));
+            }
+            for (int i = 0; i < map.mobs.Length; i++) AddMob(map.mobs[i], i);
+
+            if(map.id==42)
+            {
+                int iCoach=Array.FindIndex(Definitions.bosses,b=>b.key=="GOKU_TANG5");
+                if (iCoach>=0)
+                {
+                    var model=Definitions.bosses[iCoach];
+                    var coach=new LocalWorldCatalog.BossDefinition {
+                        key="ARU_TRAINER",name=model.name,head=model.head,body=model.body,leg=model.leg,
+                        hp=1000000000L,damage=0,respawn=0,attacks=Array.Empty<LocalWorldCatalog.BossAttack>() };
+                    drill=CreateBoss(coach,iCoach,actors.Count,LocalTraining.FindGround(300,0));
+                    drill.mob.hp=drill.mob.maxHp=1000000000L;
+                    drill.mob.updateHp_bar();
+                    Add(drill);
+                }
+            }
+            int bossPosition = 0;
+            bool restoredBosses = SetupBossQueue(map.id) || RestoreOverworldBosses() || RestoreDungeonBosses();
+            for (int i = 0; !restoredBosses && i < Definitions.bosses.Length; i++)
+            {
+                LocalWorldCatalog.BossDefinition boss = Definitions.bosses[i];
+                if (!IsRemovedBoss(boss.key) && (boss.dungeon == 0 || boss.dungeon == LocalTraining.DungeonId)
+                    && Array.IndexOf(boss.maps, map.id) >= 0 && !AppearsWithParent(boss.key, map.id))
+                {
+                    int column = 56 + (bossPosition * 133 + 84) % global::System.Math.Max(48, TileMap.pxw - 112);
+                    Vector2Int point = LocalTraining.FindGround(column, 0);
+                    AddBoss(boss, i, point);
+                    bossPosition++;
+                }
+            }
+        }
+
+        private static void LoadMobSprite(int id)
+        {
+            if (LoadedSprites.Contains(id))
+            {
+                return;
+            }
+            int zoom = Mathf.Clamp(mGraphics.zoomLevel, 1, 4);
+            TextAsset packet = Resources.Load<TextAsset>("BundledGameData/mobs/x" + zoom + "/" + id);
+            if (packet == null)
+            {
+                throw new InvalidOperationException("Thiếu hình quái #" + id);
+            }
+            var definition = Mob.arrMobTemplate[id];
+            definition.data = new EffectData();
+            Controller.gI().onMessage(new Message(11, ArrayCast.cast(packet.bytes)));
+            if (definition.data.img == null)
+            {
+                throw new InvalidOperationException("Hình quái #" + id + " không hợp lệ");
+            }
+            LoadedSprites.Add(id);
+        }
+
+        private void AddMob(LocalWorldCatalog.Spawn spawn, int catalogIndex)
+        {
+            int id = spawn.typeId;
+            Vector2Int point = spawn.y == 0
+                ? LocalTraining.FindGround(spawn.x, 0)
+                : new Vector2Int(spawn.x, spawn.y);
+            LoadMobSprite(id);
+            LocalWorldCatalog.MobDefinition definition = Definitions.mobs[id];
+            long hp = global::System.Math.Max(1L, spawn.hp);
+            long damage = global::System.Math.Max(1L, hp * definition.attackPercent / 100);
+            int dungeonLevel = LocalTraining.DungeonLevel;
+            int rank = global::System.Math.Max(1, spawn.level);
+            bool elite = false;
+            if (dungeonLevel == 110 && id != 0 && id != 82)
+            {
+                if (LocalTraining.DungeonId == 2)
+                {
+                    damage = dungeonLevel * 1250L * rank * 4;
+                    hp = dungeonLevel * 9472L * rank * 2 + dungeonLevel * 4263L * id;
+                    if (id == 71 || id == 72) hp *= 18;
+                    elite = rank == 9;
+                }
+                else if (LocalTraining.DungeonId == 3)
+                {
+                    damage *= dungeonLevel;
+                    hp *= dungeonLevel;
+                    elite = rank == 10;
+                }
+                if (elite) hp *= 10;
+            }
+            bool fixedSprite = Array.IndexOf(Definitions.specialMobs, id) >= 0;
+            bool isBoss = id == 70 || id == 71 || id == 72 || id == 77 || id == 83 && TileMap.mapID == 165;
+            Mob mob = fixedSprite
+                ? new LocalSpriteMob(actors.Count, id, point.x, point.y, hp, isBoss, null)
+                : new Mob(actors.Count, false, definition.range == 0, false, false, false,
+                    id, 1, hp, (sbyte)spawn.level, hp, (short)point.x, (short)point.y, 5, 0);
+            mob.level = (sbyte)(dungeonLevel == 110 && id != 0 && id != 82 ? dungeonLevel : spawn.level);
+            if (elite) mob.levelBoss = 1;
+            mob.isBusyAttackSomeOne = false;
+            var actor = new Actor
+            {
+                mob = mob, spawnX = point.x, spawnY = point.y, respawnSeconds = isBoss ? 20 : 4,
+                damage = id == 0 || id == 82 ? 0 : damage,
+                fixedSprite = fixedSprite,catalogSlot=catalogIndex
+            };
+            if(dungeonStage==null&&!mob.isBoss&&id!=0&&id!=82){
+                long remaining=OfflineLivingWorld.World?.ColdRespawnMs(TileMap.mapID,catalogIndex)??0;
+                if(remaining>0){
+                    actor.livingDefeated=true;actor.respawnAt=LocalTraining.Focus.Clock+remaining*.001f;
+                    mob.hp=0;mob.startDie();mob.updateHp_bar();
+                }
+            }
+            if (dungeonStage != null && IsRequired(actor))
+            {
+                // An index disambiguates identical spawns without depending on the live Mob ID.
+                actor.dungeonSpawn = catalogIndex + ":" + id + ":" + spawn.level + ":" + spawn.x + ":" + spawn.y;
+                var saved = dungeonStage.mobs.Find(state => state != null && state.key == actor.dungeonSpawn);
+                if (saved != null) RestoreHP(actor, saved.hp);
+            }
+            Add(actor);
+        }
+
+        internal static bool Ai20BossEligible(LocalWorldCatalog.BossDefinition b,int map,int dungeon)=>
+            b!=null&&b.hp>0&&!IsRemovedBoss(b.key)&&(b.dungeon==0||b.dungeon==dungeon)&&
+            b.maps!=null&&Array.IndexOf(b.maps,map)>=0&&!AppearsWithParent(b.key,map);
+
+        private static bool AppearsWithParent(string key, int mapId)
+        {
+            foreach (var rule in LocalTraining.BossRules)
+            {
+                if (Array.IndexOf(rule.children, key) < 0) continue;
+                var parent = Array.Find(Definitions.bosses, candidate => candidate.key == rule.boss);
+                if (parent != null && Array.IndexOf(parent.maps, mapId) >= 0) return true;
+            }
+            return false;
+        }
+
+        private void AddBoss(LocalWorldCatalog.BossDefinition boss, int index, Vector2Int position)
+        {
+            Add(CreateBoss(boss, index, actors.Count, position));
+        }
+
+        private static Actor CreateBoss(LocalWorldCatalog.BossDefinition boss, int index, int id, Vector2Int position)
+        {
+            if (boss.copyPlayer)
+            {
+                Char p = Char.myCharz();
+                boss = new LocalWorldCatalog.BossDefinition
+                {
+                    key = boss.key, name = "Nhân bản " + p.cName, head = p.head, body = p.body, leg = p.leg,
+                    hp = global::System.Math.Max(250L, p.cHPFull), damage = global::System.Math.Max(1L, p.cDamFull),
+                    respawn = boss.respawn, attacks = boss.attacks
+                };
+            }
+            int level = LocalTraining.DungeonLevel;
+            long hp = level == 110 ? boss.hp * level : boss.hp;
+            long damage = level == 110 ? boss.damage * level : boss.damage;
+            var mob = new LocalSpriteMob(id, BossTemplateStart + index, position.x, position.y, hp, true, boss);
+            if (level == 110) mob.level = (sbyte)level;
+            return new Actor
+            {
+                mob = mob, spawnX = position.x, spawnY = position.y, respawnSeconds = boss.respawn,
+                damage = damage, fixedSprite = true, boss = boss
+            };
+        }
+
+        internal long BaseDamage(Mob target) => Contains(target) ? actors[target.mobId].damage : 0L;
+        internal bool Engaged(Mob target) => Contains(target) && actors[target.mobId].engaged;
+        internal string BossKey(Mob target) => Contains(target) ? actors[target.mobId].boss?.key : null;
+
+        private void Add(Actor actor)
+        {
+            actors.Add(actor);
+            GameScr.vMob.addElement(actor.mob);
+        }
+
+        internal bool Contains(Mob target)
+        {
+            return target.mobId >= 0 && target.mobId < actors.Count && actors[target.mobId].mob == target;
+        }
+
+        private const float LivingLease = 3.5f;
+        private const long LivingSearchRadius = 420L, LivingReach = 420L, LivingVertical = 160L;
+        private static int LivingIndex(int owner)=>-20000-owner;
+        private static bool LivingId(int owner)=>owner<=-20000&&owner>-20020;
+        private static bool HasLivingLease(Actor a,int owner,float now)
+        {
+            if(!a.mob.isBoss)return a.livingOwner==owner&&a.livingLeaseUntil>now;
+            int i=LivingIndex(owner);
+            if(i>=0&&i<20&&a.livingBossUntil!=null&&a.livingBossUntil[i]>now)return true;
+            return false;
+        }
+        private static void SetLivingLease(Actor a,int owner,float now)
+        {
+            if(!a.mob.isBoss){a.livingOwner=owner;a.livingLeaseUntil=now+LivingLease;return;}
+            if(a.livingBossUntil==null)a.livingBossUntil=new float[20];
+            a.livingBossUntil[LivingIndex(owner)]=now+LivingLease;
+        }
+        private static void ClearLivingLease(Actor a,int owner)
+        {
+            if(a.livingOwner==owner)a.livingOwner=0;
+            int index=LivingIndex(owner);
+            if(a.livingBossUntil!=null&&index>=0&&index<20)a.livingBossUntil[index]=0;
+        }
+        private static bool OpenLivingLease(Actor a,int owner,float now)
+        {
+            if(!a.mob.isBoss)return a.livingOwner==0||a.livingOwner==owner||a.livingLeaseUntil<=now;
+            if(a.livingBossUntil==null||HasLivingLease(a,owner,now))return true;
+            int live=0;
+            for(int i=0;i<20;i++)if(a.livingBossUntil[i]>now&&++live==3)return false;
+            return true;
+        }
+        private bool LivingEligible(Actor actor,int owner,bool wantsBoss,float now)
+        {
+            Mob mob=actor.mob;
+            if(!LivingId(owner)||dungeonStage!=null&&!LivingWorldActors.CanShareDungeon(owner)||
+                actor==drill||actor.damage<=0||actor.respawnAt!=0f||actor.livingDefeated||
+                mob.status==0||mob.status==1||mob.hp<=0L||mob.templateId==0||mob.templateId==82||
+                mob.isBoss!=wantsBoss||LocalTraining.TeleportSwordLocks(mob)||!OpenLivingLease(actor,owner,now))
+                return false;
+            if(!mob.isBoss)return !actor.humanClaimed&&!LocalTraining.LivingPlayerFocus(mob)&&
+                !LocalTraining.ProtectLivingWorldMob(mob.templateId);
+            // Do not steal required quest boss phases or the final hit of an actively contested
+            // human fight. Other bosses can actually be won by an AI on the active map.
+            return !HasQuestPrerequisiteSummons(actor)&&
+                (mob.hp>1||(!actor.humanClaimed&&!LocalTraining.ProtectLivingBoss(actor.boss?.key)));
+        }
+        internal Mob FindLivingTarget(int owner,int x,int y,bool wantsBoss,Mob preferred=null)
+        {
+            if(!LivingId(owner))return null;
+            float now=LocalTraining.Focus.Clock;
+            Actor best=null;
+            long distance=LivingSearchRadius*LivingSearchRadius+1;
+            if(preferred!=null&&Contains(preferred)){
+                Actor aim=actors[preferred.mobId];
+                if(LivingEligible(aim,owner,preferred.isBoss,now)&&global::System.Math.Abs((long)preferred.x-x)<=LivingSearchRadius&&
+                   global::System.Math.Abs((long)preferred.y-y)<=LivingVertical)best=aim;
+            }
+            if(best==null){
+                foreach(Actor candidate in actors){
+                    if(!LivingEligible(candidate,owner,wantsBoss,now))continue;
+                    long dx=(long)candidate.mob.x-x,dy=(long)candidate.mob.y-y;
+                    if(global::System.Math.Abs(dx)>LivingSearchRadius||global::System.Math.Abs(dy)>LivingVertical)continue;
+                    long score=dx*dx+4L*dy*dy;if(score>=distance)continue;
+                    best=candidate;distance=score;
+                }
+            }
+            if(best==null)return null;
+            foreach(Actor candidate in actors)if(candidate!=best)ClearLivingLease(candidate,owner);
+            SetLivingLease(best,owner,now);
+            return best.mob;
+        }
+        internal void ReleaseLivingTarget(int owner,Mob mob)
+        {
+            if(!LivingId(owner)||mob==null||!Contains(mob))return;
+            Actor a=actors[mob.mobId];ClearLivingLease(a,owner);
+            if(a.target!=null&&a.target.charID==owner){
+                a.target=null;a.engaged=false;a.warningUntil=0;StopAttack(mob);
+            }
+        }
+        internal bool KeepsLivingMobDefeated(Mob mob)=>mob!=null&&Contains(mob)&&actors[mob.mobId].livingDefeated;
+        internal void ClaimLivingMobForPlayer(Mob mob)
+        {
+            Actor a=actors[mob.mobId];a.humanClaimed=true;
+            if(!mob.isBoss)a.livingOwner=0; // no normal-mob kill farming from a human's focused target
+        }
+        internal bool AttackFromLiving(int owner,Mob mob,int x,int y,long damage,int sleepMs,out long landed,out bool killed)
+        {
+            landed=0;killed=false;
+            if(!LivingId(owner)||mob==null||(damage<=0&&sleepMs<=0)||!Contains(mob))return false;
+            Actor a=actors[mob.mobId];float now=LocalTraining.Focus.Clock;
+            if(!HasLivingLease(a,owner,now)||!LivingEligible(a,owner,mob.isBoss,now)||
+               global::System.Math.Abs((long)mob.x-x)>LivingReach||global::System.Math.Abs((long)mob.y-y)>LivingVertical)return false;
+            if(!LivingWorldActors.TryGetAvatar(owner,out Char attacker))return false;
+            SetLivingLease(a,owner,now);
+            bool saveQuest=mob.isBoss&&LocalTraining.ProtectLivingBoss(a.boss?.key);
+            long floor=mob.isBoss&&(a.humanClaimed||saveQuest)?1L:0L;
+            landed=global::System.Math.Min(global::System.Math.Max(0L,damage),global::System.Math.Max(0L,mob.hp-floor));
+            if(sleepMs>0){Sleep(mob,sleepMs*.001f);}
+            if(landed>0){
+                mob.hp-=landed;mob.updateHp_bar();
+                OfflineAiWitness.Landed(mob,owner,landed);
+                if(dungeonStage!=null)
+                    OfflineLivingWorld.World?.NotePlayerPartyContribution(LivingWorldActors.IdFor(owner),TileMap.mapID,landed);
+            }
+            killed=mob.hp==0;
+            if(killed){
+                a.livingDefeated=true;a.livingOwner=0;if(a.livingBossUntil!=null)Array.Clear(a.livingBossUntil,0,20);
+                StopAttack(mob);mob.startDie();
+                // Reuse real boss queue / phase and dungeon actor state only. Never invoke
+                // ApplyLocalHit's player loot, gems, wallet, quest, pet or TNSM reward path.
+                RegisterHit(mob,attacker,true);
+                OfflineLivingWorld.World?.CreditedKill(LivingWorldActors.IdFor(owner),
+                    mob.maxHp,mob.isBoss,dungeonStage!=null,mob.templateId,a.damage);
+                if(dungeonStage==null&&!mob.isBoss&&a.catalogSlot>=0)
+                    OfflineLivingWorld.World?.MarkActiveCampDefeated(TileMap.mapID,a.catalogSlot,a.respawnSeconds);
+                OfflineAiWitness.Finished(mob,owner,dungeonStage!=null);
+                LocalTraining.RequestAchievementSave();
+                return true;
+            }
+            if(landed<=0&&sleepMs<=0)return false;
+            if(mob.isBoss){
+                if(!a.engaged||a.target==null||a.target.cHP<=0){
+                    a.engaged=true;a.target=attacker;a.nextSpecial=now+1.2f;
+                }
+                if(landed>0){bool sequential=RecordBossQueueHit(a,false);SummonReinforcements(a,sequential);}
+            }else if(a.target==null||a.target.cHP<=0)a.target=attacker;
+            SaveDungeonActor(a,false);
+            return true;
+        }
+
+        private static bool HasQuestPrerequisiteSummons(Actor actor) =>
+            actor.boss?.key == "TIEU_DOI_TRUONG" || actor.boss?.key == "ANDROID_13";
+
+        private void SummonReinforcements(Actor actor, bool sequential)
+        {
+            if (actor.boss == null || actor.reinforced) return;
+            actor.reinforced = true;
+            var summon = sequential ? null : Array.Find(LocalTraining.BossRules,
+                rule => !rule.afterDefeat && rule.boss == actor.boss.key);
+            if (summon == null) return;
+            bool keepTrackedSlots = HasQuestPrerequisiteSummons(actor);
+            for (int i = 0; i < summon.children.Length; i++)
+            {
+                string key = summon.children[i];
+                int bossIndex = Array.FindIndex(Definitions.bosses, boss => boss.key == key);
+                if (bossIndex < 0 || IsRemovedBoss(key)) continue;
+                // Do not bypass a prerequisite's existing respawn or phase by adding a second copy.
+                if (actors.Exists(other =>
+                    (other.boss?.key == key || keepTrackedSlots && other.rootBoss == key) &&
+                    (other.mob.hp > 0 || keepTrackedSlots && other.respawnAt > 0f))) continue;
+                int x = Mathf.Clamp(actor.mob.x + 40 + i * 28, 24, TileMap.pxw - 24);
+                AddBoss(Definitions.bosses[bossIndex], bossIndex, new Vector2Int(x, actor.mob.y));
+            }
+        }
+
+        internal void RegisterHit(Mob target, Char attacker, bool died)
+        {
+            Actor actor = actors[target.mobId];
+            bool sequential = RecordBossQueueHit(actor, died);
+            // Quests 22/26 require the children before the parent. Summon the catalog
+            // group even if the opening player hit kills the parent. The normal death,
+            // quest progress, cooldown and reward paths still execute exactly once.
+            if (died && !sequential && attacker.me && HasQuestPrerequisiteSummons(actor))
+                SummonReinforcements(actor, false);
+            if (!died)
+            {
+                if (target.isBoss)
+                {
+                    if (attacker.me && !actor.engaged)
+                    {
+                        actor.engaged = true;
+                        actor.nextTaunt = LocalTraining.Focus.Clock;
+                        actor.nextSpecial = LocalTraining.Focus.Clock + 1.2f;
+                    }
+                    if (!actor.engaged) return;
+                    actor.target = Char.myCharz();
+                }
+                else actor.target = attacker;
+                SummonReinforcements(actor, sequential);
+                SaveDungeonActor(actor, false);
+                return;
+            }
+            actor.engaged = false;
+            actor.sleepUntil = actor.warningUntil = 0f;
+            actor.target = null;
+            if (sequential) return;
+            var phase = actor.boss == null ? null : Array.Find(LocalTraining.BossRules, rule => rule.afterDefeat && rule.boss == actor.boss.key);
+            if (phase != null && phase.children.Length > 0 && !IsRemovedBoss(phase.children[0]) &&
+                Array.Exists(Definitions.bosses, boss => boss.key == phase.children[0]))
+            {
+                actor.nextPhase = phase.children[0];
+                actor.respawnAt = LocalTraining.Focus.Clock + 2f;
+            }
+            else if (!LocalTraining.InDungeon)
+            {
+                actor.nextPhase = actor.rootBoss;
+                actor.respawnAt = LocalTraining.Focus.Clock + RespawnDelay(actor);
+            }
+            SaveDungeonActor(actor, true);
+        }
+
+        // Boss thật hồi sinh ngẫu nhiên 10-30 phút; quái thường và mộc nhân giữ nguyên.
+        private static float RespawnDelay(Actor actor)
+        {
+            bool realBoss = actor.mob.isBoss && actor.boss?.key != "ARU_TRAINER";
+            return realBoss ? UnityEngine.Random.Range(600f, 1800f) : actor.respawnSeconds;
+        }
+
+        internal bool IsHeld(Mob target)
+        {
+            if (target.hp <= 0 || !Contains(target)) return false;
+            Actor actor = actors[target.mobId];
+            return LocalTraining.Focus.Clock < actor.sleepUntil || actor.warningUntil != 0f;
+        }
+
+        internal void SleepAround(int x, int y, int radius, float seconds)
+        {
+            foreach (Actor actor in actors)
+            {
+                Mob mob = actor.mob;
+                long dx = mob.x - x, dy = mob.y - y;
+                if (mob.hp > 0 && dx * dx + dy * dy <= (long)radius * radius) Sleep(mob, seconds);
+            }
+        }
+
+        private static void StopAttack(Mob mob)
+        {
+            mob.isBusyAttackSomeOne = false;
+            mob.cFocus = null;
+            mob.mobToAttack = null;
+            mob.status = 5;
+        }
+
+        internal void Sleep(Mob mob, float seconds)
+        {
+            if (mob.hp <= 0 || !Contains(mob)) return;
+            Actor actor = actors[mob.mobId];
+            float now = LocalTraining.Focus.Clock;
+            actor.sleepUntil = global::System.Math.Max(actor.sleepUntil, now + seconds);
+            actor.nextAttack = global::System.Math.Max(actor.nextAttack, actor.sleepUntil + 0.2f);
+            if (actor.warningUntil != 0f || mob.isBusyAttackSomeOne)
+                GameScr.startFlyText("Ngắt chiêu!", mob.x, mob.y - mob.h, 0, -1, mFont.YELLOW);
+            actor.warningUntil = 0f;
+            StopAttack(mob);
+        }
+
+        internal void PaintSleep(mGraphics g)
+        {
+            float now = LocalTraining.Focus.Clock;
+            foreach (Actor actor in actors)
+            {
+                Mob mob = actor.mob;
+                if (actor.sleepUntil <= now || mob.hp <= 0 || mob.x < GameScr.cmx - 50
+                    || mob.x > GameScr.cmx + GameScr.gW + 50) continue;
+                int bob = (int)(3 * Mathf.Sin(now * 5f));
+                mFont.tahoma_7b_white.drawString(g, "Zz " + Mathf.CeilToInt(actor.sleepUntil - now) + "s",
+                    mob.x, mob.y - mob.h - 29 + bob, mFont.CENTER, mFont.tahoma_7b_blue);
+            }
+        }
+
+        private static uint SpecialSeed(Actor actor)
+        {
+            uint hash = 2166136261;
+            string identity = actor.boss?.key;
+            if (identity == null) return (uint)actor.mob.templateId;
+            foreach (char c in identity) hash = unchecked((hash ^ c) * 16777619);
+            return hash;
+        }
+
+        private static int SpecialPattern(string key, uint seed)
+        {
+            if (key == "DR_LYCHEE") return 0;
+            if (key == "BROLY") return 1;
+            if (key == "LUFFY") return 2;
+            return (int)(seed % 3);
+        }
+
+        private static int SpecialReach(uint seed) => 40 + (int)(seed % 9);
+
+        private static bool CanStartSpecial(Actor actor, Char target)
+        {
+            Mob mob = actor.mob;
+            int dx = global::System.Math.Abs(mob.x - target.cx);
+            int dy = target.cy - mob.y;
+            uint seed = SpecialSeed(actor);
+            switch (SpecialPattern(actor.boss?.key, seed))
+            {
+                case 1: return dx <= SpecialReach(seed) && dy >= -45 && dy <= 12;
+                case 2: return dx <= 96 && dy >= -34 && dy <= 12;
+                default: return dx <= 96 && global::System.Math.Abs(dy) <= 44;
+            }
+        }
+
+        private static void BeginWarning(Actor actor, Char target, float now)
+        {
+            actor.normalBossSkill = 0;
+            Mob mob = actor.mob;
+            uint seed = SpecialSeed(actor);
+            string key = actor.boss?.key;
+            int pattern = key=="ARU_TRAINER" ? actor.attackIndex++%3 : SpecialPattern(key, seed);
+            int reach = SpecialReach(seed);
+            int side = target.cx >= mob.x ? 1 : -1;
+            actor.plasma = pattern == 0;
+            actor.shape = pattern;
+            actor.fxSeed = seed;
+            actor.blastTime = float.NegativeInfinity;
+            string move;
+            if (pattern == 1)
+            {
+                actor.warningArea = new RectInt(mob.x - reach, mob.y - 45, reach * 2 + 1, 58);
+                move = key == "BROLY" ? "Bộc Phá Nộ Khí" : "Bộc Phá";
+            }
+            else if (pattern == 2)
+            {
+                int length = 106 + (int)(seed % 28);
+                actor.warningArea = new RectInt(side == 1 ? mob.x : mob.x - length, mob.y - 34, length + 1, 47);
+                move = key == "LUFFY" ? "Cú Đấm Cao Su" : "Xung Kích";
+            }
+            else
+            {
+                actor.warningArea = new RectInt(target.cx - reach, target.cy - 48, reach * 2 + 1, 59);
+                move = key == "DR_LYCHEE" ? "Vụ Nổ Oán Khí" : "Kích Nổ";
+            }
+            string name = actor.boss?.name ?? mob.getTemplate().name;
+            actor.warningName = name + " - " + move;
+            actor.warningDuration = key == "DR_LYCHEE" ? 0.95f : 0.9f + (seed % 5) * 0.06f;
+            actor.warningUntil = now + actor.warningDuration;
+            actor.nextSpecial = now + 6f + (seed % 5) * 0.5f;
+
+            int power = 140;
+            if (actor.boss?.attacks != null)
+            {
+                foreach (var attack in actor.boss.attacks) power = global::System.Math.Max(power, attack.damage);
+            }
+            long basic = actor.damage > 0 ? actor.damage : global::System.Math.Max(1L, global::System.Math.Min(10000L, mob.maxHp / 100));
+            actor.warningDamage = (long)global::System.Math.Min(long.MaxValue, (decimal)basic * power / 100);
+            StopAttack(mob);
+        }
+
+        private static void BeginBossNormal(Actor actor, Char target, LocalWorldCatalog.BossAttack attack,
+            int range, long rawDamage, float now)
+        {
+            Mob mob = actor.mob;
+            uint seed = SpecialSeed(actor) ^ (uint)(attack != null ? attack.id : actor.attackIndex);
+            int side = target.cx >= mob.x ? 1 : -1;
+            bool beam = global::System.Math.Abs(target.cy - mob.y) <= 24 && (seed & 1u) == 0;
+            actor.normalBossSkill = beam ? 1 : 2;
+            actor.plasma = false;
+            actor.shape = 0;
+            actor.fxSeed = seed;
+            actor.blastTime = float.NegativeInfinity;
+            actor.warningDamage = rawDamage;
+            actor.warningDuration = beam ? .68f : .78f;
+            actor.warningUntil = now + actor.warningDuration;
+            actor.warningArea = beam
+                ? new RectInt(side > 0 ? mob.x : mob.x - range, mob.y - 31, range + 1, 60)
+                : new RectInt(target.cx - 34, target.cy - 41, 69, 56);
+            actor.warningName = (actor.boss?.name ?? mob.getTemplate().name) + (beam ? " - Kame" : " - Atomic");
+            StopAttack(mob);
+        }
+
+        private static void ResolveWarning(Actor actor, float now)
+        {
+            Mob mob = actor.mob;
+            if (mob.hp <= 0 || mob.blindEff || mob.isFreez || actor.target == null || now < actor.sleepUntil
+                || (actor.normalBossSkill != 0 && (mob.sleepEff || mob.isMafuba || LocalTraining.TeleportSwordCasting)))
+            {
+                actor.warningUntil = 0f;
+                return;
+            }
+            if(mob.isBoss) LivingWorldActors.ReactToWarning(mob,actor.warningArea,
+                actor.warningUntil-actor.warningDuration,actor.warningUntil,now);
+            if (now < actor.warningUntil) return;
+            float impactAt = actor.warningUntil;
+            actor.warningUntil = 0f;
+            actor.nextAttack = global::System.Math.Max(actor.nextAttack, now + (actor.normalBossSkill == 0 ? 1.2f : .28f));
+
+            Char player = Char.myCharz();
+            Char other = actor.target;
+            if (mob is LocalSpriteMob sprite) sprite.Attack(other.cHP > 0 ? other : player);
+            RectInt area = actor.warningArea;
+            if(mob.isBoss&&actor.boss?.key!="ARU_TRAINER")
+            {
+                LivingWorldActors.ReceiveWarning(mob,area,actor.warningDamage,now);
+                if(LivingWorldActors.IsActor(other)){actor.blastTime=now;return;}
+            }
+            if (actor.normalBossSkill != 0)
+            {
+                actor.blastTime = now;
+                if (other == player)
+                {
+                    if (!LocalTraining.TryPerfectBossDodge(player, impactAt, area, null, mob)) HitWarning(actor, player);
+                }
+                else if (GameScr.vCharInMap.contains(other)) HitWarning(actor, other);
+                return;
+            }
+            bool dodged = LocalTraining.TryPerfectBossDodge(player, impactAt, area, actor.plasma ? (int?)mob.x : null, mob);
+            if (actor.boss?.key=="ARU_TRAINER")
+            {
+                actor.blastTime=now;
+                actor.nextSpecial=now+1.8f;
+                bool missed=!area.Contains(new Vector2Int(player.cx,player.cy));
+                bool evaded=dodged || missed || LocalTraining.DrillInvulnerable;
+                OfflineEconomy.Message(dodged ? "Né hoàn hảo!" : evaded ? "Né thành công" : "Trúng đòn - thử lại");
+                return;
+            }
+            if (dodged && actor.plasma && LocalTraining.Deflected) return;
+            actor.blastTime = now;
+            if (!dodged) HitWarning(actor, player);
+            if (other != player && GameScr.vCharInMap.contains(other)) HitWarning(actor, other);
+        }
+
+        private static void HitWarning(Actor actor, Char target)
+        {
+            if (target.cHP <= 0 || !actor.warningArea.Contains(new Vector2Int(target.cx, target.cy))) return;
+            long damage = LocalTraining.DungeonIncoming(global::System.Math.Max(1L, actor.warningDamage - target.cDefull));
+            target.doInjure(damage, 0, false, true, allowPerfect: false, bossSource: actor.mob);
+            LocalTraining.OnMobAttack(target, actor.mob);
+        }
+
+        internal void PaintPlasma(mGraphics g)
+        {
+            float now = LocalTraining.Focus.Clock;
+            var offset = new Vector2(g.getTranslateX(), g.getTranslateY());
+            foreach (Actor a in actors)
+            {
+                if (a.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(a.mob)
+                    || (a.warningUntil <= 0 && now - a.blastTime >= .54f)) continue;
+                bool charging = a.warningUntil > 0;
+                float age = charging ? Mathf.Min(-.001f, now - a.warningUntil) : now - a.blastTime;
+                if (age >= .54f) continue;
+                Vector2 target = offset + new Vector2(a.warningArea.x + a.warningArea.width / 2, a.warningArea.y + 27);
+                Vector2 source = offset + new Vector2(a.mob.x, a.mob.y - 20);
+                RectInt z = a.warningArea;
+                Rect bounds = new Rect(z.x + offset.x, z.y + offset.y, z.width, z.height);
+                if (bounds.xMax < -55 || bounds.xMin > GameCanvas.w + 55 || bounds.yMax < -80 || bounds.yMin > GameCanvas.h + 80) continue;
+                if (a.normalBossSkill == 1)
+                {
+                    float beamSide = z.x >= a.mob.x ? 1f : -1f;
+                    var end = new Vector2(beamSide > 0 ? bounds.xMax : bounds.xMin, source.y);
+                    ImperialSwordVisual.Plasma(source, end, age, .37f, false, mGraphics.zoomLevel, now);
+                    if (!charging && age < .27f)
+                    {
+                        float opacity = 1f - age / .27f;
+                        int edge = beamSide > 0 ? a.mob.x : z.x;
+                        int length = global::System.Math.Max(1, (int)Mathf.Abs(end.x - source.x));
+                        g.setColor(0x168EEA, opacity * .52f);
+                        g.fillRect(edge, a.mob.y - 27, length, 14);
+                        g.setColor(0xD9FBFF, opacity);
+                        g.fillRect(edge, a.mob.y - 22, length, 4);
+                    }
+                    continue;
+                }
+                ImperialSwordVisual.BossSkill(bounds, source, a.shape, a.fxSeed, age, a.warningDuration, mGraphics.zoomLevel);
+                if (a.normalBossSkill == 2)
+                {
+                    ImperialSwordVisual.Plasma(source, target, age, .4f, false, mGraphics.zoomLevel, now);
+                    continue;
+                }
+                if (!a.plasma) continue;
+                float side = target.x < source.x ? -1 : 1;
+                float gap = Mathf.Min(24, Mathf.Abs(target.x - source.x) * .32f);
+                source.x += side * gap;
+                if (charging) target.x -= side * gap;
+                ImperialSwordVisual.Plasma(source, target, age, .4f, false, mGraphics.zoomLevel, LocalTraining.Focus.Clock);
+            }
+        }
+
+        private Actor drill;
+        internal bool Practicing { get; private set; }
+        private long dealt,lastHit;
+        private float firstAt,lastAt;
+        private Rect DrillButton(int i) => new Rect(GameCanvas.w/2-80+i*81,34,79,22);
+        private void ResetDrill()
+        {
+            dealt=lastHit=0;
+            drill.mob.hp=drill.mob.maxHp;
+            drill.mob.updateHp_bar();
+            drill.warningUntil=drill.sleepUntil=0;
+            drill.blastTime=float.NegativeInfinity;
+            drill.nextSpecial=LocalTraining.Focus.Clock+1f;
+            drill.attackIndex=0;
+            drill.mob.removeBlindEff();
+        }
+        internal bool ReadDrill(Vector2 tap)
+        {
+            if(drill==null) return false;
+            if (DrillButton(1).Contains(tap)) ResetDrill();
+            else if (DrillButton(0).Contains(tap))
+            {
+                Practicing=!Practicing;
+                ResetDrill();
+                OfflineEconomy.Message(Practicing ? "Đến gần trong 180 bước để tập né." : "Đo DPS cá nhân");
+            }
+            else return false;
+            Char.myCharz().mobFocus=drill.mob;
+            return true;
+        }
+        internal bool RecordDrill(Mob mob,Char source,long amount)
+        {
+            if (drill==null || drill.mob!=mob) return false;
+            if (source.me && !Practicing && amount>0)
+            {
+                float t=Time.realtimeSinceStartup;
+                if(dealt==0 || t-lastAt>5f) { firstAt=t; dealt=0; }
+                lastAt=t;
+                lastHit=amount;
+                dealt+=amount;
+            }
+            if(mob.hp<=0 || Practicing) { mob.hp=mob.maxHp; mob.updateHp_bar(); }
+            return true;
+        }
+        internal void PaintDrill(mGraphics g)
+        {
+            if(drill==null) return;
+            int cx=GameCanvas.w/2;
+            g.setColor(0x102437,.87f);
+            g.fillRect(cx-80,4,160,29);
+            float t=Time.realtimeSinceStartup;
+            float span=Mathf.Max(1f,(t-lastAt>5f ? lastAt : t)-firstAt);
+            long dps=(long)(dealt/(double)span);
+            mFont.tahoma_7b_white.drawString(g,Practicing ? "Tập né - Không mất HP" : "DPS: "+dps,cx,5,mFont.CENTER);
+            mFont.tahoma_7_yellow.drawString(g,Practicing ? "Chờ vùng đỏ rồi lướt" : "Đòn: "+lastHit+" - Tổng: "+dealt,cx,18,mFont.CENTER);
+            for(int i=0;i<2;i++)
+            {
+                Rect r=DrillButton(i);
+                g.setColor(i==0 ? 0x146850 : 0x804720);
+                g.fillRect((int)r.x,(int)r.y,79,22);
+                mFont.tahoma_7b_white.drawString(g,i==1 ? "Đặt lại" : Practicing ? "Đo DPS" : "Tập né",
+                    (int)r.x+39,39,mFont.CENTER);
+            }
+        }
+
+        internal void PaintWarnings(mGraphics graphics)
+        {
+            float now = LocalTraining.Focus.Clock;
+            foreach (Actor actor in actors)
+            {
+                if (actor.warningUntil <= now || actor.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(actor.mob)) continue;
+                RectInt zone = actor.warningArea;
+                float progress = Mathf.Clamp01(1f - (actor.warningUntil - now) / actor.warningDuration);
+                graphics.setColor(0xCB2543, 0.09f + progress * 0.13f);
+                graphics.fillRect(zone.x, zone.y, zone.width, zone.height);
+                graphics.setColor(0xFB6575);
+                graphics.drawRect(zone.x, zone.y, zone.width - 1, zone.height - 1);
+                graphics.setColor(0xFFE0BA);
+                graphics.fillRect(zone.x + 1, zone.yMax - 3, Mathf.RoundToInt((zone.width - 2) * progress), 2);
+                mFont.tahoma_7b_white.drawString(graphics, actor.warningName,
+                    zone.x + zone.width / 2, zone.y - 13, mFont.CENTER, mFont.tahoma_7b_dark);
+            }
+        }
+
+        internal void DisengageBosses()
+        {
+            foreach (Actor a in actors)
+            {
+                if (!a.mob.isBoss || a.mob.hp <= 0 || a == drill) continue;
+                a.engaged = false;
+                a.target = null;
+                a.warningUntil = 0f;
+                StopAttack(a.mob);
+            }
+        }
+
+        private static readonly string[] Taunts = {
+            "Đánh như gãi ngứa!", "Nhóc con, hết chiêu rồi à?",
+            "Yếu thế mà cũng đòi hạ ta?", "Chạy đi đâu đấy, đồ nhát gan!",
+            "Đấm kiểu đó muỗi còn sống!", "Có giỏi thì lại đây!"
+        };
+        private float chatReady;
+        private void MoveBoss(Actor actor, float now)
+        {
+            Mob mob = actor.mob;
+            if (!(mob is LocalSpriteMob sprite) || mob.hp <= 0) return;
+            Char owner = actor.target!=null&&LivingWorldActors.IsActor(actor.target)?actor.target:Char.myCharz();
+            int delta = owner.cx - mob.x;
+            if (actor.engaged && (owner.isDie || owner.cHP <= 0 || Mathf.Abs(delta) > 520 ||
+                Mathf.Abs(owner.cy - mob.y) > 250))
+            {
+                actor.target = null;
+                actor.engaged = false;
+                actor.warningUntil = 0f;
+                StopAttack(mob);
+            }
+            if (mob.blindEff || mob.isFreez || now < actor.sleepUntil || actor.warningUntil > 0f) return;
+            if (now >= chatReady && now >= actor.nextTaunt && Mathf.Abs(delta) < 170 && Mathf.Abs(owner.cy - mob.y) < 80)
+            {
+                sprite.Taunt(actor.engaged ? Taunts[UnityEngine.Random.Range(0, Taunts.Length)] :
+                    "Có gan thì đánh ta đi!", now);
+                actor.nextTaunt = now + 12f;
+                chatReady = now + 5f;
+            }
+            if (now < actor.lastStep) return;
+            actor.lastStep = now + .05f;
+            int goal = actor.engaged ? owner.cx : actor.spawnX + actor.patrol * 72;
+            if (!actor.engaged && Mathf.Abs(goal - mob.x) <= 4)
+            {
+                actor.patrol = -actor.patrol;
+                return;
+            }
+            if (actor.engaged && Mathf.Abs(delta) <= 28) return;
+            int direction = goal > mob.x ? 1 : -1;
+            int step = direction * (actor.engaged ? 4 : 2);
+            int dest = mob.x + step;
+            int row = (mob.y + 12) / 24;
+            if (!LocalTraining.Walkable(dest, row))
+                row += LocalTraining.Walkable(dest, row + 1) ? 1 : -1;
+            if (dest < 36 || dest >= TileMap.pxw - 36 || !LocalTraining.Walkable(dest, row))
+            {
+                actor.patrol = -actor.patrol;
+                return;
+            }
+            mob.x = mob.xSd = dest;
+            mob.y = mob.ySd = row * 24;
+            mob.dir = direction;
+            sprite.Walk(now);
+        }
+
+        internal void Tick()
+        {
+            TickBossQueue();
+            float now = LocalTraining.Focus.Clock;
+            for (int slot = 0; slot < actors.Count; slot++)
+            {
+                Actor actor = actors[slot];
+                Mob mob = actor.mob;
+                if (mob.hp > 0 && LocalTraining.TeleportSwordLocks(mob))
+                {
+                    // Interrupt an active attack, but leave existing sleep/blind/freeze timers alone.
+                    if (actor.warningUntil > 0f || mob.isBusyAttackSomeOne || mob.status == 3)
+                    {
+                        actor.warningUntil = 0f;
+                        StopAttack(mob);
+                    }
+                    continue;
+                }
+                if(actor==drill)
+                {
+                    if(!Practicing) continue;
+                    var trainee=Char.myCharz();
+                    if(trainee.cHP<=0 || Mathf.Abs(mob.x-trainee.cx)>180) { actor.warningUntil=0; continue; }
+                    actor.target=trainee;
+                    if(actor.warningUntil>0) ResolveWarning(actor,now);
+                    else if(now>=actor.nextSpecial && now>=actor.sleepUntil)
+                    {
+                        BeginWarning(actor,trainee,now);
+                        if(!actor.warningArea.Contains(new Vector2Int(trainee.cx,trainee.cy)))
+                            actor.warningArea=new RectInt(trainee.cx-39,trainee.cy-45,79,58);
+                    }
+                    continue;
+                }
+                if (actor.respawnAt != 0f && now >= actor.respawnAt)
+                {
+                    if (actor.nextPhase != null)
+                    {
+                        int index = Array.FindIndex(Definitions.bosses, boss => boss.key == actor.nextPhase && !IsRemovedBoss(boss.key));
+                        if (index >= 0)
+                        {
+                            Actor next = CreateBoss(Definitions.bosses[index], index, mob.mobId,
+                                new Vector2Int(actor.spawnX, actor.spawnY));
+                            next.rootBoss = next.boss.key == actor.rootBoss ? null : actor.rootBoss ?? actor.boss.key;
+                            actors[slot] = next;
+                            for (int i = 0; i < GameScr.vMob.size(); i++)
+                            {
+                                if (GameScr.vMob.elementAt(i) == mob)
+                                {
+                                    GameScr.vMob.setElementAt(next.mob, i);
+                                    break;
+                                }
+                            }
+                            SaveDungeonActor(next, false);
+                            OfflineEconomy.Message(next.boss.name + " xuất hiện.");
+                            continue;
+                        }
+                        actor.nextPhase = null;
+                        if (dungeonStage != null)
+                        {
+                            actor.respawnAt = 0f;
+                            SaveDungeonActor(actor, true);
+                            continue;
+                        }
+                    }
+                    actor.reinforced = false;
+                    actor.humanClaimed = actor.livingDefeated = false;
+                    actor.livingOwner = 0;
+                    if(actor.livingBossUntil!=null) Array.Clear(actor.livingBossUntil,0,20);
+                    actor.nextSpecial = 0f;
+                    mob.x = mob.xSd = actor.spawnX;
+                    mob.y = mob.ySd = actor.spawnY;
+                    actor.engaged = false;
+                    actor.target = null;
+                    actor.warningUntil = actor.nextAttack = 0f;
+                    mob.hp = mob.maxHp;
+                    mob.status = 5;
+                    mob.isDie = false;
+                    mob.isBusyAttackSomeOne = false;
+                    mob.cFocus = null;
+                    mob.injureThenDie = false;
+                    mob.removeBlindEff();
+                    mob.updateHp_bar();
+                    actor.respawnAt = 0f;
+                }
+                if (mob.isBoss)
+                {
+                    MoveBoss(actor, now);
+                    if (!actor.engaged) continue;
+                }
+                if (now < actor.sleepUntil) continue;
+                if (actor.warningUntil != 0f)
+                {
+                    ResolveWarning(actor, now);
+                    continue;
+                }
+                if (actor.target == null || mob.hp <= 0 || mob.blindEff || mob.isFreez
+                    || now < actor.nextAttack || (actor.damage <= 0 && !mob.isBoss))
+                {
+                    continue;
+                }
+                Char target = actor.target;
+                if (target.cHP <= 0 || !target.me && !GameScr.vCharInMap.contains(target))
+                {
+                    actor.target = null;
+                    continue;
+                }
+                if (mob.isBoss && now >= actor.nextSpecial && CanStartSpecial(actor, target))
+                {
+                    BeginWarning(actor, target, now);
+                    continue;
+                }
+                // The blackout hides other actors and disables dodge input: do not queue a hidden normal shot.
+                if (actor.damage <= 0 || (mob.isBoss && (mob.sleepEff || mob.isMafuba || LocalTraining.TeleportSwordCasting))) continue;
+                LocalWorldCatalog.BossAttack attack = null;
+                if (actor.boss != null && actor.boss.attacks.Length > 0)
+                {
+                    attack = actor.boss.attacks[actor.attackIndex % actor.boss.attacks.Length];
+                }
+                int range = attack != null ? attack.range : 72;
+                if (global::System.Math.Abs(mob.x - target.cx) > range || global::System.Math.Abs(mob.y - target.cy) > 64)
+                {
+                    continue;
+                }
+                actor.nextAttack = now + (attack != null ? attack.cooldown / 1000f : 1.8f);
+                actor.attackIndex++;
+                long raw = attack == null ? actor.damage : global::System.Math.Max(1L, actor.damage * attack.damage / 100);
+                if (mob.isBoss)
+                {
+                    BeginBossNormal(actor, target, attack, range, raw, now);
+                    continue;
+                }
+                if (target.me && mob.levelBoss > 0 && LocalTraining.HasCharm(OfflineEconomy.Prestige))
+                    raw = global::System.Math.Max(1, raw / 2);
+                mob.dame = LocalTraining.DungeonIncoming(global::System.Math.Max(1L, raw - target.cDefull));
+                if (LivingWorldActors.ReceiveNative(target,mob,mob.dame,now))
+                {
+                    if(actor.fixedSprite)((LocalSpriteMob)mob).Attack(target);
+                    continue;
+                }
+                if (actor.fixedSprite)
+                {
+                    ((LocalSpriteMob)mob).Attack(target);
+                    target.doInjure(mob.dame, 0, false, true, bossSource: mob);
+                    LocalTraining.OnMobAttack(target, mob);
+                }
+                else if (!mob.isBusyAttackSomeOne)
+                {
+                    mob.setAttack(target);
+                }
+            }
+        }
+    }
+
+    internal sealed class LocalSpriteMob : Mob
+    {
+        private readonly Char outfit;
+        private int poseUntil;
+        private float walkUntil, tauntUntil;
+        private string taunt;
+        internal void Walk(float now) { walkUntil = now + .12f; }
+        internal void Taunt(string text, float now) { taunt = text; tauntUntil = now + 2.4f; }
+
+        internal LocalSpriteMob(int id, int definitionId, int x, int y, long health, bool boss,
+            LocalWorldCatalog.BossDefinition character)
+        {
+            mobId = id;
+            templateId = definitionId;
+            this.x = xFirst = xSd = x;
+            this.y = yFirst = ySd = y;
+            maxHp = hp = health;
+            isBoss = boss;
+            status = 5;
+            if (character != null)
+            {
+                outfit = new Char
+                {
+                    head = character.head, body = character.body, leg = character.leg,
+                    cName = character.name, bag = -1
+                };
+                w = 36;
+                h = 42;
+            }
+            else
+            {
+                EffectData data = arrMobTemplate[definitionId].data;
+                w = global::System.Math.Max(24, data.width);
+                h = global::System.Math.Max(28, data.height);
+            }
+            updateHp_bar();
+        }
+
+        internal void Attack(Char target)
+        {
+            dir = target.cx >= x ? 1 : -1;
+            poseUntil = GameCanvas.gameTick + 8;
+        }
+
+        public override void update()
+        {
+            if (hp <= 0)
+            {
+                status = 0;
+                isDie = true;
+            }
+        }
+
+        internal override void DescribeTeleportCut(int facing, out int offsetX, out int neckUp, out int half)
+        {
+            if (outfit == null)
+            {
+                DescribeEffectCut(getTemplate()?.data, 0, facing, out offsetX, out neckUp, out half);
+                return;
+            }
+            // Humanoid bosses are assembled from separate head/body sprites.
+            // Put the line near their seam, rather than one fixed y for every boss head.
+            offsetX = 0;
+            neckUp = 22;
+            half = 14;
+            int[][] pose = Char.CharInfo?[0];
+            Part[] parts = GameScr.parts;
+            if (pose == null || parts == null || outfit.head < 0 || outfit.head >= parts.Length ||
+                outfit.body < 0 || outfit.body >= parts.Length) return;
+            PartImage[] heads = parts[outfit.head]?.pi, torso = parts[outfit.body]?.pi;
+            if (heads == null || torso == null || pose[0][0] >= heads.Length || pose[2][0] >= torso.Length) return;
+            PartImage headPart = heads[pose[0][0]], bodyPart = torso[pose[2][0]];
+            if (headPart == null || bodyPart == null) return;
+            Image head = SmallImage.HudIcon(headPart.id), body = SmallImage.HudIcon(bodyPart.id);
+            int headH = head != null ? head.getHeight() : 20;
+            int bodyW = body != null ? body.getWidth() : 26;
+            int headTop = -pose[0][2] + headPart.dy, shoulder = -pose[2][2] + bodyPart.dy;
+            neckUp = Mathf.Clamp(-Mathf.RoundToInt((headTop + headH * .88f + shoulder) * .5f), 7, 68);
+            offsetX = Mathf.Clamp(facing * (pose[2][1] + bodyPart.dx + bodyW / 2), -16, 16);
+            half = Mathf.Clamp(bodyW / 2, 6, 60);
+        }
+
+        internal override void PaintTeleportSwordBody(mGraphics graphics, int atX, int atY, int facing)
+        {
+            if (outfit != null) outfit.paintCharBody(graphics, atX, atY, facing, 0, false);
+            else getTemplate()?.data?.paintFrame(graphics, 0, atX, atY, facing == 1 ? 0 : 1, 2);
+        }
+
+        public override void paint(mGraphics graphics)
+        {
+            if (hp <= 0 || x < GameScr.cmx - w || x > GameScr.cmx + GameScr.gW + w)
+            {
+                return;
+            }
+            if (outfit != null)
+            {
+                int frame = GameCanvas.gameTick < poseUntil ? 9 :
+                    LocalTraining.Focus.Clock < walkUntil ? 4 + GameCanvas.gameTick / 4 % 3 : 0;
+                outfit.paintCharBody(graphics, x, y, dir, frame, false);
+            }
+            else
+            {
+                getTemplate().data.paintFrame(graphics, 0, x, y, dir == 1 ? 0 : 1, 2);
+            }
+            if (isBoss && taunt != null && LocalTraining.Focus.Clock < tauntUntil)
+            {
+                int width = mFont.tahoma_7b_white.getWidth(taunt) + 10;
+                int left = Mathf.Clamp(x - width / 2, GameScr.cmx + 2, GameScr.cmx + GameScr.gW - width - 2);
+                int top = y - h - 36;
+                graphics.setColor(0x392335);
+                graphics.fillRect(left, top, width, 17);
+                mFont.tahoma_7b_white.drawString(graphics, taunt, left + width / 2, top + 2, 2);
+            }
+            if (isBoss || Char.myCharz().mobFocus == this)
+            {
+                mFont.tahoma_7b_white.drawString(graphics, getTemplate().name, x, y - h - 15, 2);
+            }
+            graphics.setColor(0x241613);
+            graphics.fillRect(x - 20, y - h - 3, 40, 3);
+            graphics.setColor(isBoss ? 0xDE593E : 0x79BC62);
+            graphics.fillRect(x - 20, y - h - 3, (int)(hp * 40 / maxHp), 3);
+        }
+    }
+
+    internal sealed class LocalPropNpc : Npc
+    {
+        private readonly int icon;
+        private static Image monarch, dragon;
+
+        internal LocalPropNpc(int id, int x, int y, int templateId, int avatar, int icon)
+            : base(id, 0, x, y, templateId, avatar)
+        {
+            this.icon = icon;
+        }
+
+        public override void paint(mGraphics graphics)
+        {
+            if (icon == 32766)
+            {
+                if (monarch == null) monarch = Image.createImage("BundledGameData/Monarch");
+                graphics.drawImageScale(monarch, cx - 23, cy - 46, 46, 46, 0);
+            }
+            else if (icon == 32765)
+            {
+                if (dragon == null) dragon = Image.createImage("BundledGameData/RiverDragon");
+                int lift = Mathf.RoundToInt(2f * Mathf.Sin(Time.realtimeSinceStartup * 3f));
+                int size = template.npcTemplateId == 27 ? 58 : 50;
+                graphics.drawImageScale(dragon, cx - size / 2, cy - size - 3 + lift, size, size, 0);
+            }
+            else SmallImage.drawSmallImage(graphics, icon, cx, cy, 0, mGraphics.BOTTOM | mGraphics.HCENTER);
+            if (Char.myCharz().npcFocus == this)
+            {
+                mFont.tahoma_7b_white.drawString(graphics, template.name, cx, cy - (icon == 32766 ? 59 : icon == 32765 ? 76 : 40), 2);
+            }
+        }
+    }
+}
+CS_NRO_AI20_NATIVE_LocalWorldActors_cs
+
+# AI20: extend native Rivalry and Wallet in place. Only Game1 is changed.
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiBonds.cs' <<'AI20_SOCIAL_OfflineAiBonds'
+using System;
+using M = System.Math;
+
+namespace Game1
+{
+    // Stored in OfflineRivalry's per-character snapshot; all references are stable roster indexes.
+    internal sealed class OfflineAiBonds
+    {
+        internal const int People=21, Human=20, Capacity=People*(People-1);
+        const long Hour=TimeSpan.TicksPerHour, Day=TimeSpan.TicksPerDay, Minute=TimeSpan.TicksPerMinute;
+        const int Keep=56, Receipts=96;
+        [Serializable] internal sealed class Edge
+        {
+            public int from,to,kindness,hate,respect,envy,trust;
+            public bool friend;
+            public long met,touched;
+        }
+        [Serializable] internal sealed class Person
+        {
+            public int id,mood,confidence,leader=-1,partyMode;
+            public bool muted,tracked;
+            public long since,groupUntil;
+        }
+        [Serializable] internal sealed class Fact
+        {
+            public int a,b,k,map,weight;
+            public long at;
+        }
+        [Serializable] internal sealed class Snapshot
+        {
+            public int version=1,nextReceipt;
+            public long high,settled;
+            public Edge[] edges; public Person[] people; public Fact[] facts; public string[] receipts;
+        }
+        readonly Snapshot s;
+        readonly Edge[] table=new Edge[People*People];
+        int count;
+        static int Signed(int x) => M.Min(100,M.Max(-100,x));
+        static int Points(int x) => M.Min(100,M.Max(0,x));
+        static bool Valid(int a) => a>=0&&a<People;
+        static long Tick(long t) => M.Max(0,M.Min(DateTime.MaxValue.Ticks,t));
+        internal static int Kind(string value)
+        {
+            switch(value) {
+            case "meet":return 1; case "rescue":return 2; case "boss-contest":return 3;
+            case "win":return 4; case "draw":return 5; case "dungeon-aid":return 6;
+            case "defend":return 7; case "friend":return 8; case "party":return 9;
+            case "trade":return 10; case "truce":return 11; default:return 0; }
+        }
+        internal OfflineAiBonds(Snapshot raw,long now)
+        {
+            now=Tick(now);
+            s=new Snapshot {high=raw==null?now:M.Max(Tick(raw.high),now), people=new Person[People],facts=new Fact[Keep],receipts=new string[Receipts]};
+            s.settled=raw==null?now:M.Min(s.high,Tick(raw.settled));
+            if(raw?.people!=null) for(int n=0;n<raw.people.Length && n<People*2;n++){
+                Person old=raw.people[n]; if(old==null||!Valid(old.id)||s.people[old.id]!=null)continue;
+                s.people[old.id]=new Person {id=old.id,mood=Signed(old.mood),confidence=Signed(old.confidence),leader=Valid(old.leader)&&old.id!=old.leader&&old.id!=Human?old.leader:-1,
+                    partyMode=M.Max(0,M.Min(2,old.partyMode)),muted=old.muted,tracked=old.tracked,since=M.Min(Tick(old.since),s.high),groupUntil=Tick(old.groupUntil)};
+            }
+            for(int i=0;i<People;i++) if(s.people[i]==null)s.people[i]=new Person{id=i,confidence=i==1?-20:i==11?-25:i==2?25:i==12?35:0,leader=-1};
+            // Only a star-shaped party can survive malformed or older snapshots. Cap party size at three.
+            for(int i=0;i<Human;i++){var p=s.people[i];if(p.leader>=0&&(s.people[p.leader].leader>=0||p.groupUntil<=s.high||MembersBefore(p.leader,i)>=2)){p.leader=-1;p.partyMode=0;}}
+            if(raw?.edges!=null)for(int n=0;n<raw.edges.Length&&n<Capacity;n++){
+                var e=raw.edges[n]; if(e==null||!Valid(e.from)||!Valid(e.to)||e.from==e.to||table[e.from*People+e.to]!=null)continue;
+                var v=Link(e.from,e.to); v.kindness=Signed(e.kindness);v.hate=Points(e.hate);v.respect=Signed(e.respect);v.envy=Points(e.envy);v.trust=Signed(e.trust);
+                v.friend=e.friend;v.met=M.Min(s.high,Tick(e.met));v.touched=M.Min(s.high,Tick(e.touched));}
+            if(raw?.facts!=null)for(int n=0,m=0;n<raw.facts.Length&&m<Keep&&n<Keep*2;n++){
+                var f=raw.facts[n];if(f==null||!Valid(f.a)||!Valid(f.b)||f.a==f.b||f.k<1||f.k>11)continue;
+                s.facts[m++]=new Fact{a=f.a,b=f.b,k=f.k,weight=M.Min(5,M.Max(1,f.weight)),map=f.map,at=M.Min(s.high,Tick(f.at))};}
+            if(raw?.receipts!=null){for(int i=0;i<Receipts && i<raw.receipts.Length;i++){var r=raw.receipts[i];if(!string.IsNullOrEmpty(r)&&r.Length<=120)s.receipts[i]=r;}
+                s.nextReceipt=(raw.nextReceipt<0?0:raw.nextReceipt)%Receipts;}
+            Advance(now);
+        }
+        internal Snapshot Save()
+        {
+            if(s.edges==null||s.edges.Length!=count){s.edges=new Edge[count];int n=0;for(int i=0;i<table.Length;i++)if(table[i]!=null)s.edges[n++]=table[i];}return s;
+        }
+        int MembersBefore(int leader,int end){int n=0;for(int i=0;i<end;i++)if(s.people[i]?.leader==leader)n++;return n;}
+        static int Relax(int x,int amount) => x>0?M.Max(0,x-amount):M.Min(0,x+amount);
+        internal void Advance(long now)
+        {
+            s.high=M.Max(s.high,Tick(now));long units=(s.high-s.settled)/(6*Hour);
+            if(units>0){
+                int amount=(int)M.Min(12,units);
+                for(int i=0;i<table.Length;i++){var e=table[i];if(e==null)continue;e.hate=Relax(e.hate,amount);e.envy=Relax(e.envy,amount);}
+                for(int i=0;i<Human;i++){var p=s.people[i];p.mood=Relax(p.mood,2*amount);p.confidence=Relax(p.confidence,amount);}
+                // Advance the high watermark even when the eligible catch-up duration was capped.
+                s.settled=s.high-(s.high-s.settled)%(6*Hour);}
+            for(int i=0;i<Human;i++){var p=s.people[i];if(p.leader>=0 && p.groupUntil<=s.high){p.leader=-1;p.partyMode=0;}}
+        }
+        internal long High(long now)=>M.Max(s.high,Tick(now));
+        internal Fact LastFact(int a,int b){
+            Fact latest=null;for(int j=0;j<s.facts.Length;j++){var f=s.facts[j];if(f==null||f.a!=a&&f.b!=a||f.a!=b&&f.b!=b)continue;
+                if(latest==null||f.at>latest.at||f.at==latest.at&&f.weight>latest.weight)latest=f;}
+            return latest;}
+        internal Edge Peek(int a,int b)=>Valid(a)&&Valid(b)&&a!=b?table[a*People+b]:null;
+        internal Person Get(int a)=>Valid(a)?s.people[a]:null;
+        Edge Link(int a,int b){int k=a*People+b;var e=table[k];if(e==null){e=new Edge{from=a,to=b};table[k]=e;count++;}return e;}
+        internal bool HasReceipt(string id){if(string.IsNullOrEmpty(id))return false;for(int i=0;i<Receipts;i++)if(s.receipts[i]==id)return true;return false;}
+        internal bool RememberReceipt(string id){if(string.IsNullOrEmpty(id)||id.Length>120||HasReceipt(id))return false;s.receipts[s.nextReceipt]=id;s.nextReceipt=(s.nextReceipt+1)%Receipts;return true;}
+        internal bool Observe(int a,int b,int k,int map,long now)
+        {
+            if(!Valid(a)||!Valid(b)||a==b||k<=0||k>11)return false;
+            Advance(now);var x=Link(a,b);var y=Link(b,a);var pa=s.people[a];var pb=s.people[b];
+            // Mere co-presence or repeated contact ticks may not manufacture friendship or reputation.
+            if(k==1 && x.met>0 && s.high-x.met<8*Minute)return false;
+            if(k==2||k==3||k==6||k==7){
+                for(int i=0;i<s.facts.Length;i++){var f=s.facts[i];if(f!=null&&f.k==k&&f.a==a&&f.b==b&&f.map==map&&s.high-f.at<5*Minute)return false;}}
+            if(k==8&&x.friend&&y.friend)return false;
+            int weight=1;
+            switch(k){
+            case 1:x.met=y.met=s.high;x.kindness=Signed(x.kindness+1);y.kindness=Signed(y.kindness+1);break;
+            case 2: case 6: case 7: // actor actually rescued, helped, or defended peer
+                y.trust=Signed(y.trust+(k==2?16:8));y.kindness=Signed(y.kindness+8);y.respect=Signed(y.respect+6);y.hate=Points(y.hate-7);x.kindness=Signed(x.kindness+3);pb.mood=Signed(pb.mood+8);weight=4;break;
+            case 3: // actor took contested boss; peer witnessed it
+                y.envy=Points(y.envy+13);y.hate=Points(y.hate+10);y.trust=Signed(y.trust-6);pb.mood=Signed(pb.mood-7);weight=3;break;
+            case 4:
+                pa.confidence=Signed(pa.confidence+7);pa.mood=Signed(pa.mood+5);pb.confidence=Signed(pb.confidence-(b==1||b==11?9:5));pb.mood=Signed(pb.mood-5);
+                y.respect=Signed(y.respect+6);y.hate=Points(y.hate+(b==13?16:b==2?2:7));y.envy=Points(y.envy+(b==10?9:4));x.respect=Signed(x.respect+2);weight=4;break;
+            case 5:x.respect=Signed(x.respect+3);y.respect=Signed(y.respect+3);weight=2;break;
+            case 8:x.friend=y.friend=true;x.trust=Signed(x.trust+7);y.trust=Signed(y.trust+7);weight=4;break;
+            case 9:x.trust=Signed(x.trust+1);y.trust=Signed(y.trust+1);weight=2;break;
+            case 10:x.respect=Signed(x.respect+1);y.respect=Signed(y.respect+1);break;
+            case 11:x.hate=Points(x.hate-15);y.hate=Points(y.hate-15);x.trust=Signed(x.trust+3);y.trust=Signed(y.trust+3);weight=3;break;}
+            x.touched=y.touched=s.high;
+            int pick=-1;long min=long.MaxValue;
+            for(int i=0;i<s.facts.Length;i++){var f=s.facts[i];if(f==null){pick=i;break;}
+                long score=f.at/Minute+f.weight*45; if(score<min){min=score;pick=i;}}
+            if(pick>=0){var f=s.facts[pick]??(s.facts[pick]=new Fact());f.a=a;f.b=b;f.k=k;f.map=map;f.weight=weight;f.at=s.high;}
+            return true;
+        }
+        internal bool Will(int actor,int partner,string act)
+        {
+            if(actor<0||actor>=Human||!Valid(partner)||actor==partner)return false;
+            var p=s.people[actor];var e=Peek(actor,partner);
+            int affinity=(e==null?0:e.kindness/2+e.trust+(e.friend?18:0)-e.hate);
+            
+            int social=actor==3||actor==7||actor==15||actor==18?18:actor==2||actor==6||actor==12?-8:0;
+            int duel=actor==0||actor==2||actor==12||actor==13||actor==16?34:actor==1||actor==9||actor==11?-32:3;
+            int rhythm=(int)((s.high/(10*Minute)+actor*13+partner*7)%23)-11;
+            int score=affinity+p.mood/4+rhythm;
+            switch(act){
+            case "duel":return duel+(e==null?0:e.hate/2+e.respect/4)+p.confidence/4+rhythm>=-2;
+            case "party":case "boss":case "dungeon":return social+score+(actor==18?12:0)>=0;
+            case "friend":return social+score>=-1;
+            case "trade":return score+(actor==19||actor==5?12:4)>=-2;
+            default:return false;}
+        }
+        internal bool Join(int actor,int leader,int mode,long now){
+            if(actor<0||actor>=Human||!Valid(leader)||actor==leader)return false;
+            Advance(now);var p=s.people[actor];
+            if(p.leader>=0&&p.leader!=leader||s.people[leader].leader>=0||MembersBefore(actor,Human)>0)return false;
+            if(p.leader==leader&&p.partyMode==mode)return false;
+            if(p.leader!=leader && MembersBefore(leader,Human)>=2)return false;
+            p.leader=leader;p.partyMode=M.Max(0,M.Min(2,mode));p.since=s.high;p.groupUntil=M.Min(DateTime.MaxValue.Ticks,s.high+45*Minute);return true;}
+        internal bool Leave(int actor,int leader){var p=Get(actor);if(p==null||p.leader!=leader)return false;p.leader=-1;p.partyMode=0;return true;}
+        internal void AdoptFriend(int actor){if(actor<0||actor>=Human)return;Link(actor,Human).friend=true;Link(Human,actor).friend=true;}
+        internal bool RecentlyTraded(int a,int b,long now){long high=M.Max(s.high,Tick(now));for(int i=0;i<s.facts.Length;i++){var f=s.facts[i];if(f!=null&&f.k==10&&((f.a==a&&f.b==b)||(f.a==b&&f.b==a))&&high-f.at<10*Minute)return true;}return false;}
+        internal bool MeetsAgain(int a,int b){var e=Peek(a,b);return e!=null&&e.met>0&&e.kindness>=2;}
+    }
+}
+AI20_SOCIAL_OfflineAiBonds
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 16c00f667079bb80c583b46b7e741e92' > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiBonds.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiSocial.cs' <<'AI20_SOCIAL_OfflineAiSocial'
+using System;
+using System.Text;
+
+namespace Game1
+{
+    internal static class OfflineAiSocial
+    {
+        static readonly string[] ids={"wanderer-0","wanderer-1","wanderer-2","wanderer-3","wanderer-4","wanderer-5","wanderer-6","wanderer-7","wanderer-8","wanderer-9","wanderer-10","wanderer-11","wanderer-12","wanderer-13","wanderer-14","wanderer-15","wanderer-16","wanderer-17","wanderer-18","wanderer-19","player"};
+        const int Human=OfflineAiBonds.Human;
+        static OfflineLivingWorld.Session W=>OfflineLivingWorld.World;
+        static OfflineAiBonds B=>W?.Bonds;
+        internal static string IdFor(int index)=>index<0||index>=ids.Length?null:ids[index];
+        internal static int Index(string id){
+            if(id=="player")return Human;
+            if(id==null||id.Length<10||id.Length>11||!id.StartsWith("wanderer-",StringComparison.Ordinal))return -1;
+            int n=id[9]-'0';if(n<0||n>9)return -1;
+            if(id.Length==11){int k=id[10]-'0';if(k<0||k>9)return -1;n=n*10+k;}
+            return n>=0&&n<Human&&ids[n]==id?n:-1;
+        }
+        internal sealed class Offer
+        {
+            internal readonly string Id,Label;
+            internal Offer(string id,string label){Id=id;Label=label;}
+        }
+        internal static bool IsBlocked(string id)=>B?.Get(Index(id))?.muted==true;
+        internal static bool IsFollowing(string id)=>B?.Get(Index(id))?.tracked==true;
+        internal static string GroupLeader(string id){
+            var w=W;int i=Index(id);if(w==null||i<0||i>=Human)return null;
+            var p=w.Bonds.Get(i);
+            if(p.leader>=0 && p.groupUntil>w.Bonds.High(DateTime.UtcNow.Ticks))return ids[p.leader];
+            return w.LegacyAlly(i)?"player":null;
+        }
+        internal static bool IsPlayerParty(string id)=>GroupLeader(id)=="player";
+        internal static bool IsPlayerDungeonParty(string id)=>GroupLeader(id)=="player" && B.Get(Index(id)).partyMode==2;
+        internal static bool IsDungeonParty(string id)=>GroupLeader(id)!=null&&B.Get(Index(id)).partyMode==2;
+        internal static bool IsBossParty(string id)=>GroupLeader(id)!=null&&B.Get(Index(id)).partyMode==1;
+        static string Location(int map)=>map<0?"ngoại tuyến":LocalWorldCatalog.FindMap(map)?.name??("map "+map);
+        internal static string TrackingSummary(){
+            var w=W;if(w==null)return "Chưa theo dõi ai.";var text=new StringBuilder(128);
+            for(int i=0;i<Human;i++){if(!w.Bonds.Get(i).tracked)continue;var prof=OfflineLivingWorld.ProfileFor(ids[i]);
+                if(prof==null)continue;if(text.Length>0)text.Append('\n');text.Append(prof.Name).Append(": ").Append(Location(prof.MapId));}
+            return text.Length>0?text.ToString():"Chưa theo dõi ai.";}
+        static readonly string[] events={"","gặp nhau","cứu nguy","tranh boss","thắng trận","đấu hòa","hỗ trợ phó bản","bảo vệ","kết bạn","lập nhóm","giao dịch","làm hòa"};
+        internal static string Describe(string id){
+            int i=Index(id);var b=B;var prof=OfflineLivingWorld.ProfileFor(id);if(b==null||prof==null||i<0||i>=Human)return "";
+            var e=b.Peek(i,Human);var p=b.Get(i);var recent=b.LastFact(i,Human);
+            return "Thân thiện "+(e?.kindness??0)+" · Thù hận "+(e?.hate??0)+" · Nể phục "+(e?.respect??0)+
+                "\nGhen tị "+(e?.envy??0)+" · Tin tưởng "+(e?.trust??0)+" · Tự tin "+p.confidence+" · Tâm trạng "+p.mood+
+                (recent==null?"":"\nGần đây: "+(recent.a==Human?"Bạn":prof.Name)+" · "+events[recent.k])+(p.muted?"\nĐã chặn tin nhắn":"")+(p.tracked?"\nĐang theo dõi: "+Location(prof.MapId):"");
+        }
+        static void Changed(){W?.Dirty();LocalTraining.RequestAchievementSave();}
+        static bool Available(string id){return W!=null&&W.CanReply(id);}
+        static bool Local(string id){var w=W;return w!=null&&w.ReadState(id)!=null&&w.ReadState(id).map==TileMap.mapID&&OfflineLivingWorld.SocialPresent(id);}
+        internal static bool ObserveOnce(string receiptId,string kind,string actorId,string peerId,int mapId){
+            var b=B;int a=Index(actorId),n=Index(peerId),k=OfflineAiBonds.Kind(kind);
+            if(b==null||a<0||n<0||a==n||k<=0||string.IsNullOrEmpty(receiptId)||receiptId.Length>120)return false;
+            if(b.HasReceipt(receiptId))return true;
+            if(!b.Observe(a,n,k,mapId,DateTime.UtcNow.Ticks))return false;
+            b.RememberReceipt(receiptId);Changed();return true;
+        }
+        internal static void Observe(string kind,string actorId,string peerId,int mapId){
+            var b=B;int a=Index(actorId),n=Index(peerId);
+            if(b!=null&&b.Observe(a,n,OfflineAiBonds.Kind(kind),mapId,DateTime.UtcNow.Ticks))Changed();
+        }
+        static void Post(OfflineAiChat.Event kind,string actor,string peer,int map){
+            // Player-directed consent is private. Other citizens talk to each other; never impersonate the human.
+            OfflineAiChat.Post(kind,actor,peer,map,peer=="player"?OfflineAiChat.Channel.Private:OfflineAiChat.Channel.AiToAi);
+        }
+        internal static void Encounter(string actorId,string peerId,int mapId,long utcTicks){
+            var w=W;int a=Index(actorId),n=Index(peerId);if(w==null||a<0||a>=Human||n<0||a==n||mapId<0)return;
+            var ca=w.ReadState(actorId);if(ca==null||ca.map!=mapId||!w.CanReply(actorId))return;
+            if(n==Human){if(TileMap.mapID!=mapId||!Local(actorId))return;}
+            else {var cb=w.ReadState(peerId);if(cb==null||cb.map!=mapId||!w.CanReply(peerId))return;}
+            var b=w.Bonds;if(!b.Observe(a,n,1,mapId,utcTicks))return;
+            if(n!=Human&&b.MeetsAgain(a,n)){
+                var x=b.Peek(a,n);var y=b.Peek(n,a);
+                if(x.hate+y.hate>=14 && x.respect+y.respect>=10 && (a==3||a==7||n==3||n==7))b.Observe(a,n,11,mapId,utcTicks);
+                else if(!x.friend && b.Will(a,n,"friend")&&b.Will(n,a,"friend")){
+                    if(b.Observe(a,n,8,mapId,utcTicks))Post(OfflineAiChat.Event.FriendAccepted,actorId,peerId,mapId);
+                }else if(x.friend && !w.LegacyAlly(a)&&!w.LegacyAlly(n) && b.Will(a,n,"party")&&b.Will(n,a,"party")){
+                    int leader=a==18?a:n==18?n:n<a?n:a,member=leader==a?n:a;
+                    int mode=leader==18?2:leader==8?1:0;
+                    if(b.Join(member,leader,mode,utcTicks)){
+                        b.Observe(leader,member,9,mapId,utcTicks);
+                        Post(mode==2?OfflineAiChat.Event.DungeonInvite:OfflineAiChat.Event.PartyAccepted,ids[leader],ids[member],mapId);}
+                }}
+            Changed();
+        }
+        internal static bool TryAction(string id,string action,out string text){
+            var w=W;int a=Index(id);text="Không tìm thấy người chơi.";if(w==null||a<0||a>=Human)return false;
+            var b=w.Bonds;long now=DateTime.UtcNow.Ticks;b.Advance(now);var p=b.Get(a);var prof=OfflineLivingWorld.ProfileFor(id);
+            if(prof==null)return false;
+            if(action=="block"||action=="unblock"){bool flag=action=="block";if(p.muted!=flag){p.muted=flag;Changed();}
+                text=flag?"Đã chặn tin nhắn từ "+prof.Name+".":"Đã bỏ chặn "+prof.Name+".";return true;}
+            if(action=="follow"||action=="unfollow"){bool flag=action=="follow";if(p.tracked!=flag){p.tracked=flag;Changed();}
+                text=flag?"Đã theo dõi vị trí "+prof.Name+" trong danh bạ.":"Đã bỏ theo dõi "+prof.Name+".";return true;}
+            if(action=="leave"){
+                bool exited=b.Leave(a,Human);if(w.LegacyAlly(a))exited=w.Team(id,false)||exited;
+                if(exited)Changed();text=exited?"Đã rời tổ đội.":"Hai bạn chưa cùng nhóm.";return exited;}
+            if(!Local(id)||!Available(id)){text="Người này đang bận hoặc đã rời map.";return false;}
+            if(action=="friend" && prof.Friend){text="Hai bạn đã kết bạn.";return true;}
+            if(!b.Will(a,Human,action)){text=prof.Name+": Lúc khác nhé.";return false;}
+            if(action=="duel")return OfflineLivingWorld.TryInviteDuel(id,out text);
+            if(action=="friend"){
+                if(!OfflineLivingWorld.TryInviteFriend(id,out text))return false;
+                if(b.Observe(Human,a,8,TileMap.mapID,now))Post(OfflineAiChat.Event.FriendAccepted,id,"player",TileMap.mapID);Changed();return true;}
+            if(action=="party"||action=="dungeon"||action=="boss"){
+                int mode=action=="dungeon"?2:action=="boss"?1:0;
+                int others=0;for(int j=0;j<Human;j++)if(j!=a&&(w.LegacyAlly(j)||b.Get(j).leader==Human))others++;
+                if(others>=2||!b.Join(a,Human,mode,now)){text="Nhóm đã đủ người, lời mời trùng hoặc người này đang có nhóm.";return false;}
+                b.Observe(Human,a,9,TileMap.mapID,now);Changed();Post(mode==2?OfflineAiChat.Event.DungeonInvite:OfflineAiChat.Event.PartyAccepted,id,"player",TileMap.mapID);
+                text=prof.Name+" đã vào nhóm"+(mode==2?" đi phó bản.":mode==1?" săn boss.":".");return true;}
+            text="Thao tác không hợp lệ.";return false;
+        }
+        internal static Offer[] GetOffers(string id){
+            var w=W;int a=Index(id);var wallet=LocalTraining.AchievementWallet;
+            if(w==null||wallet==null||a<0||a>=Human||!Local(id)||!Available(id)||!w.Bonds.Will(a,Human,"trade"))return Array.Empty<Offer>();
+            return wallet.AiListings(id,w.ReadState(id));
+        }
+        internal static bool TryTrade(string id,string offerId,out string result){
+            var w=W;var wallet=LocalTraining.AchievementWallet;int a=Index(id);result="Hai bên không còn ở trạng thái giao dịch.";
+            if(w==null||wallet==null||a<0||a>=Human||!Local(id)||!Available(id)||!w.Bonds.Will(a,Human,"trade"))return false;
+            if(!wallet.AiPurchase(id,offerId,w.ReadState(id),out result))return false;
+            Observe("trade",id,"player",TileMap.mapID);Post(OfflineAiChat.Event.TradeDone,id,"player",TileMap.mapID);return true;
+        }
+        internal static bool TryTradeWithAi(string buyerId,string sellerId){
+            var w=W;var wallet=LocalTraining.AchievementWallet;int a=Index(buyerId),n=Index(sellerId);
+            if(w==null||wallet==null||a<0||a>=Human||n<0||n>=Human||a==n||!w.CanReply(buyerId)||!w.CanReply(sellerId))return false;
+            var buyer=w.ReadState(buyerId);var seller=w.ReadState(sellerId);
+            if(buyer==null||seller==null||buyer.map<0||buyer.map!=seller.map||!w.Bonds.Will(a,n,"trade")||!w.Bonds.Will(n,a,"trade"))return false;
+            if(w.Bonds.RecentlyTraded(a,n,DateTime.UtcNow.Ticks)||!wallet.AiSwapLocal(buyer,seller))return false;
+            Observe("trade",buyerId,sellerId,buyer.map);Post(OfflineAiChat.Event.TradeDone,buyerId,sellerId,buyer.map);return true;
+        }
+    }
+}
+AI20_SOCIAL_OfflineAiSocial
+printf '%s\n' 'fileFormatVersion: 2' 'guid: b1f561e7a846fc34cf3c43ae73b58837' > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiSocial.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiTrade.cs' <<'AI20_SOCIAL_OfflineAiTrade'
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Game1
+{
+    internal sealed partial class OfflineEconomy
+    {
+        // Listings are ephemeral and bound to this character's wallet instance, slot, item and terms.
+        // There is no independent bank, escrow, generated stock or currency award.
+        sealed class AiQuote
+        {
+            internal string nonce,peer;
+            internal bool playerBuys;
+            internal int slot,price;
+            internal Item playerItem;
+            internal Owned record;
+        }
+        int aiQuoteGeneration;
+        bool aiTradeStorageFault;
+        bool AiMarketHealthy(){
+            if(!aiTradeStorageFault)return true;
+            if(!LocalTraining.CanCommitAchievementReward(this))return false;
+            try{Save();PlayerPrefs.Save();aiTradeStorageFault=false;return true;}
+            catch(Exception e){Debug.LogException(e);return false;}
+        }
+        readonly List<AiQuote> aiQuotes=new List<AiQuote>(32);
+        static Owned AiCopy(Owned o,int qty) => o==null?null:new Owned{offer=o.offer,qty=qty,level=o.level,sockets=o.sockets,
+            crystals=o.crystals==null?null:(int[])o.crystals.Clone(),starter=o.starter,cardMs=o.cardMs,trainingArmorMs=o.trainingArmorMs,endless=o.endless};
+        static bool SameAiItem(Owned a,Owned b,bool quantity=true)
+        {
+            if(a==null||b==null||a.offer!=b.offer||quantity&&a.qty!=b.qty||a.level!=b.level||a.sockets!=b.sockets||
+                a.starter!=b.starter||a.cardMs!=b.cardMs||a.trainingArmorMs!=b.trainingArmorMs||a.endless!=b.endless)return false;
+            int n=a.crystals==null?0:a.crystals.Length;if(n!=(b.crystals==null?0:b.crystals.Length))return false;
+            for(int i=0;i<n;i++)if(a.crystals[i]!=b.crystals[i])return false;return true;
+        }
+        bool AiValue(Owned o,out int value,out string label)
+        {
+            value=0;label=null;if(o==null||o.qty<1||o.qty>999||o.starter||o.cardMs!=0||o.endless||o.level<0||
+                o.level>MaxGearLevel||o.sockets<0||o.sockets>MaxSockets||o.crystals!=null&&o.crystals.Length>o.sockets||
+                Array.BinarySearch(RetiredBooks,o.offer)>=0||!offers.TryGetValue(o.offer,out var entry))return false;
+            // Charms expire immediately on sale, training cards carry a private clock. Quest/soulbound items
+            // and zero-value freebies have no legal resale value. Don't turn them into market stock.
+            if(o.crystals!=null)for(int i=0;i<o.crystals.Length;i++)if(!IsCrystal(o.crystals[i]))return false;
+            short tid=(short)entry.item;var t=ItemTemplates.get(tid);
+            if(t==null||IsPorata(tid)||IsCapsule(tid)||tid==521||TimedCharmTicks(entry)>0||t.type==Item.TYPE_DAUTHAN||t.type==Item.TYPE_NHIEMVU)return false;
+            value=SalePrice(entry);
+            if(value<=0)return false;
+            label=t.name+(o.level>0?" +"+o.level:"");return true;
+        }
+        Owned AiRead(Item item)
+        {
+            if(item==null||item.isLock||item==perpetualCard||item.template==null||IsUnlimitedBean(item))return null;
+            var o=new Owned{offer=item.itemId,qty=item.quantity};
+            if(IsTrainingArmor(item.template.id))o.trainingArmorMs=ArmorTimeMs(item);
+            if(cardTime.TryGetValue(item,out long time))o.cardMs=time;
+            if(progress.TryGetValue(item,out var st)){o.starter=st.starter;o.level=st.level;o.sockets=st.sockets;
+                if(st.crystals!=null){o.crystals=new int[st.crystals.Length];for(int i=0;i<o.crystals.Length;i++)o.crystals[i]=st.crystals[i];}}
+            return o;
+        }
+        internal OfflineAiSocial.Offer[] AiListings(string id,OfflineLivingWorld.CitizenSave peer)
+        {
+            aiQuotes.Clear();unchecked{aiQuoteGeneration++;}var rows=new List<OfflineAiSocial.Offer>();
+            if(peer?.bag==null||player?.arrItemBag==null||!AiMarketHealthy())return rows.ToArray();
+            for(int side=0;side<2;side++){
+                bool playerBuys=side==0;int count=playerBuys?peer.bag.Length:player.arrItemBag.Length;
+                for(int i=0;i<count;i++){
+                    Item item=playerBuys?null:player.arrItemBag[i];var o=playerBuys?peer.bag[i]:AiRead(item);
+                    if(!AiValue(o,out int price,out var label))continue;
+                    var q=new AiQuote{nonce=aiQuoteGeneration.ToString()+":"+side+":"+i,peer=id,playerBuys=playerBuys,slot=i,price=price,playerItem=item,record=AiCopy(o,o.qty)};
+                    aiQuotes.Add(q);rows.Add(new OfflineAiSocial.Offer(q.nonce,(playerBuys?"Mua ":"Bán ")+label+" ×1 · "+price+" ngọc"));
+                }}
+            return rows.ToArray();
+        }
+        static int AiRoom(Owned[] bag,Owned item,bool stacks){
+            if(bag==null)return -1;int empty=-1;
+            for(int i=0;i<bag.Length;i++){var o=bag[i];if(o==null||o.qty<=0){if(empty<0)empty=i;continue;}
+                if(stacks&&o.qty<999&&SameAiItem(o,item,false))return i;}
+            return empty;
+        }
+        internal bool AiPurchase(string id,string nonce,OfflineLivingWorld.CitizenSave peer,out string message)
+        {
+            message="Đề nghị đã hết hạn, hãy xem lại hành trang.";
+            if(peer?.bag==null||player?.arrItemBag==null||!LocalTraining.CanCommitAchievementReward(this))return false;
+            if(!AiMarketHealthy()){message="Ví chưa lưu được; giao dịch tạm khóa để bảo vệ hành trang.";return false;}
+            AiQuote q=null;for(int i=0;i<aiQuotes.Count;i++)if(aiQuotes[i].nonce==nonce&&aiQuotes[i].peer==id){q=aiQuotes[i];break;}
+            if(q==null)return false;aiQuotes.Clear();// one-shot, even two taps before the panel closes
+            var bag=player.arrItemBag;
+            if(q.slot<0||q.slot>=(q.playerBuys?peer.bag.Length:bag.Length))return false;
+            var owned=q.playerBuys?peer.bag[q.slot]:AiRead(bag[q.slot]);
+            if(!SameAiItem(q.record,owned)||!q.playerBuys&&!ReferenceEquals(bag[q.slot],q.playerItem)||
+               !AiValue(owned,out int price,out var title)||price!=q.price)return false;
+            int payer=q.playerBuys?wallet.gems:peer.gems,receiver=q.playerBuys?peer.gems:wallet.gems;
+            if(payer<price||receiver<0||receiver>int.MaxValue-price){message="Bên mua không đủ ngọc hoặc ví bên bán đã đầy.";return false;}
+            var template=ItemTemplates.get((short)offers[owned.offer].item);
+            int target=-1; bool stackable=template.isUpToUp;
+            if(q.playerBuys){
+                for(int k=0;k<bag.Length;k++){var v=bag[k];if(v==null){if(target<0)target=k;continue;}
+                    if(stackable&&v.quantity<999&&SameAiItem(AiRead(v),owned,false)){target=k;break;}}
+            }else target=AiRoom(peer.bag,owned,stackable);
+            if(target<0){message="Hành trang bên mua đã đầy.";return false;}
+            int pi=q.playerBuys?target:q.slot,ai=q.playerBuys?q.slot:target;Item held=bag[pi],created=null;
+            int heldQty=held==null?0:held.quantity,oldG=wallet.gems,oldA=peer.gems;Owned oldOwned=peer.bag[ai];
+            string before=NroSaveCopy.GetGameString(saveKey);Owned[] oldBag=wallet.bag;
+            try{
+                if(q.playerBuys){
+                    if(held==null){created=CreateItem(offers[owned.offer],1);RestoreGear(created,owned);if(IsTrainingArmor(created.template.id))SetArmorTimeMs(created,owned.trainingArmorMs);created.indexUI=pi;bag[pi]=created;}else held.quantity++;
+                    peer.bag[ai]=owned.qty==1?null:AiCopy(owned,owned.qty-1);wallet.gems-=price;peer.gems+=price;
+                }else{
+                    peer.bag[ai]=AiCopy(owned,oldOwned==null||oldOwned.qty<=0?1:oldOwned.qty+1);
+                    if(held.quantity==1)bag[pi]=null;else held.quantity--;wallet.gems+=price;peer.gems-=price;
+                }
+                UpdateBalance();Save();PlayerPrefs.Save(); // one wallet key contains BOTH sides and inventory
+            }catch(Exception e){
+                wallet.gems=oldG;peer.gems=oldA;bag[pi]=held;if(held!=null)held.quantity=heldQty;peer.bag[ai]=oldOwned;wallet.bag=oldBag;
+                if(created!=null){progress.Remove(created);trainingArmorTime.Remove(created);}UpdateBalance();
+                try{NroSaveCopy.SetGameString(saveKey,before);PlayerPrefs.Save();}catch(Exception io){aiTradeStorageFault=true;Debug.LogException(io);}
+                LocalTraining.RequestAchievementSave();Debug.LogException(e);message=aiTradeStorageFault?"Đã hoàn tác trong bộ nhớ; chưa xác nhận được bản lưu. Tạm khóa giao dịch.":"Không lưu được giao dịch. Đã hoàn tác.";return false;
+            }
+            if(!q.playerBuys&&held!=null&&bag[pi]==null){progress.Remove(held);trainingArmorTime.Remove(held);}
+            LocalTraining.RequestAchievementSave();message=(q.playerBuys?"Đã mua ":"Đã bán ")+title+" ×1 với giá "+price+" ngọc.";return true;
+        }
+        internal bool AiSwapLocal(OfflineLivingWorld.CitizenSave buyer,OfflineLivingWorld.CitizenSave seller)
+        {
+            if(buyer==null||seller==null||ReferenceEquals(buyer,seller)||buyer.bag==null||seller.bag==null||buyer.gems<=0)return false;
+            for(int i=0;i<seller.bag.Length;i++){
+                var o=seller.bag[i];if(!AiValue(o,out int price,out _)||price>buyer.gems||seller.gems<0||seller.gems>int.MaxValue-price)continue;
+                bool up=ItemTemplates.get((short)offers[o.offer].item).isUpToUp;
+                int j=AiRoom(buyer.bag,o,up);if(j<0)continue;
+                var at=buyer.bag[j];var addition=AiCopy(o,at==null||at.qty<=0?1:at.qty+1);var remainder=o.qty<=1?null:AiCopy(o,o.qty-1);
+                // Allocate first, then mutate only the single authoritative snapshot; no fallible calls between sides.
+                buyer.bag[j]=addition;seller.bag[i]=remainder;buyer.gems-=price;seller.gems+=price;return true;
+            }return false;
+        }
+    }
+}
+AI20_SOCIAL_OfflineAiTrade
+printf '%s\n' 'fileFormatVersion: 2' 'guid: b7698ae3a45ec7feb3536a06ac4c430b' > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiTrade.cs.meta'
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiWitness.cs' <<'AI20_SOCIAL_OfflineAiWitness'
+using System;
+namespace Game1
+{
+    // Disposable, map-scoped combat observations. Not a threat table or a second damage system.
+    // Native code calls these only AFTER HP falls or AFTER the corresponding death is accepted.
+    internal static class OfflineAiWitness
+    {
+        internal const int Player=int.MaxValue;
+        const int Human=20,Size=16;
+        internal const int None=-1;
+        sealed class Target
+        {
+            internal Mob mob;internal int claimant=-1;internal double at;
+            internal readonly double[] hit=new double[21],harm=new double[21];
+            internal readonly long[] dealt=new long[21];internal uint hurt,low,attack;
+            internal void Begin(Mob m,double t){mob=m;at=t;claimant=-1;hurt=low=attack=0;Array.Clear(dealt,0,dealt.Length);}
+        }
+        static readonly Target[] table=new Target[Size];static int activeMap=-1;static OfflineLivingWorld.Session owner;
+        internal static void Clear(){for(int i=0;i<table.Length;i++)if(table[i]!=null)table[i].mob=null;activeMap=-1;owner=null;}
+        static int Index(int actor){if(actor==Player)return Human;if(actor> -20000||actor< -20019)return -1;return -20000-actor;}
+        static bool Context(){
+            var w=OfflineLivingWorld.World;int map=TileMap.mapID;if(!ReferenceEquals(owner,w)||activeMap!=map){Clear();owner=w;activeMap=map;}
+            return w!=null && map>=0;
+        }
+        static Target Find(Mob mob,double now,bool create){
+            Target oldest=null;int empty=-1;
+            for(int i=0;i<table.Length;i++){var t=table[i];if(t==null||t.mob==null){if(empty<0)empty=i;continue;}
+                if(ReferenceEquals(t.mob,mob)){if(now<t.at||now-t.at>30d){if(create)t.Begin(mob,now);else return null;}return t;}
+                if(oldest==null||t.at<oldest.at)oldest=t;}
+            if(!create)return null;
+            var chosen=empty<0?oldest:table[empty]??(table[empty]=new Target());chosen.Begin(mob,now);return chosen;
+        }
+        static uint Bit(int i)=>1U<<i;
+        internal static void Landed(Mob mob,int actorId,long actualDamage){
+            int i=Index(actorId);if(mob==null||i<0||actualDamage<=0||mob.templateId==0||mob.templateId==82||!Context())return;
+            double now=UnityEngine.Time.realtimeSinceStartupAsDouble;var t=Find(mob,now,true);
+            if(t.claimant<0||now-t.hit[t.claimant]>24d)t.claimant=i;
+            t.at=t.hit[i]=now;t.attack|=Bit(i);t.dealt[i]+=global::System.Math.Min(actualDamage,long.MaxValue-t.dealt[i]);
+        }
+        internal static void Hurt(Mob mob,int victimActorId,long hpBefore,long hpAfter,long hpMax){
+            int i=Index(victimActorId);if(mob==null||mob.hp<=0||mob.templateId==0||mob.templateId==82||i<0||hpBefore<=hpAfter||hpMax<=0||!Context())return;
+            double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
+            if(hpAfter<=0){var old=Find(mob,now,false);if(old!=null){old.hurt&=~Bit(i);old.low&=~Bit(i);}return;}var t=Find(mob,now,true);
+            t.at=t.harm[i]=now;uint bit=Bit(i);t.hurt|=bit;if(hpAfter<=global::System.Math.Max(1,hpMax/4))t.low|=bit;else t.low&=~bit;
+        }
+        static bool Alive(int actor,bool low){
+            if(actor==Human){var c=Char.myCharz();return c!=null&&c.cHP>0&&(!low||c.cHP<=global::System.Math.Max(1,c.cHPFull/4));}
+            var cs=owner.ReadState(OfflineAiSocial.IdFor(actor));if(cs==null||cs.map!=activeMap||cs.hp<=0)return false;
+            if(!low)return true;owner.Maxima(cs,out long mh,out _,out _,out _,out _);return cs.hp<=global::System.Math.Max(1,mh/4);
+        }
+        static bool Party(int a,int b){
+            string x=OfflineAiSocial.IdFor(a),y=OfflineAiSocial.IdFor(b),ax=OfflineAiSocial.GroupLeader(x),by=OfflineAiSocial.GroupLeader(y);
+            return ax==y||by==x||ax!=null&&ax==by;
+        }
+        static bool Friend(int a,int b){
+            if(Party(a,b))return true;
+            var link=owner.Bonds.Peek(a,b);return link!=null && (link.friend||link.kindness>20&&link.trust>=10);
+        }
+        internal static Mob ProtectionTarget(string actorId){
+            int a=OfflineAiSocial.Index(actorId);if(a<0||a>=Human||!Context())return null;double now=UnityEngine.Time.realtimeSinceStartupAsDouble;Mob best=null;double latest=-1;
+            for(int j=0;j<table.Length;j++){var t=table[j];if(t==null||t.mob==null||t.mob.hp<=0||now<t.at||now-t.at>8d||t.hurt==0)continue;
+                for(int i=0;i<=Human;i++)if(i!=a&&(t.hurt&Bit(i))!=0&&now>=t.harm[i]&&now-t.harm[i]<=8d&&t.harm[i]>latest&&Alive(i,false)&&Friend(a,i)){
+                    best=t.mob;latest=t.harm[i];}}
+            return best;
+        }
+        internal static void Finished(Mob mob,int killerActorId,bool dungeon){
+            int k=Index(killerActorId);if(mob==null||mob.hp>0||!Context())return;double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
+            var t=Find(mob,now,false);if(t==null)return;
+            try{
+                if(k<0||(t.attack&Bit(k))==0||now-t.hit[k]>1d)return;string fin=OfflineAiSocial.IdFor(k);
+                for(int i=0;i<=Human;i++){
+                    if(i==k||!Alive(i,false))continue;uint bit=Bit(i);string peer=OfflineAiSocial.IdFor(i);
+                    bool party=Party(k,i),recentHit=(t.attack&bit)!=0 && now-t.hit[i]<=24d;
+                    bool protectedPeer=false;
+                    if((t.hurt&bit)!=0&&now-t.harm[i]<=8d){
+                        bool saved=(t.low&bit)!=0&&Alive(i,true);
+                        if(saved||Friend(k,i)){protectedPeer=true;OfflineAiSocial.Observe(saved?"rescue":"defend",fin,peer,activeMap);}
+                    }
+                    if(!recentHit)continue;
+                    if(dungeon&&party){
+                        // Credit the assisting combatant, not someone merely standing in an instance.
+                        OfflineAiSocial.Observe("dungeon-aid",peer,fin,activeMap);
+                    }else if(!protectedPeer&&mob.isBoss&&!party&&!Friend(k,i)&&i==t.claimant&&t.dealt[i]>=global::System.Math.Max(1,mob.maxHp/50)){
+                        OfflineAiSocial.Observe("boss-contest",fin,peer,activeMap);
+                    }
+                }
+            }finally{t.mob=null;}
+        }
+    }
+}
+AI20_SOCIAL_OfflineAiWitness
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 6541f9e1113b56e6c02c54b5daae6182' > 'Assets/Scripts/Assembly-CSharp/Game1/OfflineAiWitness.cs.meta'
+python3 - "$PWD" <<'NRO_AI20_SOCIAL_LINK'
+from pathlib import Path
+import sys
+g=Path(sys.argv[1])/'Assets/Scripts/Assembly-CSharp/Game1'
+def changes(path,pairs):
+ p=g/path
+ s=p.read_text('utf-8')
+ for a,b in pairs:
+  if s.count(a)!=1: raise RuntimeError('AI social anchor '+path+' '+a[:82]+' -> '+str(s.count(a)))
+  s=s.replace(a,b,1)
+ p.write_text(s,'utf-8')
+changes('OfflineRivalry.cs',[
+ ('            public Record[] records;','            public Record[] records;\n            public OfflineAiBonds.Snapshot social;'),
+ ('            private readonly SaveData data;','            private readonly SaveData data;\n            internal readonly OfflineAiBonds Bonds;'),
+ ('                data=new SaveData { records=new Record[rosterSize] };','                Bonds=new OfflineAiBonds(saved?.social,now);\n                data=new SaveData { records=new Record[rosterSize],social=Bonds.Save() };'),
+ ('            internal SaveData Snapshot() => data;','            internal SaveData Snapshot(){data.social=Bonds.Save();return data;}')])
+changes('OfflineLivingWorld.cs',[
+ ('            private readonly OfflineRivalry.Book rivals;','            private readonly OfflineRivalry.Book rivals;\n            internal OfflineAiBonds Bonds => rivals.Bonds;\n            internal bool LegacyAlly(int i) => i>=0 && i<OfflineAiBonds.Human && rivals.Ally==i;'),
+ ('                rivals=new OfflineRivalry.Book(saved?.rivalry,Citizens.Length,now);','                rivals=new OfflineRivalry.Book(saved?.rivalry,Citizens.Length,now);\n                for(int i=0;i<citizens.Length && i<OfflineAiBonds.Human;i++)if(citizens[i]?.friend==true)rivals.Bonds.AdoptFriend(i);'),
+ ('                dirty=false;\n                return data;','                dirty=false;\n                data.rivalry=rivals.Snapshot();\n                return data;'),
+ ('                rivals.AcceptResult(i,playerWon,draw,DateTime.UtcNow.Ticks);','                rivals.AcceptResult(i,playerWon,draw,DateTime.UtcNow.Ticks);\n                rivals.Bonds.Observe(playerWon?OfflineAiBonds.Human:i,playerWon?i:OfflineAiBonds.Human,draw?5:4,c.map,DateTime.UtcNow.Ticks);'),
+ ('        private static bool Present(string id)','        internal static bool SocialPresent(string id) => Present(id);\n\n        private static bool Present(string id)')])
+
+# Authoritative player damage, never call on the intent/animation or on disciple damage.
+changes('OfflineLivingWorld.cs',[('internal static void ClearPresence() { Presence.Clear();','internal static void ClearPresence() { OfflineAiWitness.Clear(); Presence.Clear();')])
+changes('LocalTraining.cs',[
+ ('            actors.RegisterHit(target, attacker, target.hp == 0);','''            if(realEnemy && damageDealt>0 && attacker.me)
+                OfflineAiWitness.Landed(target,OfflineAiWitness.Player,damageDealt);
+            actors.RegisterHit(target, attacker, target.hp == 0);'''),
+ ('            int progressionMultiplier = ResolveDefeatProgressionMultiplier(regularMob, dungeonEnemy);','''            if(realEnemy)OfflineAiWitness.Finished(target,attacker.me?OfflineAiWitness.Player:OfflineAiWitness.None,dungeonEnemy);
+            int progressionMultiplier = ResolveDefeatProgressionMultiplier(regularMob, dungeonEnemy);''')])
+changes('LocalWorldActors.cs',[
+ ('            target.doInjure(damage, 0, false, true, allowPerfect: false, bossSource: actor.mob);','''            long socialHpBefore=target.cHP;
+            target.doInjure(damage, 0, false, true, allowPerfect: false, bossSource: actor.mob);
+            if(target.me)OfflineAiWitness.Hurt(actor.mob,OfflineAiWitness.Player,socialHpBefore,target.cHP,target.cHPFull);'''),
+ ('                    target.doInjure(mob.dame, 0, false, true, bossSource: mob);','''                    long socialHpBefore=target.cHP;
+                    target.doInjure(mob.dame, 0, false, true, bossSource: mob);
+                    if(target.me)OfflineAiWitness.Hurt(mob,OfflineAiWitness.Player,socialHpBefore,target.cHP,target.cHPFull);''')])
+p=g/'Mob.cs';s=p.read_bytes();a=b'cFocus.doInjure(dame, dameMp, isCrit: false, isMob: true);'
+if s.count(a)!=2:raise RuntimeError("AI20 native ordinary mob injury hooks changed")
+s=s.replace(a,b'var socialVictim=cFocus;long socialHpBefore=socialVictim.cHP; '+a+b' if(socialVictim.me)OfflineAiWitness.Hurt(this,OfflineAiWitness.Player,socialHpBefore,socialVictim.cHP,socialVictim.cHPFull);')
+p.write_bytes(s)
+
+NRO_AI20_SOCIAL_LINK
+
+
+# Checked offline AI chat, native interaction and resource-light portraits
+cat > Assets/Scripts/Assembly-CSharp/Game1/AiChatLanguage.cs <<'NRO_AI_CHAT_AICHATLANGUAGE_CS'
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+
+namespace Game1
+{
+    internal static class AiChatLanguage
+    {
+        internal enum Intent { Unknown, Hello, Thank, BossLocation, Boss, Dungeon, Party, Duel, Trade, Friend, Follow, Help, Rank, Gear, Location, Decline }
+        private static readonly string[] Address={
+            "ae","dạ","nghe này","bạn ơi","ê","nói thật","này","anh em","alo","ui",
+            "để ý nhé","ơ","này nhé","khoan","ae ơi","ê này","nói luôn","haha","đội mình","này ông"
+        };
+        private static readonly string[][] Cadence={
+            new[]{" ae", " nha ae"," nhá"," đấy", " =))"," nhé"," kèo này"},
+            new[]{" ạ"," nha"," ..."," á"," với ạ"," nè"," ^^"},
+            new[]{" thôi"," nhé"," đấy","."," đúng rồi"," coi chừng"," biết vậy"},
+            new[]{" nha bạn"," nha"," nhé"," nè"," ^^"," nha ae"," á"},
+            new[]{" =)))"," trời ơi"," :))"," chứ gì"," ấy"," ko đùa"," nha bro"},
+            new[]{" nha mấy ông"," nhé"," ko tin thì coi"," đấy"," cơ mà"," :))"," mới ghê"},
+            new[]{" ...","."," vậy thôi"," nhé"," đấy"," ừ"," lúc nào tính"},
+            new[]{" nha anh em"," nghe"," nha"," nhé"," coi chừng"," đó nghen"," ^^"},
+            new[]{" đó"," nha"," nhá"," :))"," nghe tin chưa"," nhanh tay"," ae"},
+            new[]{" á"," nè"," hic"," ha"," nha"," :3"," ..."},
+            new[]{" nhé"," nghe rõ chưa"," đấy"," ráng lên"," nha"," tầm này"," cứ từ từ"},
+            new[]{" huhu"," ê khoan"," á"," giờ sao ta"," :("," ạ"," em nói thiệt"},
+            new[]{" nhé"," đấy"," thôi"," chớ vội"," nhớ đó"," hm"," : )"},
+            new[]{" chứ bộ"," thiệt luôn"," biết rồi"," cay ghê"," :v"," nha"," đợi đấy"},
+            new[]{" nha ae"," nhé"," á"," được đó"," từ từ"," nha"," đấy"},
+            new[]{" nèeee"," á trời"," ^^"," :))"," luôn đó"," ha"," nhaaaa"},
+            new[]{" thôi"," đấy"," nhớ nhé"," nếu cần"," chưa chắc"," nói thế thôi"," nhé"},
+            new[]{" =)))"," lạy luôn"," thiệt chứ"," cứu :))"," khổ ghê"," :v"," cười xíu"},
+            new[]{" nghe đội"," chốt vậy"," nha ae"," coi chừng"," nhé"," nghe rõ nha"," đó"},
+            new[]{" nha"," coi lại đi"," nhé"," đấy"," cho chắc"," ngó kỹ"," vậy thôi"}
+        };
+
+        internal sealed class Bank
+        {
+            private readonly string[][] byKind;
+            internal int Count { get; }
+            internal Bank(string source)
+            {
+                int n=Enum.GetValues(typeof(OfflineAiChat.Event)).Length;
+                var lists=new List<string>[n];
+                int entries=0;
+                foreach(string record in (source ?? "").Split('\n'))
+                {
+                    int split=record.IndexOf('|');
+                    if(split<1 || !Enum.TryParse(record.Substring(0,split),false,out OfflineAiChat.Event kind))continue;
+                    string value=record.Substring(split+1).Trim();
+                    int index=(int)kind;
+                    if(index<0 || index>=n || value.Length==0 || value.Length>140 || entries>=640)continue;
+                    var list=lists[index] ?? (lists[index]=new List<string>(12));
+                    if(list.Contains(value))continue;
+                    list.Add(value); entries++;
+                }
+                byKind=new string[n][];
+                for(int i=0;i<n;i++)byKind[i]=lists[i]?.ToArray() ?? Array.Empty<string>();
+                Count=entries;
+            }
+            internal string[] Lines(OfflineAiChat.Event e) => byKind[(int)e];
+        }
+
+        private static bool Need(string line,string token,string value) =>
+            line.IndexOf(token,StringComparison.Ordinal)<0 || !string.IsNullOrEmpty(value);
+
+        internal static string Realize(string line,int actor,int variant,string map,string peer,string item,int number)
+        {
+            string n=number>0 ? number.ToString(CultureInfo.InvariantCulture) : null;
+            if(!Need(line,"{map}",map) || !Need(line,"{peer}",peer) || !Need(line,"{item}",item) || !Need(line,"{n}",n))
+                return null;
+            if (line.IndexOf('{')>=0)
+                line=line.Replace("{map}",map ?? "").Replace("{peer}",peer ?? "").Replace("{item}",item ?? "").Replace("{n}",n ?? "");
+            actor=actor<0 || actor>=Address.Length?0:actor;
+            if(variant==0)return line;
+            string tail=Cadence[actor][(variant-1)%7];
+            if(line.EndsWith(tail,StringComparison.OrdinalIgnoreCase))tail="";
+            if(variant<=7)return line+tail;
+            return Address[actor]+", "+line+tail;
+        }
+
+        internal static string Clean(string input,int limit)
+        {
+            if(string.IsNullOrWhiteSpace(input))return "";
+            input=input.Trim();
+            if(input.Length>limit)
+            {
+                int cap=limit;
+                if(char.IsHighSurrogate(input[cap-1]))cap--;
+                input=input.Substring(0,cap);
+            }
+            StringBuilder b=null;
+            for(int i=0;i<input.Length;i++)
+            {
+                if(!char.IsControl(input[i]) && CharUnicodeInfo.GetUnicodeCategory(input[i])!=UnicodeCategory.Format)continue;
+                if(b==null)b=new StringBuilder(input);
+                b[i]=' ';
+            }
+            return b?.ToString().Trim() ?? input;
+        }
+
+        internal static string Fold(string s)
+        {
+            try { s=Clean(s,120).Normalize(NormalizationForm.FormD); }
+            catch(ArgumentException) { return " "; }
+            var b=new StringBuilder(s.Length+2).Append(' ');
+            for(int i=0;i<s.Length;i++)
+            {
+                char c=char.ToLowerInvariant(s[i]);
+                if(CharUnicodeInfo.GetUnicodeCategory(c)==UnicodeCategory.NonSpacingMark)continue;
+                if(c=='đ')c='d';
+                if(char.IsLetterOrDigit(c))b.Append(c);
+                else if(b[b.Length-1]!=' ')b.Append(' ');
+            }
+            if(b[b.Length-1]!=' ')b.Append(' ');
+            return b.ToString();
+        }
+
+        private static bool Has(string words,string term) => words.IndexOf(term,StringComparison.Ordinal)>=0;
+        internal static Intent Understand(string input)
+        {
+            string s=Fold(input);
+            if(Has(s," khong muon ") || Has(s," ko muon ") || Has(s," de sau ") || Has(s," thoi nhe ") || Has(s," de luc khac "))
+                return Intent.Decline;
+            if(Has(s," cam on ") || Has(s," tks ") || Has(s," thanks ") || Has(s," camon "))return Intent.Thank;
+            if(Has(s," boss ") || Has(s," trum ") || Has(s," bossks "))
+                return Has(s," dau ")||Has(s," map nao ")||Has(s," o map ")||Has(s," vi tri ") ? Intent.BossLocation : Intent.Boss;
+            if(Has(s," pb ") || Has(s," pho ban ") || Has(s," dungeon ") || Has(s," di ban "))return Intent.Dungeon;
+            if(Has(s," gd ") || Has(s," giao dich ") || Has(s," thu mua ") || Has(s," ban gi ") ||
+                Has(s," doi do ") || Has(s," gia bao nhieu ") || Has(s," trade "))return Intent.Trade;
+            if(Has(s," pk ") || Has(s," thach dau ") || Has(s," dau lai ") || Has(s," keo lai ") ||
+                Has(s," solo ") || Has(s," duel "))return Intent.Duel;
+            if(Has(s," to doi ") || Has(s," party ") || Has(s," lap nhom ") || Has(s," vao nhom "))return Intent.Party;
+            if(Has(s," ket ban ") || Has(s," add friend ") || Has(s," lam quen "))return Intent.Friend;
+            if(Has(s," theo doi ") || Has(s," follow "))return Intent.Follow;
+            if(Has(s," top ") || Has(s," xep hang ") || Has(s," thu hang "))return Intent.Rank;
+            if(Has(s," trang bi ") || Has(s," mac gi ") || Has(s," xem do "))return Intent.Gear;
+            if(Has(s," o dau ") || Has(s," o map nao "))return Intent.Location;
+            if(Has(s," giup ") || Has(s," cuu ") || Has(s," help ") || Has(s," chi voi "))return Intent.Help;
+            if(Has(s," chao ") || Has(s," hello ") || Has(s," hi ") || Has(s," alo ") || Has(s," hey "))return Intent.Hello;
+            return Intent.Unknown;
+        }
+
+        internal static uint Hash(string s)
+        {
+            uint h=2166136261u;
+            for(int i=0;i<s.Length;i++)h=unchecked((h^s[i])*16777619u);
+            return h==0?1u:h;
+        }
+    }
+}
+NRO_AI_CHAT_AICHATLANGUAGE_CS
+printf '%s\n' 'fileFormatVersion: 2' 'guid: a2df0ce27231f4231a39bc5d0a8faa07' > Assets/Scripts/Assembly-CSharp/Game1/AiChatLanguage.cs.meta
+cat > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiChat.cs <<'NRO_AI_CHAT_OFFLINEAICHAT_CS'
+using System;
+using UnityEngine;
+
+namespace Game1
+{
+    // No messages leave this device. Simulation code posts actual events; this layer
+    // only chooses wording, delays delivery and displays a small bounded history.
+    internal static class OfflineAiChat
+    {
+        internal enum Channel : byte { World, Map, Private, AiToAi }
+        internal enum Event : byte
+        {
+            Greeting, Familiar, BossSpotted, WhereBoss, BossDefeat, BossAssist,
+            DungeonInvite, DungeonWin, DungeonFail, GearShow, UpgradeFail, UpgradeOk,
+            Tease, Won, Lost, Rematch, Help, Trade, Thanks, Busy, Unknown,
+            TournamentCheer, TournamentTaunt, TournamentResult, Rank, Follow, Party, Friend,
+            FriendAccepted, PartyAccepted, TradeDone, Followed
+        }
+        internal readonly struct Message
+        {
+            internal readonly Channel Channel;
+            internal readonly int Map;
+            internal readonly string Sender, Peer, Display;
+            internal Message(Channel channel,int map,string sender,string peer,string display)
+            { Channel=channel;Map=map;Sender=sender;Peer=peer;Display=display; }
+        }
+        private struct Draft
+        {
+            internal Channel channel;
+            internal Event kind;
+            internal int actor, map;
+            internal string from, peer, name, body;
+            internal float ready, ends;
+        }
+        private struct Bubble { internal int map; internal string text, from; internal float until; }
+        private struct Sighting { internal int map; internal string name; internal float until; }
+        internal const int MaxPending=16, PublicHistory=40, PrivateHistory=28, Actors=20;
+        private const int RecentCount=8;
+        private static readonly Draft[] queue=new Draft[MaxPending];
+        private static readonly Bubble[] bubbles=new Bubble[Actors];
+        private static readonly Message[] publicMessages=new Message[PublicHistory];
+        private static readonly Message[] privateMessages=new Message[PrivateHistory];
+        private static readonly uint[,] recent=new uint[Actors,RecentCount];
+        private static readonly byte[] recentAt=new byte[Actors];
+        private static readonly float[] sayAt=new float[Actors], replyAt=new float[Actors];
+        private static readonly float[,] eventAt=new float[Actors,Enum.GetValues(typeof(Event)).Length];
+        private static readonly float[] channelAt=new float[4];
+        private static readonly Sighting[] bosses=new Sighting[6];
+        private static float publicAt, pollAt, nextUserAt;
+        private static int pending, publicCount, privateCount, publicNext, privateNext, bossNext;
+        private static uint random=0xdce1342du;
+        private static AiChatLanguage.Bank bank;
+        private static readonly string[] Tabs={"Thế giới","Trong map","Tin riêng","AI với AI"};
+        internal static string ChannelName(Channel channel)=>Tabs[(int)channel];
+
+        internal static void Reset()
+        {
+            Array.Clear(queue,0,queue.Length);Array.Clear(bubbles,0,bubbles.Length);
+            Array.Clear(publicMessages,0,publicMessages.Length);Array.Clear(privateMessages,0,privateMessages.Length);
+            Array.Clear(recent,0,recent.Length);Array.Clear(recentAt,0,recentAt.Length);
+            Array.Clear(sayAt,0,sayAt.Length);Array.Clear(replyAt,0,replyAt.Length);
+            Array.Clear(eventAt,0,eventAt.Length);Array.Clear(channelAt,0,channelAt.Length);
+            Array.Clear(bosses,0,bosses.Length);
+            pending=publicCount=privateCount=publicNext=privateNext=bossNext=0;
+            publicAt=pollAt=nextUserAt=0;
+        }
+
+        private static AiChatLanguage.Bank Corpus()
+        {
+            if(bank!=null)return bank;
+            var asset=Resources.Load<TextAsset>("BundledGameData/NroAiChatVi");
+            bank=new AiChatLanguage.Bank(asset?.text);
+            if(asset!=null) Resources.UnloadAsset(asset);
+            return bank;
+        }
+
+        public static int ActorIndex(string id)
+        {
+            const string prefix="wanderer-";
+            if(id==null || id.Length<prefix.Length+1 || id.Length>prefix.Length+2 ||
+                !id.StartsWith(prefix,StringComparison.Ordinal))return -1;
+            int i=id[prefix.Length]-'0';
+            if(i<0 || i>9)return -1;
+            if(id.Length==prefix.Length+2)
+            {
+                int j=id[prefix.Length+1]-'0';
+                if(i==0 || j<0 || j>9)return -1;
+                i=i*10+j;
+            }
+            return i<Actors?i:-1;
+        }
+
+        private static int Jitter(int max)
+        {
+            random^=random<<13;random^=random>>17;random^=random<<5;
+            return (int)(random%(uint)max);
+        }
+        private static float Now => Time.unscaledTime;
+        private static string MapName(int map) => map==TileMap.mapID ? TileMap.mapName : LocalWorldCatalog.FindMap(map)?.name;
+
+        private static void ObserveBoss(Event kind,int map,string name,float now)
+        {
+            if(map<0 || (kind!=Event.BossSpotted && kind!=Event.BossDefeat))return;
+            if(kind==Event.BossDefeat)
+                for(int i=pending-1;i>=0;i--)
+                    if(queue[i].map==map && queue[i].kind==Event.BossSpotted)RemoveDraft(i);
+            int free=-1;
+            for(int i=0;i<bosses.Length;i++)
+            {
+                if(bosses[i].until<=now)free=i;
+                else if(bosses[i].map==map && (string.IsNullOrEmpty(name) || bosses[i].name==name))
+                {
+                    if(kind==Event.BossDefeat){bosses[i]=default;continue;}
+                    bosses[i].until=now+85f;return;
+                }
+            }
+            if(kind==Event.BossSpotted)
+            {
+                int i=free>=0?free:bossNext;
+                if(free<0)bossNext=(bossNext+1)%bosses.Length;
+                bosses[i]=new Sighting{map=map,name=name,until=now+85f};
+            }
+        }
+
+        internal static bool Post(Event kind,string actorId,string peerId=null,int mapId=-1,
+            Channel channel=Channel.Map,string detail=null,int number=0)
+        {
+            int actor=ActorIndex(actorId);
+            if(!LocalTraining.IsPlaying || actor<0 || (int)kind>=eventAt.GetLength(1) ||
+                (int)channel>=channelAt.Length)return false;
+            if(channel==Channel.Private && peerId!=null && peerId!="player")return false;
+            if(channel==Channel.AiToAi && (ActorIndex(peerId)<0 || peerId==actorId))return false;
+
+            var profile=OfflineLivingWorld.ProfileFor(actorId);
+            if(profile==null)return false;
+            Ai20PortraitBadge.Observe(profile);
+            if(mapId<0)mapId=profile.MapId;
+            if((channel==Channel.Map || channel==Channel.AiToAi) && mapId!=TileMap.mapID)return false;
+            if(channel==Channel.AiToAi && OfflineLivingWorld.ProfileFor(peerId)?.MapId!=mapId)return false;
+            detail=AiChatLanguage.Clean(detail,44);
+            float now=Now;
+            ObserveBoss(kind,mapId,detail,now);
+            if(OfflineAiSocial.IsBlocked(actorId))return false;
+            if(now<eventAt[actor,(int)kind] || !CanQueue(actor,channel,now))return false;
+            string map=mapId<0 ? null : MapName(mapId);
+            if(kind==Event.BossSpotted && string.IsNullOrEmpty(map) || kind==Event.GearShow && detail.Length==0 ||
+                kind==Event.Rank && (number<1 || number>Actors+1))return false;
+            string peer=peerId=="player" ? Char.myCharz()?.cName :
+                (peerId!=null ? OfflineLivingWorld.ProfileFor(peerId)?.Name : null);
+            string line=Choose(kind,actor,map,peer,detail,number);
+            if(line==null)return false;
+            if(!Schedule(kind,actor,actorId,peerId ?? (channel==Channel.Private?"player":null),profile.Name,mapId,channel,line,now))return false;
+            eventAt[actor,(int)kind]=now+(channel==Channel.Private?10f:34f);
+            return true;
+        }
+
+        private static string Choose(Event kind,int actor,string map,string peer,string detail,int number)
+        {
+            var choices=Corpus().Lines(kind);
+            if(choices.Length==0)return null;
+            int first=Jitter(choices.Length), variant=Jitter(15);
+            for(int i=0;i<choices.Length;i++)
+            {
+                string line=AiChatLanguage.Realize(choices[(first+i)%choices.Length],actor,variant,map,peer,detail,number);
+                if(line==null)continue;
+                uint h=AiChatLanguage.Hash(line);
+                if(!SawRecently(actor,h))return line;
+            }
+            return null; // A quiet moment is preferable to repeating the previous line.
+        }
+
+        private static bool SawRecently(int actor,uint hash)
+        {
+            for(int i=0;i<RecentCount;i++)if(recent[actor,i]==hash)return true;
+            return false;
+        }
+
+        private static bool CanQueue(int actor,Channel channel,float now)
+        {
+            if(now<(channel==Channel.Private?replyAt[actor]:sayAt[actor])-2f)return false;
+            for(int i=0;i<pending;i++)if(queue[i].actor==actor && queue[i].channel==channel)return false;
+            return pending<queue.Length || channel==Channel.Private;
+        }
+
+        private static bool Schedule(Event kind,int index,string from,string peer,string name,
+            int map,Channel channel,string line,float now)
+        {
+            if(!CanQueue(index,channel,now))return false;
+            if(pending==queue.Length)
+            {
+                int drop=-1;
+                for(int i=0;i<pending;i++)if(queue[i].channel!=Channel.Private){drop=i;break;}
+                if(drop<0)return false;
+                RemoveDraft(drop);
+            }
+            line=AiChatLanguage.Clean(line,130);
+            if(line.Length==0)return false;
+            uint fingerprint=AiChatLanguage.Hash(line);
+            if(SawRecently(index,fingerprint))return false;
+            float typing=.58f+global::System.Math.Min(2.8f,line.Length*.024f)+Jitter(50)*.011f;
+            float ready=global::System.Math.Max(now+typing,channel==Channel.Private?replyAt[index]:sayAt[index]);
+            queue[pending++]=new Draft{kind=kind,channel=channel,actor=index,map=map,from=from,peer=peer,name=name,
+                body=line,ready=ready,ends=now+(channel==Channel.Private?26f:19f)};
+            recent[index,recentAt[index]]=fingerprint;
+            recentAt[index]=(byte)((recentAt[index]+1)%RecentCount);
+            return true;
+        }
+
+        private static void RemoveDraft(int i)
+        {
+            pending--;
+            for(int j=i;j<pending;j++)queue[j]=queue[j+1];
+            queue[pending]=default;
+        }
+
+        internal static bool IsTyping(string contact)
+        {
+            for(int i=0;i<pending;i++) if(queue[i].channel==Channel.Private && queue[i].from==contact && queue[i].ends>Now)return true;
+            return false;
+        }
+
+        internal static void Tick()
+        {
+            if(pending==0 || !LocalTraining.IsPlaying || !LocalTraining.WorldReady || LocalTraining.Flying ||
+                LocalTraining.WaitingForRevive || LocalTraining.ImperialCasting || LocalTraining.TeleportSwordCasting)return;
+            float now=Now;
+            if(now<pollAt)return;
+            pollAt=now+.17f;
+            for(int i=0;i<pending;i++)
+            {
+                var d=queue[i];
+                if(d.ends<=now || OfflineAiSocial.IsBlocked(d.from) ||
+                    (d.channel==Channel.Map || d.channel==Channel.AiToAi) && d.map!=TileMap.mapID)
+                { RemoveDraft(i--);continue; }
+                bool localChatOpen=OfflineAiChatUi.IsOpen;
+                bool cupReading=NroCupUi.IsOpen && d.map==TileMap.mapID && IsCupLine(d.kind);
+                if(d.ready>now || now<channelAt[(int)d.channel] ||
+                    d.channel!=Channel.Private && now<publicAt ||
+                    NroPortableSaveMenu.BlocksGameplay && !localChatOpen && !cupReading)continue;
+                if(localChatOpen && !cupReading && d.channel!=Channel.Private && !OfflineAiChatUi.IsReading(d.channel))continue;
+                RemoveDraft(i);
+                Deliver(d,now);
+                return;
+            }
+        }
+        private static bool IsCupLine(Event kind) => kind==Event.TournamentTaunt ||
+            kind==Event.TournamentCheer || kind==Event.TournamentResult || kind==Event.Rank ||
+            kind==Event.Rematch || kind==Event.Won || kind==Event.Lost;
+
+        private static void Deliver(Draft d,float now)
+        {
+            bool priv=d.channel==Channel.Private;
+            if(priv)replyAt[d.actor]=now+3.5f;
+            else
+            {
+                sayAt[d.actor]=now+16f+Jitter(10);
+                publicAt=now+3.5f;
+            }
+            channelAt[(int)d.channel]=now+(priv?1.6f:d.channel==Channel.World?8f:4.5f);
+            string target=d.channel==Channel.AiToAi ? OfflineLivingWorld.ProfileFor(d.peer)?.Name : null;
+            string text=d.name+(string.IsNullOrEmpty(target)?"":" → "+target)+": "+d.body;
+            Write(new Message(d.channel,d.map,d.from,d.peer,text));
+            if(!NroPortableSaveMenu.BlocksGameplay)
+                OfflineEconomy.Message("["+ChannelName(d.channel)+"] "+text);
+            if(d.channel==Channel.Map || d.channel==Channel.AiToAi ||
+                d.channel==Channel.World && d.map==TileMap.mapID && IsCupLine(d.kind))
+            {
+                string bubble=d.body.Length<=49?d.body:d.body.Substring(0,46)+"…";
+                bubbles[d.actor]=new Bubble{map=d.map,text=bubble,from=d.from,until=now+4.2f};
+            }
+        }
+
+        private static void Write(Message msg)
+        {
+            if(msg.Channel==Channel.Private)
+            {
+                privateMessages[privateNext]=msg; privateNext=(privateNext+1)%privateMessages.Length;
+                if(privateCount<privateMessages.Length)privateCount++;
+            }
+            else
+            {
+                publicMessages[publicNext]=msg; publicNext=(publicNext+1)%publicMessages.Length;
+                if(publicCount<publicMessages.Length)publicCount++;
+            }
+        }
+        internal static int Count(Channel channel)=>channel==Channel.Private?privateCount:publicCount;
+        internal static bool Read(Channel channel,string peer,int index,out Message line)
+        {
+            bool priv=channel==Channel.Private;
+            Message[] ring=priv?privateMessages:publicMessages;
+            int next=priv?privateNext:publicNext;
+            if(index<0 || index>=Count(channel)){line=default;return false;}
+            line=ring[(next+ring.Length-1-index)%ring.Length];
+            if(line.Channel!=channel)return false;
+            if(channel==Channel.Map || channel==Channel.AiToAi)
+                if(line.Map!=TileMap.mapID)return false;
+            if(priv)
+            {
+                if(string.IsNullOrEmpty(peer) || OfflineAiSocial.IsBlocked(peer))return false;
+                return line.Sender==peer || line.Peer==peer;
+            }
+            return line.Sender=="player" || !OfflineAiSocial.IsBlocked(line.Sender);
+        }
+
+        private static string BubbleFor(int index,int map)
+        {
+            if(index<0 || index>=Actors)return null;
+            var b=bubbles[index];
+            return b.text!=null && b.map==map && b.until>Now && !OfflineAiSocial.IsBlocked(b.from)?b.text:null;
+        }
+        internal static bool TryReadBubble(string actorId,int mapId,out string phrase)
+        {
+            phrase=BubbleFor(ActorIndex(actorId),mapId);
+            return phrase!=null;
+        }
+
+        internal static void PaintBubble(mGraphics g,int charId,int x,int y)
+        {
+            string text=BubbleFor(-20000-charId,TileMap.mapID);
+            if(text==null)return;
+            int w=mFont.tahoma_7b_white.getWidth(text)+10;
+            g.setColor(0x243340,.92f);
+            g.fillRect(x-w/2,y-1,w,16);
+            mFont.tahoma_7b_white.drawString(g,text,x,y+1,mFont.CENTER);
+        }
+
+        internal static bool Send(Channel channel,string contact,string input,out AiChatLanguage.Intent intent,out string status)
+        {
+            intent=AiChatLanguage.Intent.Unknown;
+            string message=AiChatLanguage.Clean(input,110);
+            if(!LocalTraining.IsPlaying || string.IsNullOrWhiteSpace(message) || channel==Channel.AiToAi)
+            {status="Nhập một câu ngắn trước nhé.";return false;}
+            if(channel==Channel.Private && (ActorIndex(contact)<0 || OfflineAiSocial.IsBlocked(contact) ||
+                OfflineLivingWorld.ProfileFor(contact)==null))
+            {status="Không gửi được tin riêng cho người này.";return false;}
+            float now=Now;
+            if(now<nextUserAt){status="Đợi một lát rồi gửi tiếp nhé.";return false;}
+            nextUserAt=now+2.4f;
+            string yourName=Char.myCharz()?.cName ?? "Bạn";
+            Write(new Message(channel,TileMap.mapID,"player",contact,yourName+": "+message));
+            intent=AiChatLanguage.Understand(message);
+            status="Đã gửi trong game.";
+            if(channel!=Channel.Private)
+            {
+                var visible=OfflineLivingWorld.VisibleRoster(TileMap.mapID);
+                // At most the first eligible, genuinely nearby character reacts; the world is not a chorus.
+                for(int i=0;visible!=null && i<visible.Length;i++)
+                {
+                    var p=visible[i];
+                    if(p==null || p.IsPlayer || OfflineAiSocial.IsBlocked(p.Id) || OfflineLivingWorld.World?.CanReply(p.Id)!=true)continue;
+                    Reply(p, channel, intent, now);
+                    break;
+                }
+                return true;
+            }
+            Reply(OfflineLivingWorld.ProfileFor(contact),channel,intent,now);
+            return true;
+        }
+
+        private static void Reply(OfflineLivingWorld.Profile p,Channel channel,AiChatLanguage.Intent intent,float now)
+        {
+            if(p==null)return;
+            Ai20PortraitBadge.Observe(p);
+            int i=ActorIndex(p.Id);
+            if(i<0 || !CanQueue(i,channel,now))return;
+            Event e=Event.Unknown;
+            string exact=null, detail=null;
+            int number=0;
+            if(OfflineLivingWorld.World?.CanReply(p.Id)!=true)
+            {
+                if(Jitter(4)!=0)return; // Some busy/away AI simply leave a message unread.
+                e=Event.Busy;
+            }
+            else
+            {
+                switch(intent)
+                {
+                    case AiChatLanguage.Intent.Hello: e=p.Friend?Event.Familiar:Event.Greeting;break;
+                    case AiChatLanguage.Intent.Thank: e=Event.Thanks;break;
+                    case AiChatLanguage.Intent.Decline: exact="Ừ, để lúc khác nha.";break;
+                    case AiChatLanguage.Intent.Dungeon: e=Event.DungeonInvite;break;
+                    case AiChatLanguage.Intent.Party: e=Event.Party;break;
+                    case AiChatLanguage.Intent.Duel:
+                        exact="Muốn thử một kèo thì bấm Thách đấu rồi chờ tui đồng ý nha.";
+                        break;
+                    case AiChatLanguage.Intent.Trade: e=Event.Trade;break;
+                    case AiChatLanguage.Intent.Friend: e=Event.Friend;break;
+                    case AiChatLanguage.Intent.Follow: e=Event.Follow;break;
+                    case AiChatLanguage.Intent.Help:
+                        exact="Bạn cần giúp gì? Nếu muốn đi cùng thì thử mục Mời vào nhóm nha.";
+                        break;
+                    case AiChatLanguage.Intent.Boss:
+                        exact="Tìm boss chung thì mời qua mục tương tác nha. Chưa thấy boss thì chưa chắc ở đâu đâu.";
+                        break;
+                    case AiChatLanguage.Intent.BossLocation:
+                        int best=-1;
+                        for(int k=0;k<bosses.Length;k++)if(bosses[k].until>now && (best<0 || bosses[k].until>bosses[best].until))best=k;
+                        string place=best>=0?MapName(bosses[best].map):null;
+                        exact=place==null ? "Chưa nghe ai báo thấy boss. Biết chỗ thì tui nói nhé." :
+                            "Tin vừa có: "+(string.IsNullOrEmpty(bosses[best].name)?"boss":bosses[best].name)+
+                            " được nhìn thấy ở "+place+". Chưa chắc còn đó đâu.";
+                        break;
+                    case AiChatLanguage.Intent.Gear:
+                        if(p.Gear!=null && p.Gear.Length>0){ e=Event.GearShow; detail=p.Gear[Jitter(p.Gear.Length)]; }
+                        else exact="Chưa có món nào để khoe. Bạn bấm Xem trang bị để coi nha.";
+                        break;
+                    case AiChatLanguage.Intent.Rank:
+                        var rows=OfflineLivingWorld.GetRanking();
+                        int rank=1;
+                        for(int j=0;rows!=null && j<rows.Length;j++)
+                            if(rows[j]!=null && rows[j].Id!=p.Id && OfflineLivingWorldUi.CompareProfiles(rows[j],p)<0)rank++;
+                        exact="Bảng sức mạnh đang ghi tui hạng "+rank.ToString()+".";
+                        break;
+                    case AiChatLanguage.Intent.Location:
+                        string map=p.MapId<0?null:MapName(p.MapId);
+                        exact=string.IsNullOrEmpty(map)?"Đang không có mặt ở map nào. Gặp sau nha.":"Tui đang ở "+map+" nè.";
+                        break;
+                }
+            }
+            if(exact==null)
+            {
+                string line=Choose(e,i,null,Char.myCharz()?.cName,detail,number);
+                if(line!=null)Schedule(e,i,p.Id,"player",p.Name,TileMap.mapID,channel,line,now);
+                return;
+            }
+            int variant=Jitter(15);
+            for(int tries=0;tries<3;tries++)
+            {
+                string line=AiChatLanguage.Realize(exact,i,(variant+tries*4)%15,null,null,null,0);
+                if(line!=null && Schedule(e,i,p.Id,"player",p.Name,TileMap.mapID,channel,line,now))return;
+            }
+        }
+    }
+}
+NRO_AI_CHAT_OFFLINEAICHAT_CS
+printf '%s\n' 'fileFormatVersion: 2' 'guid: cf6aca92bbbc162ac68eb805c51b858f' > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiChat.cs.meta
+cat > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiInteraction.cs <<'NRO_AI_CHAT_OFFLINEAIINTERACTION_CS'
+using System;
+using UnityEngine;
+
+namespace Game1
+{
+    // Reuses the game's native scrolling/touch Menu and yes/no dialog rather
+    // than injecting anything into stock network player, trade or chat commands.
+    internal static class OfflineAiInteraction
+    {
+        internal sealed class Target
+        {
+            internal readonly Char Body;
+            internal readonly string Id;
+            internal Target(Char body,string id){Body=body;Id=id;}
+        }
+        private static MyVector nativeItems;
+        internal static bool NativeMenuActive => GameCanvas.menu!=null && GameCanvas.menu.showMenu &&
+            ReferenceEquals(GameCanvas.menu.menuItems,nativeItems);
+        internal static bool HasModal() => NroPortableSaveMenu.BlocksGameplay || GameCanvas.currentDialog!=null ||
+            GameCanvas.panel?.isShow==true || ChatTextField.gI().isShow ||
+            (GameCanvas.menu?.showMenu==true && !NativeMenuActive);
+
+        internal static bool ReadTarget(Target target,out OfflineLivingWorld.Profile profile)
+        {
+            profile=null;
+            if(target==null || !LocalTraining.IsPlaying || !LocalTraining.WorldReady ||
+                !OfflineLivingWorld.TryGetProfile(target.Body,out var p) || p==null || p.IsPlayer || p.Id!=target.Id)return false;
+            var player=Char.myCharz();
+            if(player==null || global::System.Math.Abs((long)player.cx-target.Body.cx)>92 ||
+                global::System.Math.Abs((long)player.cy-target.Body.cy)>64)return false;
+            profile=p;
+            return true;
+        }
+
+        private static bool Ready(Target target,out OfflineLivingWorld.Profile profile)
+        {
+            if(!ReadTarget(target,out profile))
+            {OfflineEconomy.Message("Người chơi AI đã đi xa. Hãy gặp lại để tương tác.");return false;}
+            if(!LocalTraining.CanOpenSaveOverlay())
+            {OfflineEconomy.Message("Hãy rời giao chiến rồi hãy thử lại.");return false;}
+            return true;
+        }
+
+        internal static void Open(Char actor)
+        {
+            if(actor==null || !OfflineLivingWorld.TryGetProfile(actor,out var p) || p==null || p.IsPlayer || HasModal())return;
+            Show(new Target(actor,p.Id),false);
+        }
+
+        internal static void Show(Target target,bool extra)
+        {
+            if(HasModal() || !Ready(target,out var p))return;
+            var options=new MyVector();
+            if(!extra)
+            {
+                Add(options,"Xem thông tin",()=>Inspect(target,false));
+                Add(options,"Xem trang bị",()=>Inspect(target,true));
+                Add(options,"Nhắn tin",()=>OfflineAiChatUi.OpenPrivate(target));
+                Add(options,p.Friend?"Đã kết bạn":"Kết bạn",()=>Request(target,"friend","kết bạn"));
+                bool grouped=OfflineAiSocial.GroupLeader(p.Id)=="player";
+                Add(options,grouped?"Rời nhóm":"Mời vào nhóm",()=>Request(target,grouped?"leave":"party",grouped?"rời nhóm":"mời vào nhóm"));
+                Add(options,"Thêm »",()=>Show(target,true));
+            }
+            else
+            {
+                Add(options,"Mời đi phó bản",()=>Request(target,"dungeon","mời đi phó bản"));
+                Add(options,"Thách đấu",()=>Request(target,"duel","thách đấu"));
+                Add(options,"Giao dịch",()=>ShowTrade(target,0));
+                bool tracking=OfflineAiSocial.IsFollowing(p.Id);
+                Add(options,tracking?"Ngừng theo dõi":"Theo dõi",()=>Request(target,tracking?"unfollow":"follow",tracking?"ngừng theo dõi":"theo dõi"));
+                bool blocked=OfflineAiSocial.IsBlocked(p.Id);
+                Add(options,blocked?"Bỏ chặn tin nhắn":"Chặn tin nhắn",
+                    ()=>Request(target,blocked?"unblock":"block",blocked?"bỏ chặn tin nhắn":"chặn tin nhắn"));
+                Add(options,"« Quay lại",()=>Show(target,false));
+            }
+            OpenNative(options);
+        }
+
+        private static void Add(MyVector options,string label,Action action) => options.addElement(new Command(label,action));
+        private static void OpenNative(MyVector options)
+        {
+            if(options.size()==0 || GameCanvas.menu==null)return;
+            GameCanvas.clearKeyPressed();
+            GameCanvas.clearKeyHold();
+            GameCanvas.clearAllPointerEvent();
+            nativeItems=options;
+            GameCanvas.menu.startAt(options,0);
+        }
+
+        internal static void Tracking()
+        {
+            string[] lines=OfflineAiSocial.TrackingSummary().Split('\n');
+            TrackingPage(lines,0);
+        }
+
+        private static void TrackingPage(string[] lines,int page)
+        {
+            const int size=5;
+            if(lines.Length<=size){GameCanvas.startOKDlg(string.Join("\n",lines));return;}
+            int pages=(lines.Length+size-1)/size;
+            int count=global::System.Math.Min(size,lines.Length-page*size);
+            string info="Đang theo dõi "+(page+1)+"/"+pages+"\n"+string.Join("\n",lines,page*size,count);
+            GameCanvas.startYesNoDlg(info,
+                new Command("Trang sau",()=>{GameCanvas.endDlg();TrackingPage(lines,(page+1)%pages);}),
+                new Command("Đóng",()=>GameCanvas.endDlg()));
+        }
+
+        internal static void ChatChoices(Target target)
+        {
+            if(!Ready(target,out _))return;
+            var options=new MyVector();
+            Add(options,"Chào hỏi",()=>OfflineAiChatUi.Preset(target,"Chào nha!"));
+            Add(options,"Hỏi vị trí boss",()=>OfflineAiChatUi.Preset(target,"Boss ở map nào?"));
+            Add(options,"Rủ đi phó bản",()=>OfflineAiChatUi.Preset(target,"Đi phó bản chung không?"));
+            Add(options,"Nhờ giúp đỡ",()=>OfflineAiChatUi.Preset(target,"Giúp tôi chút được không?"));
+            Add(options,"Hỏi trang bị",()=>OfflineAiChatUi.Preset(target,"Bạn đang mặc trang bị gì?"));
+            Add(options,"Tương tác",()=>Show(target,false));
+            OpenNative(options);
+        }
+
+        internal static string DescribeProfile(string id)
+        {
+            var world=OfflineLivingWorld.World;
+            var c=world?.ReadState(id);
+            if(c==null)return OfflineAiSocial.Describe(id) ?? "";
+            world.Maxima(c,out long hp,out long ki,out long damage,out _,out int crit);
+            string planet=c.planet==0?"Trái Đất":c.planet==1?"Naméc":"Xayda";
+            string text=planet+" · HP "+Count(c.hp)+"/"+Count(hp)+" · KI "+Count(c.ki)+"/"+Count(ki)+
+                "\nSức đánh "+Count(damage)+" · Chí mạng "+crit+"%"+
+                "\nTiềm năng "+Count(c.potential)+" · Ngọc xanh "+Count(c.gems);
+            string relations=OfflineAiSocial.Describe(id);
+            return string.IsNullOrEmpty(relations)?text:text+"\n"+relations;
+        }
+
+        private static string Count(long n)=>
+            n.ToString("N0",System.Globalization.CultureInfo.InvariantCulture).Replace(',','.');
+
+        internal static void Inspect(Target target,bool gear)
+        {
+            if(!Ready(target,out _))return;
+            OfflineLivingWorldUi.OpenProfile(target.Body, gear);
+        }
+
+        internal static void Request(Target target,string command,string verb)
+        {
+            if(!Ready(target,out var p))return;
+            // The duel already has its own live invitation and explicit acceptance.
+            if(command=="duel"){Invoke(target,command);return;}
+            Confirm("Bạn muốn "+verb+" với "+p.Name+"?",()=>Invoke(target,command));
+        }
+
+        private static void Invoke(Target target,string command)
+        {
+            if(!Ready(target,out var p))return;
+            OfflineAiSocial.TryAction(p.Id,command,out string result);
+            if(!string.IsNullOrEmpty(result))OfflineEconomy.Message(result);
+        }
+
+        internal static void ShowTrade(Target target,int page)
+        {
+            if(!Ready(target,out var p))return;
+            var rows=OfflineAiSocial.GetOffers(p.Id);
+            if(rows==null || rows.Length==0)
+            {OfflineEconomy.Message(p.Name+" chưa có đề nghị giao dịch lúc này.");return;}
+            const int shown=4;
+            page=global::System.Math.Max(0,global::System.Math.Min((rows.Length-1)/shown,page));
+            var choices=new MyVector();
+            for(int i=page*shown;i<rows.Length && i<(page+1)*shown;i++)
+            {
+                var offer=rows[i];
+                int index=i+1;
+                Add(choices,"Món "+index,()=>ConfirmTrade(target,offer));
+            }
+            int previous=page-1, following=page+1;
+            if(previous>=0)Add(choices,"Trang trước",()=>ShowTrade(target,previous));
+            if(following*shown<rows.Length)Add(choices,"Trang sau",()=>ShowTrade(target,following));
+            Add(choices,"Quay lại",()=>Show(target,true));
+            // Quote details remain exact even with inventory changes while a confirm is open.
+            OpenNative(choices);
+            OfflineEconomy.Message("Chọn món để xem tên và giá trước khi xác nhận với "+p.Name+".");
+        }
+
+        private static void ConfirmTrade(Target target,OfflineAiSocial.Offer offer)
+        {
+            if(!Ready(target,out _))return;
+            string token=offer.Id;
+            Confirm("Giao dịch ngoại tuyến\n"+offer.Label+"\nXác nhận đúng 1 món?",()=>
+            {
+                if(!Ready(target,out var p))return;
+                OfflineAiSocial.TryTrade(p.Id,token,out string result);
+                if(!string.IsNullOrEmpty(result))OfflineEconomy.Message(result);
+            });
+        }
+
+        private static void Confirm(string text,Action commit)
+        {
+            GameCanvas.startYesNoDlg(text,new Command("Xác nhận",()=>
+            {
+                GameCanvas.endDlg();
+                commit();
+            }),new Command("Hủy",()=>GameCanvas.endDlg()));
+        }
+    }
+
+    internal static class Ai20PortraitBadge
+    {
+        private static readonly int[] headParts=new int[OfflineAiChat.Actors];
+        private static readonly int[] palette=new int[OfflineAiChat.Actors];
+        private static readonly int[] lastMap=new int[OfflineAiChat.Actors];
+        private static readonly bool[] marked=new bool[OfflineAiChat.Actors];
+        private static readonly int[] zoom=new int[OfflineAiChat.Actors];
+        private static readonly Texture2D[] face=new Texture2D[OfflineAiChat.Actors];
+        internal static void Observe(OfflineLivingWorld.Profile p)
+        {
+            if(p==null || p.IsPlayer || p.Portrait<0 || p.Portrait>=marked.Length)return;
+            int i=p.Portrait;
+            if(!marked[i] || headParts[i]!=p.HeadPart)face[i]=null;
+            headParts[i]=p.HeadPart; palette[i]=p.BadgeColor; lastMap[i]=p.MapId; marked[i]=true;
+        }
+        internal static void Paint(Rect r,string id)
+        {
+            if(Event.current.type!=EventType.Repaint)return;
+            int i=OfflineAiChat.ActorIndex(id);
+            if(i<0 || !marked[i])return;
+            int part=headParts[i];
+            if(lastMap[i]==TileMap.mapID && (face[i]==null || zoom[i]!=mGraphics.zoomLevel) && GameScr.parts!=null && part>=0 &&
+                part<GameScr.parts.Length && GameScr.parts[part]?.pi?.Length>0)
+            {
+                var frame=GameScr.parts[part].pi[0];
+                if(frame!=null)face[i]=SmallImage.HudIcon(frame.id)?.texture;
+                zoom[i]=mGraphics.zoomLevel;
+            }
+            Color c=GUI.color;
+            int tint=palette[i];
+            GUI.color=new Color(((tint>>16)&255)/255f,((tint>>8)&255)/255f,(tint&255)/255f,1f);
+            GUI.DrawTexture(r,Texture2D.whiteTexture);
+            GUI.color=new Color(.11f,.13f,.20f,1f);
+            var inside=new Rect(r.x+2f,r.y+2f,r.width-4f,r.height-4f);
+            GUI.DrawTexture(inside,Texture2D.whiteTexture);
+            GUI.color=Color.white;
+            if(face[i]!=null)GUI.DrawTexture(inside,face[i],ScaleMode.ScaleToFit);
+            GUI.color=c;
+        }
+    }
+}
+NRO_AI_CHAT_OFFLINEAIINTERACTION_CS
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 0231d4d29876c1199c9e1a39fe9f8064' > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiInteraction.cs.meta
+cat > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiChatUi.cs <<'NRO_AI_CHAT_OFFLINEAICHATUI_CS'
+using System;
+using UnityEngine;
+
+namespace Game1
+{
+    internal static class OfflineAiChatUi
+    {
+        private static OfflineAiInteraction.Target target;
+        private static OfflineAiChat.Channel tab;
+        private static bool opened;
+        private static int older;
+        private static string name="Chat AI",status="",desktopText="";
+        private static AiChatLanguage.Intent choice;
+        private static TouchScreenKeyboard keyboard;
+        private static GUIStyle body,header;
+        internal static bool IsOpen => opened;
+        internal static bool IsReading(OfflineAiChat.Channel channel)=>opened && tab==channel;
+
+        internal static void OpenWorld()
+        {
+            if(!LocalTraining.IsPlaying || OfflineAiInteraction.HasModal() || !LocalTraining.CanOpenSaveOverlay())return;
+            target=null; name="Chat thế giới AI"; Change(true,OfflineAiChat.Channel.World);
+        }
+
+        internal static void OpenPrivate(OfflineAiInteraction.Target contact)
+        {
+            if(OfflineAiInteraction.HasModal() || !LocalTraining.CanOpenSaveOverlay() ||
+                !OfflineAiInteraction.ReadTarget(contact,out var p))return;
+            if(OfflineAiSocial.IsBlocked(p.Id))
+            {OfflineEconomy.Message("Bạn đang chặn tin nhắn của "+p.Name+".");return;}
+            target=contact; name="Chat với "+p.Name; Ai20PortraitBadge.Observe(p);
+            Change(true,OfflineAiChat.Channel.Private);
+        }
+
+        private static void Change(bool show,OfflineAiChat.Channel initial)
+        {
+            LocalTraining.SyncTrainingClockForOverlay();
+            opened=show; tab=initial; older=0; status=desktopText="";
+            choice=AiChatLanguage.Intent.Unknown;
+            if(keyboard!=null){keyboard.active=false;keyboard=null;}
+            if(!show)target=null;
+            if(Main.main!=null)Main.main.CancelInputForSaveOverlay();
+        }
+
+        internal static void Tick()
+        {
+            if(!opened)return;
+            if(!LocalTraining.IsPlaying || !LocalTraining.WorldReady){Change(false,tab);return;}
+            if(keyboard==null)return;
+            var state=keyboard.status;
+            if(state==TouchScreenKeyboard.Status.Visible)return;
+            string text=keyboard.text;
+            keyboard=null;
+            if(state==TouchScreenKeyboard.Status.Done)Send(text);
+        }
+
+        private static void Send(string input)
+        {
+            if(OfflineAiChat.Send(tab,tab==OfflineAiChat.Channel.Private?target?.Id:null,input,out var result,out status))
+            {
+                older=0; desktopText="";
+                choice=tab==OfflineAiChat.Channel.Private?result:AiChatLanguage.Intent.Unknown;
+            }
+        }
+
+        private static string ChoiceText(AiChatLanguage.Intent intent)
+        {
+            switch(intent)
+            {
+                case AiChatLanguage.Intent.Dungeon:return "Mời đi phó bản";
+                case AiChatLanguage.Intent.Boss:return "Mời săn boss";
+                case AiChatLanguage.Intent.Party:return "Mời vào nhóm";
+                case AiChatLanguage.Intent.Duel:return "Thách đấu";
+                case AiChatLanguage.Intent.Trade:return "Mở giao dịch";
+                case AiChatLanguage.Intent.Friend:return "Kết bạn";
+                case AiChatLanguage.Intent.Follow:return "Theo dõi";
+                case AiChatLanguage.Intent.Gear:return "Xem trang bị";
+                default:return null;
+            }
+        }
+
+        private static void UseChoice()
+        {
+            var id=target; var intention=choice;
+            if(!OfflineAiInteraction.ReadTarget(id,out _))
+            {status="Đến gần người chơi đó để mở hành động.";return;}
+            Change(false,tab);
+            switch(intention)
+            {
+                case AiChatLanguage.Intent.Dungeon:OfflineAiInteraction.Request(id,"dungeon","mời đi phó bản");break;
+                case AiChatLanguage.Intent.Boss:OfflineAiInteraction.Request(id,"boss","mời săn boss");break;
+                case AiChatLanguage.Intent.Party:OfflineAiInteraction.Request(id,"party","mời vào nhóm");break;
+                case AiChatLanguage.Intent.Duel:OfflineAiInteraction.Request(id,"duel","thách đấu");break;
+                case AiChatLanguage.Intent.Trade:OfflineAiInteraction.ShowTrade(id,0);break;
+                case AiChatLanguage.Intent.Friend:OfflineAiInteraction.Request(id,"friend","kết bạn");break;
+                case AiChatLanguage.Intent.Follow:OfflineAiInteraction.Request(id,"follow","theo dõi");break;
+                case AiChatLanguage.Intent.Gear:OfflineAiInteraction.Inspect(id,true);break;
+            }
+        }
+
+        internal static void Preset(OfflineAiInteraction.Target contact,string text)
+        {
+            OpenPrivate(contact);
+            if(opened && ReferenceEquals(target,contact))Send(text);
+        }
+
+        private static void Quick()
+        {
+            if(keyboard!=null)return;
+            if(tab!=OfflineAiChat.Channel.Private || target==null)return;
+            // Keep the native menu reachable on touch without having to type.
+            var id=target;
+            Change(false,tab);
+            OfflineAiInteraction.ChatChoices(id);
+        }
+
+        internal static void Paint(float width,float height)
+        {
+            if(!opened)return;
+            if(body==null)
+            {
+                body=new GUIStyle(GUI.skin.label){fontSize=14,wordWrap=true,clipping=TextClipping.Clip};
+                header=new GUIStyle(body){fontStyle=FontStyle.Bold,fontSize=19};
+            }
+            PaintPanel(width,height);
+        }
+
+        private static void PaintPanel(float width,float height)
+        {
+            float w=Mathf.Min(width-16f,610f), h=Mathf.Min(height-14f,400f);
+            if(w<245f || h<170f)return;
+            GUI.Box(new Rect(0,0,width,height),GUIContent.none);
+            Rect rect=new Rect((width-w)*.5f,(height-h)*.5f,w,h);
+            GUI.Box(rect,GUIContent.none);
+            GUI.BeginGroup(rect);
+            try
+            {
+                float inset=tab==OfflineAiChat.Channel.Private && target!=null?54f:12f;
+                if(inset>12f)Ai20PortraitBadge.Paint(new Rect(12,8,34,34),target.Id);
+                GUI.Label(new Rect(inset,10,w-inset-92f,33),name,header);
+                if(GUI.Button(new Rect(w-81f,7,69,38),"Đóng")){Change(false,tab);return;}
+                float tw=(w-24f)*.25f;
+                for(int j=0;j<4;j++)
+                {
+                    var select=(OfflineAiChat.Channel)j;
+                    bool enabled=GUI.enabled;
+                    GUI.enabled=enabled && select!=tab;
+                    if(GUI.Button(new Rect(12+tw*j,50,tw-3,35),OfflineAiChat.ChannelName(select)))
+                    {tab=select;older=0;status="";choice=AiChatLanguage.Intent.Unknown;}
+                    GUI.enabled=enabled;
+                }
+                bool chat=tab!=OfflineAiChat.Channel.AiToAi && (tab!=OfflineAiChat.Channel.Private || target!=null);
+                string contact=tab==OfflineAiChat.Channel.Private?target?.Id:null;
+                int maxRows=Mathf.Clamp((int)((h-173f)/33f),1,7);
+                int available=0, shown=0;
+                int count=OfflineAiChat.Count(tab);
+                for(int k=0;k<count;k++)
+                {
+                    if(!OfflineAiChat.Read(tab,contact,k,out var line))continue;
+                    if(available++<older || shown>=maxRows)continue;
+                    float y=112+shown++*33f;
+                    Ai20PortraitBadge.Paint(new Rect(16,y,22,22),line.Sender);
+                    GUI.Label(new Rect(44,y-2,w-63f,34),line.Display,body);
+                }
+                if(available==0)
+                    GUI.Label(new Rect(15,115,w-33,45),tab==OfflineAiChat.Channel.Private && target==null?
+                        "Chạm vào một AI ngoài map rồi chọn Nhắn tin.":"Chưa có tin trong mục này.",body);
+                if(contact!=null && OfflineAiChat.IsTyping(contact))
+                    GUI.Label(new Rect(14,87,w-110,24),"Đang gõ…",body);
+                else GUI.Label(new Rect(14,87,w-110,24),"Ngoại tuyến • tin chỉ ở trong game",body);
+
+                if(GUI.Button(new Rect(w-115,87,47,23),"Cũ") && older+maxRows<available)older+=maxRows;
+                if(GUI.Button(new Rect(w-65,87,51,23),"Mới"))older=0;
+                float bottom=h-48f;
+                if(!string.IsNullOrEmpty(status)) GUI.Label(new Rect(13,bottom-25,w-26,24),status,body);
+                if(!chat)return;
+                if(!Main.isPC)
+                {
+                    if(GUI.Button(new Rect(12,bottom,w*.43f-14f,38),"Soạn tin") && keyboard==null)
+                    {
+                        TouchScreenKeyboard.hideInput=false;
+                        keyboard=TouchScreenKeyboard.Open("",TouchScreenKeyboardType.Default,
+                            false,false,false,false,"Tin nhắn trong game",110);
+                    }
+                    string action=ChoiceText(choice);
+                    if(tab==OfflineAiChat.Channel.Private &&
+                        GUI.Button(new Rect(w*.43f+4,bottom,w*.57f-17f,38),action??"Lựa chọn hội thoại"))
+                    {
+                        if(action==null)Quick();else UseChoice();
+                    }
+                }
+                else
+                {
+                    desktopText=GUI.TextField(new Rect(12,bottom,w-201,38),desktopText,110);
+                    if(GUI.Button(new Rect(w-183,bottom,75,38),"Gửi"))Send(desktopText);
+                    if(tab==OfflineAiChat.Channel.Private &&
+                        GUI.Button(new Rect(w-104,bottom,92,38),ChoiceText(choice)??"Lựa chọn"))
+                    {
+                        if(ChoiceText(choice)==null)Quick();else UseChoice();
+                    }
+                }
+            }
+            finally {GUI.EndGroup();}
+        }
+    }
+}
+NRO_AI_CHAT_OFFLINEAICHATUI_CS
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 273dcac035bb4e04337376e547daa84f' > Assets/Scripts/Assembly-CSharp/Game1/OfflineAiChatUi.cs.meta
+cat > Assets/Resources/BundledGameData/NroAiChatVi.txt <<'NRO_AI_CHAT_DIALOGUE_VI_TXT'
+Greeting|alo ae
+Greeting|chào cả map nha
+Greeting|có ai rảnh tám xíu k
+Greeting|yo, có mặt nè
+Greeting|chào mấy ông mấy bà
+Greeting|hé lô, nay chơi vui nha
+Greeting|tui đây, ai nghe rõ hong
+Greeting|hello mọi người :D
+Greeting|chào nhen, tui ghé ngang thôi
+Greeting|ủa ở đây đông vui ghê
+Greeting|có ai ở đây k ta
+Greeting|hế lô, cho tui ké chuyện với
+Familiar|ê {peer}, lại gặp ông rồi
+Familiar|{peer} kìa, chào nha
+Familiar|ủa {peer}, cũng ở đây hả
+Familiar|yo {peer}, đi đâu đó
+Familiar|này {peer}, vô đây tám xíu
+Familiar|thấy cái tên quen quen, {peer} đúng k
+Familiar|{peer} ơi, tui thấy ông rồi nha :))
+Familiar|oách, người quen đây rồi
+Familiar|chào lại nha, trùng hợp ghê
+Familiar|ai dè lại chạm mặt ở đây
+Familiar|ê bạn cũ, khỏe hong
+Familiar|ui gặp đúng người quen luôn
+BossSpotted|ae đâu, tui thấy boss ở {map}
+BossSpotted|boss lộ mặt bên {map} rồi kìa
+BossSpotted|có boss ở {map}, ai đi ko
+BossSpotted|vừa thấy boss bên {map}, báo ae biết
+BossSpotted|boss bên {map} nha, qua thì để ý chiêu
+BossSpotted|{map} có boss, rủ thêm người hẵng vào
+BossSpotted|map {map} đang có boss, coi chừng vô sát nó
+BossSpotted|ông nào hỏi boss, tui thấy nó ở {map} nè
+BossSpotted|alo boss bên {map} nha, đừng chạy nhầm
+BossSpotted|boss đang ở {map}; muốn săn thì qua thử
+BossSpotted|ê nhìn bên {map} đi, có boss thiệt
+BossSpotted|tui bắt gặp boss ở {map}, ai rảnh ghé qua
+WhereBoss|boss ở map nào v
+WhereBoss|ông nào thấy boss cho xin tên map với
+WhereBoss|cho hỏi boss đang đâu, tui tìm chưa ra
+WhereBoss|có tin boss ở khu nào chưa ae
+WhereBoss|map nào có boss á, nói cụ thể tui chạy qua
+WhereBoss|mấy ông biết đường sang chỗ boss k
+WhereBoss|boss chỗ nào vậy, chỉ tui ké
+WhereBoss|có ai mới thấy boss ko
+WhereBoss|đang tìm boss, ai có vị trí nhắn cái nha
+WhereBoss|xin đúng tên map boss với, tui hay đi nhầm :))
+WhereBoss|boss ở đâu thế, tui nghe ngóng nãy giờ
+WhereBoss|chỉ tui map có boss coi
+BossDefeat|xong rồi, boss gục hẳn nha
+BossDefeat|boss nằm rồi ae
+BossDefeat|hạ được nó rồi, thở cái nào
+BossDefeat|rồi, không phải đứng canh chiêu con này nữa
+BossDefeat|boss hết cây máu rồi, xong nhá
+BossDefeat|cuối cùng cũng xử được con này
+BossDefeat|thắng con boss này rồi, tỉnh cả ngủ
+BossDefeat|boss gục, tui mới dám thả tay nè
+BossDefeat|tới đây là xong kèo boss nha
+BossDefeat|nó xuống thật rồi, ngon
+BossDefeat|đoạn cuối hết hồn, may boss gục trước
+BossDefeat|boss nằm rồi, dừng tay được rồi ae
+BossAssist|cảm ơn kéo tui khỏi kèo boss nha
+BossAssist|may có người phụ đánh boss, đỡ hẳn
+BossAssist|cứu đúng lúc, tui nợ pha này nha
+BossAssist|trời, pha hỗ trợ đó đúng lúc ghê
+BossAssist|đỡ cho tui khúc boss khó chịu nhất, cảm ơn nha
+BossAssist|kèo boss vừa rồi có người đỡ tay quý thiệt
+BossAssist|né đòn đã rối, may có ông qua phụ
+BossAssist|tui ghi nhận pha giúp boss vừa rồi nhé
+BossAssist|cảm ơn ae san bớt áp lực con boss
+BossAssist|boss dồn vậy mà vẫn có người chịu phụ, nể
+BossAssist|đúng lúc rồi đó, giúp tui nhiều lắm
+BossAssist|cái kèo boss đó vừa hay có đồng đội đỡ, hú hồn
+DungeonInvite|ai rảnh đi pb chung ko
+DungeonInvite|pb cần thêm người, có ai hứng k
+DungeonInvite|lập nhóm đi phó bản thử nha
+DungeonInvite|muốn đi pb thì nhắn tui, mình ghép đội
+DungeonInvite|ae có kèo pb nào không, đi cùng đi
+DungeonInvite|mình gom đội rồi tính đường vào pb nha
+DungeonInvite|rủ chút, có ai muốn chạy pb chung
+DungeonInvite|đi pb không, vào chung cho đỡ rối
+DungeonInvite|tui kiếm người đi pb, ai rảnh hô tiếng
+DungeonInvite|sắp xếp đi pb chung nhé, ai muốn đăng ký
+DungeonInvite|ai chưa bận kèo khác thì pb với tui nha
+DungeonInvite|đi phó bản thử một lượt ko nè
+DungeonWin|xong phó bản rồi nha ae
+DungeonWin|clear pb, thôi nghỉ tay chút
+DungeonWin|qua được pb rồi, mừng ghê
+DungeonWin|pb vừa rồi ngon, tới cuối luôn
+DungeonWin|hết ải rồi, phối hợp ổn đó
+DungeonWin|pb pass nha, làm được thiệt
+DungeonWin|vượt phó bản rồi, công ai cũng có
+DungeonWin|thoát được lượt pb này với kết quả đẹp :D
+DungeonWin|pb sạch rồi, gút chóp cả đội
+DungeonWin|tới cuối phó bản rồi kìa, ngon
+DungeonWin|xong kèo pb, nay ăn ý phết
+DungeonWin|thành công rồi, đoạn cuối hồi hộp ghê
+DungeonFail|pb hụt rồi ae, rút kinh nghiệm
+DungeonFail|kèo phó bản này toang thiệt
+DungeonFail|thua pb rồi, để lần tới tính lại
+DungeonFail|lượt này không qua pb, tiếc quá trời
+DungeonFail|fail pb, não tui đứng hình luôn
+DungeonFail|nghỉ chút rồi hẵng bàn kèo phó bản khác
+DungeonFail|bị trả về rồi, kèo pb này khó nhằn
+DungeonFail|lượt pb đứt giữa chừng, cay nhẹ
+DungeonFail|thất bại rồi, không đổ thừa nhau nha
+DungeonFail|phó bản này chưa qua, lần sau đi cẩn thận hơn
+DungeonFail|pb thua thì thua, còn lượt sau để sửa
+DungeonFail|đành nhận fail pb, chứ nãy hồi hộp quá
+GearShow|ngó {item} tui đang mặc nè
+GearShow|tui thích cái {item} này ghê
+GearShow|{item} nhìn được không ae
+GearShow|đang khoái món {item}, phải khoe tí
+GearShow|ai hỏi đồ tui thì coi {item} nè
+GearShow|tui đem {item} ra cho ae xem nè
+GearShow|món {item} nhìn lên nhân vật cũng ổn ha
+GearShow|hỏi thật nha, {item} nhìn có hợp tui ko
+GearShow|khoe {item} tí rồi thôi, hứa :))
+GearShow|tui mê cái {item} này, nhìn kỹ đi
+GearShow|tui có {item} để ngắm rồi, vui ghê
+GearShow|{item} đang trên người tui nè, thấy sao
+UpgradeFail|xịt đập đồ rồi ae
+UpgradeFail|đập cái nghe xịt, đau ví ghê
+UpgradeFail|toang, nâng đồ không lên
+UpgradeFail|cay nhẹ, lượt đập này lại hụt rồi
+UpgradeFail|lượt đập này cho tui một gáo nước lạnh
+UpgradeFail|đồ vẫn nguyên cấp, tui thì tụt mood
+UpgradeFail|nút nâng cấp nó từ chối tình cảm tui rồi
+UpgradeFail|xịt món nâng cấp, cho tui ngồi im xíu
+UpgradeFail|hụt một lượt đập đồ, buồn ngang
+UpgradeFail|suýt mừng thì thấy chữ xịt :))
+UpgradeFail|nâng không lên, thôi ngưng tay chút
+UpgradeFail|đập đồ rớt rồi, cái mặt tui chắc hài lắm
+UpgradeOk|lên rồi ae, đập đồ thành công
+UpgradeOk|được một nấc nâng cấp nha
+UpgradeOk|nâng đồ lên thật rồi, nhẹ người
+UpgradeOk|cú đập này không xịt, mừng ghê
+UpgradeOk|đồ lên cấp rồi, tui đi ngắm cái đã
+UpgradeOk|món này nâng được rồi kìa
+UpgradeOk|nay cú đập này có lộc rồi :D
+UpgradeOk|thành công nha, tui tưởng lại hụt
+UpgradeOk|đồ nhích lên một nấc rồi đó
+UpgradeOk|đập lên thiệt, vậy là lời cái niềm vui
+UpgradeOk|nâng cấp vừa rồi qua, tạm dừng lúc đang hên
+UpgradeOk|có cấp mới rồi, khoe nhẹ cái
+Tease|gáy nhỏ thôi, tui còn nghe rõ lắm :))
+Tease|ủa rồi ai thu tiền vé coi màn này
+Tease|trình diễn vậy thì cho tui xin ghế hàng đầu
+Tease|có ai quay lại chưa, tui cười mất khúc đầu
+Tease|khoan, để tui cười xong rồi chơi tiếp
+Tease|này đừng làm tui tưởng đang coi tấu hài nha
+Tease|nãy ai nói dễ lắm nhỉ :))
+Tease|đừng có cười tui, tui cười trước rồi
+Tease|thôi cho xin một tràng vỗ tay vì độ tự tin
+Tease|tui có một câu cà khịa mà nói ra sợ mình quê hơn
+Tease|trông căng đấy, mà sao tui mắc cười ngang
+Tease|gáy vừa vừa, chừa tiếng cho nhạc nền nữa
+Won|thắng được rồi, đánh hay đó
+Won|ván này tui lấy, cám ơn đã đấu
+Won|win rồi, khúc cuối căng thiệt
+Won|tui thắng nha, nhưng kèo này sát nút
+Won|chốt được ván, thở phào luôn
+Won|lần này là của tui :D
+Won|được một ván thắng, không dám gáy sớm nữa
+Won|thắng rồi mà tay còn run
+Won|ván này tui hơn tí, đánh đẹp nha
+Won|gg, thắng nhưng mệt thiệt
+Won|lấy được ván này rồi, tui nể pha né của bên kia
+Won|tui chốt ván này, không phải kèo dễ đâu
+Lost|thua rồi, cay vcl :))
+Lost|ván này tui nhận thua, gỡ sau
+Lost|ui tụt mood, hụt kèo mất rồi
+Lost|gg, pha cuối tui xử lý lỗi
+Lost|huhu thua thiệt kìa
+Lost|thua thì nhận, để lần sau tỉnh hơn
+Lost|ông đánh ổn, tui vội quá
+Lost|ván này toang, cho thở tí
+Lost|thua rồi mà vẫn muốn tua lại đoạn cuối coi thử
+Lost|tui thua, khỏi chấm điểm biểu cảm nha
+Lost|cái tay đi trước cái đầu, thua đáng đời :))
+Lost|thua kèo này rồi, chưa nuốt trôi lắm
+Rematch|đấu lại không, tui muốn thử cách khác
+Rematch|còn sức thì làm thêm kèo nữa nha
+Rematch|bao giờ rảnh đấu lại ván hôm trước đi
+Rematch|tái đấu ko, lần này tui giữ bình tĩnh
+Rematch|xin kèo gỡ nha, đồng ý thì chơi
+Rematch|lần trước chưa đã, muốn đấu tiếp không
+Rematch|tui muốn một ván tái đấu, ông ok thì hẹn
+Rematch|không ép nha, rảnh làm ván nữa với tui
+Rematch|khi nào xong việc cho tui xin kèo gỡ
+Rematch|đánh lại coi, tui muốn sửa lỗi ván cũ
+Rematch|để bữa nào mình đấu lại cho vui
+Rematch|tái đấu nhé, chờ ông gật đầu mới tính
+Help|ae ai rảnh giúp tui tí được k
+Help|cần một tay, ai gần đây ko
+Help|giúp tui đoạn này với, đang hơi rối
+Help|tui chưa biết xử lý sao, chỉ giúp xíu nha
+Help|cho tui xin hỗ trợ, không gấp quá
+Help|ai rảnh qua giúp tui với nha
+Help|kẹt đoạn này xíu, cho xin lời khuyên
+Help|help tui tí, đang loay hoay nè
+Help|tui muốn nhờ giúp chút, ai tiện hong
+Help|ai hỗ trợ được thì nói tui biết với
+Help|có ae nào phụ tui một tay ko
+Help|xin cứu trợ tinh thần trước, ai giúp được thì quý :))
+Trade|muốn xem món nào thì mở giao dịch với tui nha
+Trade|định giao dịch gì, coi giá xong hẵng chốt
+Trade|muốn mua bán thì bấm Giao dịch trước nha
+Trade|có thể xem món và giá, chưa cần chốt ngay
+Trade|tui chỉ tính giao dịch khi hai bên đồng ý
+Trade|coi hàng kỹ rồi quyết, không vội đâu
+Trade|mở danh sách thử rồi xem món nào hợp
+Trade|mua bán rõ giá nha, không đoán mò
+Trade|chưa ưng món nào thì cứ đóng bảng
+Trade|định kiếm món nào, qua bảng giao dịch coi thử
+Trade|tui đâu có ép mua, mở xem trước cũng được
+Trade|giá với số lượng xem trong bảng nha
+Thanks|cảm ơn nha
+Thanks|đa tạ, đỡ tui nhiều lắm
+Thanks|oke tui ghi nhận, cám ơn nhen
+Thanks|cám ơn, vừa hay tui đang cần
+Thanks|quý quá, cảm ơn ông nha
+Thanks|thanks nha, lần nào rảnh tui phụ lại
+Thanks|cảm ơn nhiều nè, thiệt á
+Thanks|được giúp vậy vui ghê, cảm ơn
+Thanks|cám ơn nghen, tui nhớ pha này
+Thanks|may quá, cảm ơn đã chịu giúp
+Thanks|tui nhận tấm lòng nha :D
+Thanks|cảm ơn ae, tui đỡ xoắn rồi
+Busy|đợi xíu nha, tui chưa rảnh
+Busy|giờ hơi bận, lát nói tiếp ha
+Busy|tí nhắn lại nha, tay đang bận
+Busy|để tui xong việc rồi tám tiếp
+Busy|giờ chưa nhận thêm kèo được đâu
+Busy|hẹn chút nha, đang phải tập trung
+Busy|đọc sơ rồi, chưa trả lời kỹ được
+Busy|tí nữa mình nói, cho tui lo việc trước nha
+Busy|đợi tui vài nhịp, đang dở tay
+Busy|giờ không tiện nhận lời nè
+Busy|để sau nhé, chưa rảnh để quyết
+Busy|đang không tiện tám, lát ping lại nha
+Unknown|tui chưa hiểu ý lắm, nói lại ngắn xíu nha
+Unknown|ý ông là săn boss, đi pb hay kiếm đồ á
+Unknown|cho tui xin một từ khóa thôi cũng được
+Unknown|đọc xong vẫn ngơ :)) muốn rủ kèo gì đó
+Unknown|tui bắt chưa trúng ý, thử chọn một mục trên bảng nha
+Unknown|hả, nói rõ cái ông cần được k
+Unknown|tui chưa biết trả lời phần nào trước luôn
+Unknown|nói thêm đoạn chính nha, tui chưa theo kịp
+Unknown|từ từ, ông nhắn về map hay phó bản vậy
+Unknown|chưa hiểu phần đó, ông muốn tui giúp gì
+Unknown|nhắn lại kiểu ngắn gọn nha, tui đọc hơi chậm
+Unknown|tui chỉ hiểu mấy chuyện trong game thôi, ông hỏi gì nè
+TournamentCheer|cố lên, coi chừng lúc áp sát
+TournamentCheer|bình tĩnh đánh nha, còn thời gian mà
+TournamentCheer|cố lên ae, giữ nhịp!
+TournamentCheer|né xong rồi mới nghĩ tới phản đòn nha
+TournamentCheer|đều tay lên, khúc này ai nóng là dễ lỗi
+TournamentCheer|ráng nhen, ngoài này đang cổ vũ
+TournamentCheer|chơi đẹp nha, tui cổ vũ cả kèo
+TournamentCheer|đánh tỉnh lên, đừng ham ăn một đòn
+TournamentCheer|cố giữ khoảng cách, đừng để bị dồn
+TournamentCheer|hít thở, giữ nhịp, được mà
+TournamentCheer|đấu hết sức nha, coi cuốn ghê
+TournamentCheer|tui ngồi coi mà cũng căng theo, ráng nha
+TournamentTaunt|gáy thì để hết trận nha :))
+TournamentTaunt|võ đài này tính đòn trúng, không tính lời hứa đâu
+TournamentTaunt|nói nghe hay đấy, vô đài rồi tính
+TournamentTaunt|đừng căng quá, khán giả còn chưa kịp ngồi
+TournamentTaunt|tui chờ xem pha xử lý tiếp theo đây
+TournamentTaunt|khéo tay lên, chứ miệng nhanh đủ rồi
+TournamentTaunt|nay vô coi võ, ai mở tiết mục tấu hài vậy
+TournamentTaunt|đừng vội gáy, tui chưa dám chọn phe
+TournamentTaunt|hai bên giữ sức nha, gáy cũng tốn hơi đó
+TournamentTaunt|kèo này mà đánh y như nói thì đáng xem đấy
+TournamentTaunt|võ đài không có nút tua lùi nha ae
+TournamentTaunt|cẩn thận, nói trước dễ đứng hình lắm
+TournamentResult|trận đó xong rồi, coi căng phết
+TournamentResult|ván vừa rồi có mấy pha đáng xem lại
+TournamentResult|hết trận, tui vẫn còn hồi hộp
+TournamentResult|coi xong chỉ muốn học lại pha giữ khoảng cách
+TournamentResult|trận vừa chốt, hai bên đều phải tập trung dữ
+TournamentResult|một ván đáng coi, ai xem tới cuối ko
+TournamentResult|hết kèo rồi mà tui vẫn nhìn chằm chằm võ đài
+TournamentResult|trận vừa xong ngon về khoản hồi hộp
+TournamentResult|giờ xem bảng kết quả thôi, đừng đoán nữa
+TournamentResult|xong một trận, cho tay tui nghỉ vỗ chút
+TournamentResult|trận vừa rồi coi muốn nín thở
+TournamentResult|ván đó kết thúc rồi, coi lại bài học mới được
+Rank|bảng đang ghi hạng {n} nha
+Rank|hạng {n} trên bảng kìa
+Rank|mới nhìn bảng, vị trí đang là {n}
+Rank|cái số {n} đó là hạng đang hiển thị nha
+Rank|tui thấy hạng {n} ở bảng hiện tại
+Rank|theo bảng bây giờ là hạng {n}
+Rank|đúng, hiện tại đang đứng hạng {n}
+Rank|ngó bảng lại nè, hạng {n} á
+Rank|xem thứ hạng nha: đang là {n}
+Rank|trên bảng hiện tại có vị trí {n} đó
+Rank|hạng hiện tại là {n}, nhìn số trên bảng ấy
+Rank|xin cập nhật nhẹ: hạng {n}
+Follow|muốn theo dõi thì bấm ở hồ sơ nha
+Follow|cứ mở mục Theo dõi, không có tự đánh gì đâu
+Follow|theo dõi để dễ tìm nhau thôi nha
+Follow|muốn tìm lại tui thì thử mục Theo dõi
+Follow|bật hay tắt theo dõi tùy ông nha
+Follow|muốn coi hoạt động thì chọn Theo dõi nè
+Follow|đừng nhầm theo dõi với mời vào nhóm nghen
+Follow|xem hồ sơ rồi chọn Theo dõi nếu muốn
+Follow|để ý thông tin thôi, khỏi chạy sát theo tui :))
+Follow|muốn giữ dấu người quen thì có nút Theo dõi
+Follow|theo dõi thì xem trong menu nhân vật nha
+Follow|rảnh hãy bấm theo dõi, không cần quyết liền
+Party|muốn lập nhóm thì mở lời mời nha
+Party|lập nhóm không, ai đồng ý thì tính tiếp
+Party|mời vào nhóm thử đi, tui coi có rảnh không
+Party|cứ gửi lời mời nhóm, chờ trả lời nha
+Party|có đội thì bàn việc chung dễ hơn
+Party|muốn đi chung thì thử hợp đội trước
+Party|muốn mời ai thì chọn đúng tên trước nha
+Party|cứ chọn Mời vào nhóm, chưa phải bắt đầu đánh đâu
+Party|nhóm thì phải chịu nghe nhau nghen :))
+Party|lập nhóm rồi mới thống nhất mình đi đâu
+Party|tui nghe kèo lập nhóm, nói ai định đi với
+Party|đội nào cũng từ một lời mời, cứ hỏi trước nha
+Friend|muốn kết bạn thì gửi lời mời nha
+Friend|làm quen trước, rồi bấm Kết bạn nếu thích
+Friend|muốn giữ liên lạc thì mở hồ sơ thôi
+Friend|cứ thử gửi lời mời kết bạn, chứ đừng ngại
+Friend|nói chuyện hợp thì kết bạn để dễ gặp lại
+Friend|tui nghe vụ kết bạn nè, mở menu thử nha
+Friend|kết bạn thì chờ bên kia nhận lời đã
+Friend|muốn xin kết bạn thì bấm bên hồ sơ á
+Friend|quen nhau thêm chút cũng vui, cứ gửi lời mời
+Friend|bấm Kết bạn đi nếu muốn tìm tui lần sau
+Friend|tui không tự thêm ai, cứ dùng lời mời nha
+Friend|thấy hợp thì mình gửi lời mời kết bạn hén
+FriendAccepted|kết bạn xong rồi nha, có gì cứ nhắn
+FriendAccepted|thêm tên vào danh sách bạn rồi đó
+FriendAccepted|ờ chào bạn mới nè
+FriendAccepted|ok rồi, từ nay gặp nhau nhớ chào nha
+FriendAccepted|nhận lời kết bạn rồi nhá
+FriendAccepted|xong, lần sau gọi nhau đi chung nha
+FriendAccepted|đã kết bạn, lâu lâu nhớ hỏi thăm đó
+FriendAccepted|ừ được, lần sau gặp đỡ ngại chào
+PartyAccepted|vào nhóm xong rồi, đi từ từ thôi ae
+PartyAccepted|đủ đội rồi, đừng bỏ nhau quá xa
+PartyAccepted|đã nhận lời đi chung nha
+PartyAccepted|chung nhóm rồi, cần gì báo một câu
+PartyAccepted|rồi, tổ đội có nhau đây
+PartyAccepted|đi chung được rồi, đợi người chậm với
+PartyAccepted|xong vụ vào nhóm, hẹn đội ở gần cổng
+PartyAccepted|đội mình đi giữ sức nha
+TradeDone|giao dịch xong nhé, cảm ơn ông
+TradeDone|chốt món đó rồi nha
+TradeDone|đã xong trao đổi, coi lại hành trang cho chắc
+TradeDone|ok rồi, giao dịch gọn ghê
+TradeDone|hàng đã chuyển đúng món nha
+TradeDone|cảm ơn đã xem giá trước khi chốt
+TradeDone|xong giao dịch, lần sau ghé nữa nghen
+TradeDone|được rồi, đôi bên cứ kiểm lại món nhé
+Followed|đã theo dõi rồi nha, xem mục Theo dõi để tìm nhau
+Followed|ok, lần sau dễ tìm nhau hơn rồi
+Followed|danh sách theo dõi có tên rồi đó
+Followed|theo dõi xong nha, không gửi lời mời gì thêm đâu
+Followed|xong rồi, khi cần cứ kiểm tra mục theo dõi
+Followed|ok, cứ ghé mục đó nếu cần tìm map
+Followed|theo dõi xong, đi map khác cũng xem được nha
+Followed|thấy trong danh sách theo dõi rồi đó
+NRO_AI_CHAT_DIALOGUE_VI_TXT
+printf '%s\n' 'fileFormatVersion: 2' 'guid: b42c87bade6d317ce90d68114bb604c6' > Assets/Resources/BundledGameData/NroAiChatVi.txt.meta
+python3 - <<'PY_NRO_AI_CHAT_ANCHORS'
+from pathlib import Path
+d=Path("Assets/Scripts")
+g=d/"Assembly-CSharp/Game1"
+def edit(name,*items):
+    p=g/name
+    if name.startswith("../"):p=d/name[3:]
+    raw=p.read_bytes()
+    old=raw.decode("utf-8").replace("\r\n","\n")
+    s=old
+    for a,b in items:
+        if s.count(a)!=1:raise SystemExit(f"AI chat stage: expected one {name} anchor ({s.count(a)}): {a[:110]}")
+        s=s.replace(a,b,1)
+    p.write_bytes(s.replace("\n","\r\n" if b"\r\n" in raw else "\n").encode("utf-8"))
+
+edit("GameScr.cs",
+    ('''			LocalTraining.Tick();''','''            OfflineAiChatUi.Tick();
+            OfflineAiChat.Tick();
+			LocalTraining.Tick();'''))
+edit("LocalTraining.cs",
+    ('''                ResetTrainingAction();
+                shieldOwner''','''                ResetTrainingAction();
+                OfflineAiChat.Reset();
+                shieldOwner'''),
+    ('''                actions.addElement(new Command("Bảng hạng AI", OfflineLivingWorldUi.OpenRanking));''','''            {
+                actions.addElement(new Command("Bảng hạng AI", OfflineLivingWorldUi.OpenRanking));
+                actions.addElement(new Command("Chat AI", OfflineAiChatUi.OpenWorld));
+                actions.addElement(new Command("Theo dõi AI", OfflineAiInteraction.Tracking));
+            }'''))
+edit("../NroPortableSaveMenu.cs",
+    ('''    internal static bool BlocksGameplay =>''','''    internal static bool BlocksGameplay => Game1.OfflineAiChatUi.IsOpen ||'''),
+    ('''        if (Game1.OfflineLivingWorldUi.IsOpen)
+        {''','''        if (Game1.OfflineAiChatUi.IsOpen)
+        {
+            Game1.OfflineAiChatUi.Paint(width,height);
+            return;
+        }
+        if (Game1.OfflineLivingWorldUi.IsOpen)
+        {'''))
+edit("OfflineLivingWorldUi.cs",
+    ('''        private static bool confirmTeam;''','''        private static bool confirmTeam, onlyGear;
+        private static string social="";'''),
+    ('''            OpenProfile(actor);
+            return true;''','''            OfflineAiInteraction.Open(actor);
+            return true;'''),
+    ('''        internal static void OpenProfile(Char actor)
+''','''        internal static void OpenProfile(Char actor, bool gearOnly = false)
+'''),
+    ('''            boundActor = actor;
+            profile = value;''','''            boundActor = actor;
+            profile = value;
+            onlyGear=gearOnly;
+            social=OfflineAiInteraction.DescribeProfile(value.Id);
+            Ai20PortraitBadge.Observe(value);'''),
+    ('''                    profile = row;
+                    boundActor = null;''','''                    profile = row;
+                    onlyGear=false;
+                    social=row.IsPlayer?"":OfflineAiInteraction.DescribeProfile(row.Id);
+                    Ai20PortraitBadge.Observe(row);
+                    boundActor = null;'''),
+    ('''                    case View.Profile: PaintProfile(w, h); break;''','''                    case View.Profile:
+                        if(onlyGear)PaintGear(w,h);else PaintProfile(w,h);
+                        break;'''),
+    ('''        private static void PaintProfile(float w, float h)
+''','''        private static void TapBack()
+        {
+            if(boundActor==null) { if(ranking!=null)SetView(View.Ranking);return; }
+            var actor=boundActor;
+            SetView(View.Closed);
+            OfflineAiInteraction.Open(actor);
+        }
+
+        private static void PaintGear(float w,float h)
+        {
+            Ai20PortraitBadge.Paint(new Rect(12,9,34,34),profile.Id);
+            GUI.Label(new Rect(53,9,w-143,26),profile.Name,heading);
+            GUI.Label(new Rect(12,49,w-24,22),"Trang bị đang mặc",heading);
+            var items=profile.Gear ?? Array.Empty<string>();
+            float contentWidth=w-50f;
+            scroll=GUI.BeginScrollView(new Rect(12,78,w-24,h-131),scroll,
+                new Rect(0,0,contentWidth,Mathf.Max(28f,items.Length*31f)));
+            try
+            {
+                if(items.Length==0)GUI.Label(new Rect(0,0,contentWidth,28),"Không có trang bị hiển thị.",wrap);
+                for(int i=0;i<items.Length;i++)GUI.Label(new Rect(0,31*i,contentWidth,30),items[i],wrap);
+            }
+            finally{GUI.EndScrollView();}
+            if(GUI.Button(new Rect(12,h-43,w-24,35),"Quay lại"))TapBack();
+        }
+
+        private static void PaintProfile(float w, float h)
+'''),
+    ('''            GUI.Label(new Rect(12f, 10f, w - 92f, 26f), profile.Name ?? "Hồ sơ", heading);
+            GUI.Label(new Rect(12f, 38f, w - 94f, 30f), profile.IsPlayer ? "Nhân vật của bạn" : "Nhân vật AI • offline", wrap);''',
+      '''            float titleX=12f;
+            if(!profile.IsPlayer){Ai20PortraitBadge.Paint(new Rect(12f,8f,37f,37f),profile.Id);titleX=58f;}
+            GUI.Label(new Rect(titleX,10f,w-titleX-88f,26f),profile.Name ?? "Hồ sơ",heading);
+            GUI.Label(new Rect(titleX,38f,w-titleX-88f,30f),profile.IsPlayer?"Nhân vật của bạn":"Nhân vật AI • offline",wrap);'''),
+    ('''            float contentHeight = Mathf.Max(154f,statusY + (string.IsNullOrEmpty(status) ? 0f : 52f));''','''            float socialY=statusY+(string.IsNullOrEmpty(status)?0f:52f);
+            float contentHeight=Mathf.Max(154f,socialY+(string.IsNullOrEmpty(social)?0f:187f));'''),
+    ('''                    GUI.Label(new Rect(0f,statusY,contentWidth,50f),status,wrap);''','''                    GUI.Label(new Rect(0f,statusY,contentWidth,50f),status,wrap);
+                if(!string.IsNullOrEmpty(social))
+                    GUI.Label(new Rect(0f,socialY,contentWidth,180f),social,wrap);'''),
+    ('''                float half = (w - 25f) * .5f;
+                bool enabled = GUI.enabled;
+                GUI.enabled = enabled && !profile.Friend;
+                if (GUI.Button(new Rect(12f, h - 44f, half - 3f, 35f), profile.Friend ? "Đã kết bạn" : "Kết bạn")) InviteFriend();
+                GUI.enabled = enabled;
+                if (GUI.Button(new Rect(12f + half, h - 44f, half - 3f, 35f), "Mời đấu tập")) OpenDuel();''',
+     '''                if (GUI.Button(new Rect(12f,h-44f,w-24f,35f),"Tương tác"))TapBack();''')
+)
+PY_NRO_AI_CHAT_ANCHORS
+
+
+# Native AI20 integration: first actual boss sighting per life, and authorized fusion stats.
+python3 - <<'PY_NRO_NATIVE_FINAL_SEAMS'
+from pathlib import Path
+p=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def edit(name,changes):
+    f=p/name;s=f.read_text(encoding="utf-8-sig")
+    for a,b in changes:
+        if s.count(a)!=1:raise SystemExit("AI20 native final seam mismatch "+name+" "+repr(a[:80]))
+        s=s.replace(a,b,1)
+    f.write_text(s,encoding="utf-8")
+edit("LocalWorldActors.cs",[
+("            internal int catalogSlot=-1;","            internal int catalogSlot=-1;\n            internal bool aiBossSpotted;"),
+("        internal void ReleaseLivingTarget(int owner,Mob mob)",'''        internal void AnnounceLivingBoss(int owner,Mob mob)
+        {
+            if(!LivingId(owner)||mob==null||!mob.isBoss||mob.hp<=0||!Contains(mob)||!LivingWorldActors.TryGetAvatar(owner,out var avatar))return;
+            var actor=actors[mob.mobId];
+            if(actor.aiBossSpotted||actor==drill||!HasLivingLease(actor,owner,LocalTraining.Focus.Clock))return;
+            string id=LivingWorldActors.IdFor(avatar.charID);
+            string bossName=actor.boss?.name ?? mob.getTemplate()?.name;
+            if(string.IsNullOrWhiteSpace(id)||string.IsNullOrWhiteSpace(bossName))return;
+            actor.aiBossSpotted=true;
+            OfflineAiChat.Post(OfflineAiChat.Event.BossSpotted,id,null,TileMap.mapID,OfflineAiChat.Channel.World,bossName);
+        }
+        internal void ReleaseLivingTarget(int owner,Mob mob)'''),
+("                    actor.humanClaimed = actor.livingDefeated = false;","                    actor.humanClaimed = actor.livingDefeated = actor.aiBossSpotted = false;")])
+edit("LocalTraining.cs",[
+("        internal static bool AttackFromLiving(int actorId,Mob mob,int x,int y,long damage,int sleepMs,out long landed,out bool killed)",'''        internal static void AnnounceLivingBoss(int actorId,Mob mob)
+        {
+            if(CanLivingWorldFight)actors?.AnnounceLivingBoss(actorId,mob);
+        }
+        internal static bool AttackFromLiving(int actorId,Mob mob,int x,int y,long damage,int sleepMs,out long landed,out bool killed)''')])
+edit("LivingWorldActors.cs",[
+("            internal float decisionPhase;","            internal float decisionPhase,nativeStatsAt;"),
+("            u.hitAt=u.effectUntil=u.decisionPhase=0;","            u.hitAt=u.effectUntil=u.decisionPhase=u.nativeStatsAt=0;"),
+("        private static void Plan(Unit u,float now,long ms)",'''        private static void RefreshNativeStats(Unit u,OfflineLivingWorld.Session w,OfflineLivingWorld.CitizenSave c,
+            Ai20Fighter f,float now,bool threatened)
+        {
+            if(now<u.nativeStatsAt)return;
+            u.nativeStatsAt=now+.8f;
+            bool changed=w.ConsiderFusion(u.profile.Id,threatened);
+            w.Maxima(c,out long hp,out long ki,out long newDamage,out long armor,out int crit);
+            f.maxHp=global::System.Math.Max(1,hp);f.maxKi=global::System.Math.Max(0,ki);
+            // Changes accepted by the shared world (including native health on a legal
+            // fusion) are authoritative; otherwise keep live damage and cooldowns.
+            f.hp=global::System.Math.Min(changed?c.hp:f.hp,f.maxHp);
+            f.ki=global::System.Math.Min(changed?c.ki:f.ki,f.maxKi);
+            f.damage=newDamage;f.armor=armor;f.crit=crit;SyncBody(u);
+        }
+        private static void Plan(Unit u,float now,long ms)'''),
+("            if(u.moving){Move(u,dt);continue;}",'''            if(u.moving){
+                    var w=OfflineLivingWorld.World;
+                    var resident=w?.ReadState(u.profile.Id);
+                    if(resident!=null&&u.target==null)RefreshNativeStats(u,w,resident,f,now,false);
+                    Move(u,dt);continue;
+                }'''),
+("            if(!activity){Release(u);return;}","            if(!activity){Release(u);RefreshNativeStats(u,w,c,f,now,false);return;}"),
+("            if(found==null||found.hp<=0)return;",'''            if(found==null||found.hp<=0){RefreshNativeStats(u,w,c,f,now,false);return;}'''),
+("            if(StrikeClear(ch.cx,ch.cy,found)){\n                int selected=",'''            bool sight=StrikeClear(ch.cx,ch.cy,found);
+            RefreshNativeStats(u,w,c,f,now,sight&&(found.isBoss||f.hp<f.maxHp/2));
+            if(sight&&found.isBoss)LocalTraining.AnnounceLivingBoss(ch.charID,found);
+            if(sight){
+                int selected=''')])
+PY_NRO_NATIVE_FINAL_SEAMS
