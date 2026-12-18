@@ -1835,3 +1835,498 @@ s=once(s,'''            if (NroSaveCopy.PortablePending && GUILayout.Button("H�
             if (NroSaveCopy.PortablePending && GUILayout.Button("Hủy file đang chờ nhập"))''')
 p.write_text(s)
 PY_NRO_AUDIT_RECOVERY
+
+# In-game dated backup chooser; do not automatically select the rolling save.
+python3 - "$PWD" <<'PY_NRO_BACKUP_CHOOSER'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]) / 'Assets/Scripts'
+def replace_once(text, old, new):
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(f'Expected one backup picker anchor, found {count}: {old[:120]!r}')
+    return text.replace(old, new, 1)
+p = root / 'NroSaveCopy.cs'
+s = p.read_text(encoding='utf-8')
+a = s.index('    internal static string QueueLocalPortableRecovery(string slot)')
+b = s.index('    internal static void CancelPortableImport()', a)
+s = s[:a] + '''    internal sealed class LocalBackup
+    {
+        internal readonly string Path, Name, Kind;
+        internal readonly DateTime WrittenUtc;
+        internal readonly long Bytes;
+
+        internal LocalBackup(FileInfo file, string kind)
+        {
+            Path = file.FullName;
+            Name = file.Name;
+            Kind = kind;
+            WrittenUtc = file.LastWriteTimeUtc;
+            Bytes = file.Length;
+        }
+
+        internal string Label => WrittenUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss") +
+            " · " + Kind + "\\n" + Name;
+    }
+
+    static void AddLocalBackups(System.Collections.Generic.List<LocalBackup> copies,
+        string folder, string pattern, string kind)
+    {
+        if (!Directory.Exists(folder)) return;
+        foreach (string path in Directory.GetFiles(folder, pattern))
+        {
+            var file = new FileInfo(path);
+            if (file.Exists && file.Length > 0 && file.Length <= MaxPortableBytes)
+                copies.Add(new LocalBackup(file, kind));
+        }
+    }
+
+    internal static LocalBackup[] ListLocalPortableBackups(string slot, bool includeCurrent)
+    {
+        if (slot != "Game1") return Array.Empty<LocalBackup>();
+        var copies = new System.Collections.Generic.List<LocalBackup>();
+        string backups = Path.Combine(Application.persistentDataPath, "NRO-Backups");
+        AddLocalBackups(copies, backups, slot+"-original-*.json", "Save gốc trước nâng cấp");
+        AddLocalBackups(copies, TransferDir, "before-import-*.json", "Trước khi nhập");
+        AddLocalBackups(copies, TransferDir, "before-migration-*.json", "Trước khi chuyển save");
+        AddLocalBackups(copies, TransferDir, "NRO-"+slot+"-*.json", "Sao lưu / xuất thủ công");
+        AddLocalBackups(copies, TransferDir, "imported-*.json", "Bản thử nhập");
+        if (includeCurrent) AddLocalBackups(copies, backups, slot+"-current.json", "Bản tự lưu đang cập nhật");
+        copies.Sort((a, b) => {
+            int byDate = b.WrittenUtc.CompareTo(a.WrittenUtc);
+            return byDate != 0 ? byDate : string.CompareOrdinal(a.Name, b.Name);
+        });
+        return copies.ToArray();
+    }
+
+    internal static void QueueLocalPortableRecovery(string slot, LocalBackup selected, Action beforeQueue = null)
+    {
+        if (slot != "Game1" || selected == null)
+            throw new InvalidOperationException("Chưa chọn bản dự phòng.");
+        if (File.Exists(PendingPath))
+            throw new InvalidOperationException("Đã có file chờ nhập. Hủy file cũ trước.");
+        var info = new FileInfo(selected.Path);
+        if (!info.Exists || info.Length != selected.Bytes || info.LastWriteTimeUtc != selected.WrittenUtc)
+            throw new InvalidOperationException("Bản dự phòng đã thay đổi. Hãy tải lại danh sách và chọn lại.");
+        var record = ReadPortable(selected.Path, slot);
+        info.Refresh();
+        if (!info.Exists || info.Length != selected.Bytes || info.LastWriteTimeUtc != selected.WrittenUtc)
+            throw new InvalidOperationException("Bản dự phòng đã thay đổi. Hãy tải lại danh sách và chọn lại.");
+        beforeQueue?.Invoke();
+        QueuePortableRecord(record);
+    }
+
+''' + s[b:]
+p.write_text(s, encoding='utf-8')
+p = root / 'NroPortableSaveMenu.cs'
+s = p.read_text(encoding='utf-8')
+a = s.index('            if (!NroSaveCopy.PortablePending && GUILayout.Button("Khôi phục bản dự phòng trong máy"')
+b = s.index('            if (NroSaveCopy.PortablePending && GUILayout.Button("Hủy file đang chờ nhập"))', a)
+s = s[:a] + '''            if (!NroSaveCopy.PortablePending && GUILayout.Button("Khôi phục bản dự phòng trong máy", GUILayout.Height(30)))
+            {
+                confirmRecovery = !confirmRecovery;
+                confirmImport = false;
+                if (confirmRecovery) RefreshBackups();
+            }
+            if (confirmRecovery && !NroSaveCopy.PortablePending)
+            {
+                bool showCurrent = GUILayout.Toggle(includeRollingBackup, "Hiện thêm bản tự lưu đang cập nhật");
+                if (showCurrent != includeRollingBackup)
+                {
+                    includeRollingBackup = showCurrent;
+                    RefreshBackups();
+                }
+                if (GUILayout.Button("Tải lại danh sách")) RefreshBackups();
+                if (backupChoices.Length == 0)
+                    GUILayout.Label("Chưa có bản sao riêng. Có thể bật hiện bản tự lưu, nếu còn.");
+                if (selectedBackup == null)
+                {
+                    foreach (var copy in backupChoices)
+                        if (GUILayout.Button(copy.Label, GUILayout.MinHeight(40))) selectedBackup = copy;
+                }
+                else
+                {
+                    GUILayout.Label("Khôi phục bản đã chọn:");
+                    GUILayout.Label(selectedBackup.Label);
+                    GUILayout.Label("Tiến trình đang dùng được sao lưu trước khi thay thế.");
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button("Xác nhận bản này"))
+                    {
+                        try
+                        {
+                            NroSaveCopy.QueueLocalPortableRecovery(Slot, selectedBackup, Flush);
+                            status = "Đã chọn " + selectedBackup.Name + ". Tắt hẳn game rồi mở lại.";
+                            confirmRecovery = false;
+                            selectedBackup = null;
+                        }
+                        catch (Exception e)
+                        {
+                            status = e.Message;
+                            selectedBackup = null;
+                        }
+                    }
+                    if (GUILayout.Button("Chọn bản khác")) selectedBackup = null;
+                    GUILayout.EndHorizontal();
+                }
+            }
+''' + s[b:]
+s = replace_once(s, '    private Vector2 scroll;', '''    private Vector2 scroll;
+    private bool includeRollingBackup;
+    private NroSaveCopy.LocalBackup selectedBackup;
+    private NroSaveCopy.LocalBackup[] backupChoices = Array.Empty<NroSaveCopy.LocalBackup>();
+
+    private void RefreshBackups()
+    {
+        selectedBackup = null;
+        try { backupChoices = NroSaveCopy.ListLocalPortableBackups(Slot, includeRollingBackup); }
+        catch (Exception e)
+        {
+            status = e.Message;
+            backupChoices = Array.Empty<NroSaveCopy.LocalBackup>();
+        }
+    }''')
+p.write_text(s, encoding='utf-8')
+PY_NRO_BACKUP_CHOOSER
+
+# Synchronize the start-screen reward mode after the chosen profile has been staged.
+python3 - "$PWD" <<'PY_REWARD_MODE'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1]) / 'Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs'
+s = path.read_text(encoding='utf-8')
+def replace(before, after):
+    global s
+    if s.count(before) != 1:
+        raise SystemExit('NRO reward mode anchor mismatch: ' + before[:100])
+    s = s.replace(before, after, 1)
+
+replace('''        private static int mobMultiplier = 1;
+
+        internal LocalTraining()
+        {
+            mobMultiplier = Mathf.Clamp(NroSaveCopy.GetGameInt(MobMultiplierKey, 1), 1, 3);''',
+'''        private static int mobMultiplier = 1;
+        private int? chosenMobMultiplier;
+
+        private static int ReadMobMultiplier() =>
+            Mathf.Clamp(NroSaveCopy.GetGameInt(MobMultiplierKey, 1), 1, 3);
+
+        internal LocalTraining()
+        {
+            mobMultiplier = ReadMobMultiplier();''')
+replace('''        private void SetMobMultiplier(int multiplier)
+        {
+            mobMultiplier = multiplier;''',
+'''        private void SetMobMultiplier(int multiplier)
+        {
+            chosenMobMultiplier = multiplier;
+            mobMultiplier = multiplier;''')
+replace('''        private void PlaceStartButtons()
+''',
+'''        private void ApplyMobMultiplierForBoot()
+        {
+            // A choice explicitly made on this start screen overrides the imported
+            // setting, but only the staged record is updated before it commits.
+            mobMultiplier = chosenMobMultiplier ?? ReadMobMultiplier();
+            if (chosenMobMultiplier.HasValue && NroSaveCopy.PortableBootStaging)
+                NroSaveCopy.SetGameInt(MobMultiplierKey, mobMultiplier);
+            right.caption = RewardCaption();
+        }
+
+        private void PlaceStartButtons()
+''')
+replace('''                    GameCanvas.startOKDlg("Không tìm thấy bản lưu phù hợp. Đã dừng để bảo vệ nhân vật.");
+                    return;
+                }
+                CancelFlight();''',
+'''                    GameCanvas.startOKDlg("Không tìm thấy bản lưu phù hợp. Đã dừng để bảo vệ nhân vật.");
+                    return;
+                }
+                ApplyMobMultiplierForBoot();
+                CancelFlight();''')
+replace('''                NroSaveCopy.CompletePortableBoot();
+            }
+            catch (Exception error)
+            {
+                bool rejectedImport = NroSaveCopy.AbortPortableBoot();
+                playing = false;''',
+'''                NroSaveCopy.CompletePortableBoot();
+                chosenMobMultiplier = null;
+            }
+            catch (Exception error)
+            {
+                bool rejectedImport = NroSaveCopy.AbortPortableBoot();
+                // Returning to the menu shows the old profile, never the rejected mode.
+                mobMultiplier = ReadMobMultiplier();
+                right.caption = RewardCaption();
+                playing = false;''')
+path.write_text(s,encoding='utf-8')
+PY_REWARD_MODE
+
+# Complete the audit fixes after the existing stability phases.
+python3 - <<'PY_NRO_PERF2'
+from pathlib import Path
+root = Path("Assets/Scripts")
+game = root / "Assembly-CSharp/Game1"
+
+def once(text, before, after):
+    count = text.count(before)
+    if count != 1:
+        raise SystemExit("Second performance phase expected 1 anchor (found %s): %s" % (count, repr(before[:130])))
+    return text.replace(before, after, 1)
+
+def edit(file, transform):
+    p = root / file
+    p.write_text(transform(p.read_text(encoding="utf-8-sig")), encoding="utf-8")
+
+def edit_game(file, transform):
+    edit(game.relative_to(root) / file, transform)
+
+def training(s):
+    s = once(s, '''            try { ApplyLocalHitCore(target, skill, attacker, imperialHit, imperialCritical, teleportSwordHit); }
+            finally { combatSaves.EndHit(); }''', '''            try { ApplyLocalHitCore(target, skill, attacker, imperialHit, imperialCritical, teleportSwordHit); }
+            finally { combatSaves.EndHit(); }
+            // Overworld queue deaths are rare and advance a durable cursor. Commit the
+            // cursor and the resulting rewards together, outside the hit's nested saves.
+            if (!combatSaves.InHit && actors?.BossDefeatCheckpointPending == true)
+            {
+                combatSaves.Request(Time.realtimeSinceStartupAsDouble);
+                try { Save(); }
+                catch (Exception error)
+                {
+                    combatSaves.Retry(Time.realtimeSinceStartupAsDouble);
+                    Debug.LogException(error);
+                }
+            }''')
+    s = once(s, '''            dungeons?.SaveDay();
+            if (!NroSaveCopy.PortableBootStaging) PlayerPrefs.Save();
+            combatSaves.Saved();''', '''            dungeons?.SaveDay();
+            // Only expose the defeated boss cursor after the entire reward snapshot
+            // has been serialized; an earlier standalone prefs flush cannot advance it.
+            actors?.StageBossDefeatCheckpoint();
+            if (!NroSaveCopy.PortableBootStaging) PlayerPrefs.Save();
+            actors?.ConfirmBossDefeatCheckpoint();
+            combatSaves.Saved();''')
+    s = once(s, '''        internal static void SyncTrainingClockForOverlay() => economy?.CountTraining();''', '''        internal static bool CanOpenSaveOverlay()
+        {
+            if (!playing) return true;
+            if (Flying || pendingMap != null || Char.ischangingMap || ImperialCasting || TeleportSwordCasting ||
+                runtimeSkill != null || swordTarget != null || actors?.HasSaveOverlayThreat == true) return false;
+            var player = Char.myCharz();
+            return player != null && player.dart == null && player.skillPaint == null && !player.isPaintNewSkill;
+        }
+
+        internal static void SaveAndReturnToTitle()
+        {
+            // Keep Game1 intact if the save fails. Only switch screens after a complete flush.
+            FlushForTransferOrLifecycle();
+            playing = false;
+            pendingMap = null;
+            GameCanvas.endDlg();
+            if (GameCanvas.menu != null) GameCanvas.menu.showMenu = false;
+            if (GameCanvas.panel != null) GameCanvas.panel.isShow = false;
+            GameCanvas.panel2 = null;
+            GameCanvas.isLoading = false;
+            GameCanvas.bRun = true;
+            if (Main.main != null) Main.main.CancelInputForSaveOverlay();
+            new LocalTraining().switchToMe();
+        }
+
+        internal static void SyncTrainingClockForOverlay() => economy?.CountTraining();''')
+    # Save requests must retry even if a reward grant aborts after changing the live queue.
+    return once(s, '''            if (!combatSaves.Due(now)) return;''',
+        '''            if (actors?.BossDefeatCheckpointPending == true && !combatSaves.Pending)
+                combatSaves.Request(now);
+            if (!combatSaves.Due(now)) return;''')
+edit_game("LocalTraining.cs", training)
+
+def actors_patch(s):
+    s = once(s, '''        private void WriteBossQueue(bool flush)
+        {''', '''        internal bool BossDefeatCheckpointPending { get; private set; }
+
+        internal bool HasSaveOverlayThreat => actors.Exists(actor =>
+            actor.mob.hp > 0 &&
+            (actor.engaged || actor.warningUntil != 0f || actor.mob.isBusyAttackSomeOne ||
+             actor == drill && Practicing && Mathf.Abs(actor.mob.x - Char.myCharz().cx) <= 180 ||
+             actor.damage > 0 && actor.target != null && actor.target.cHP > 0 &&
+             Mathf.Abs(actor.mob.x - actor.target.cx) <= 72 && Mathf.Abs(actor.mob.y - actor.target.cy) <= 64));
+
+        internal void StageBossDefeatCheckpoint()
+        {
+            if (BossDefeatCheckpointPending) WriteBossQueue(false);
+        }
+
+        internal void ConfirmBossDefeatCheckpoint()
+        {
+            if (!BossDefeatCheckpointPending) return;
+            BossDefeatCheckpointPending = false;
+            pendingBossQueueFlush = false;
+            nextBossQueueFlush = Time.realtimeSinceStartup + 1f;
+        }
+
+        private void WriteBossQueue(bool flush)
+        {''')
+    s = once(s, '''                // The regular death handler then saves both changed queue and earned loot together.
+                WriteBossQueue(false);''', '''                // Prefs flushes from unrelated menus or damage must not commit this
+                // change before the rest of the kill reward is ready.
+                BossDefeatCheckpointPending = true;''')
+    s = once(s, '''                bossQueueState.hp = actor.mob.hp;
+                WriteBossQueue(false);''', '''                bossQueueState.hp = actor.mob.hp;
+                if (BossDefeatCheckpointPending) return true;
+                WriteBossQueue(false);''')
+    return once(s, '''        private void TickBossQueue()
+        {
+            FlushBossQueueDamage();''', '''        private void TickBossQueue()
+        {
+            if (BossDefeatCheckpointPending) return;
+            FlushBossQueueDamage();''')
+edit_game("LocalWorldActors.cs", actors_patch)
+
+def main(s):
+    s = once(s, "\t\tpublic static int a = 1;\n\n", "")
+    s = once(s, """				if (GameMidlet.gameCanvas != null)
+				{
+					GameMidlet.gameCanvas.update();
+				}""", """				if (GameMidlet.gameCanvas != null && !NroPortableSaveMenu.BlocksGameplay)
+				{
+					GameMidlet.gameCanvas.update();
+				}""")
+    s = once(s, """				if (!isPC)
+				{
+					_ = 1 / a;
+				}
+""", "")
+    s = once(s, "if (GameCanvas.isWaiting())", "if (!LocalTraining.Enabled && GameCanvas.isWaiting())")
+    return once(s, """		public static void exit()
+		{
+			if (isPC)
+			{
+				main.OnApplicationQuit();
+			}
+			else
+			{
+				a = 0;
+			}
+		}""", """		public static void exit()
+		{
+            if (LocalTraining.Enabled && !isPC)
+            {
+                try { LocalTraining.SaveAndReturnToTitle(); }
+                catch (Exception error)
+                {
+                    Debug.LogException(error);
+                    GameCanvas.bRun = true;
+                    GameCanvas.startOKDlg("Chưa lưu được nhân vật. Hãy thử lại trước khi thoát.");
+                }
+                return;
+            }
+            if (main != null) main.OnApplicationQuit();
+            else if (isPC) Application.Quit();
+		}""")
+edit_game("Main.cs", main)
+
+def midlet(s):
+    return once(s, """		public void exit()
+		{
+			if (Main.typeClient == 6)""", """		public void exit()
+		{
+            if (LocalTraining.Enabled && !Main.isPC)
+            {
+                Main.exit();
+                return;
+            }
+			if (Main.typeClient == 6)""")
+edit_game("GameMidlet.cs", midlet)
+
+def menu(s):
+    s = once(s, "    private string status = \"\";",
+        "    private string status = \"\";\n    private double refusedUntil;")
+    s = once(s, '''        if (opened == value || picking) return;
+        // Settle''', '''        if (opened == value || picking) return;
+        if (value && !Game1.LocalTraining.CanOpenSaveOverlay())
+        {
+            refusedUntil = Time.realtimeSinceStartupAsDouble + 3.0;
+            return;
+        }
+        refusedUntil = 0;
+        // Settle''')
+    s = once(s, '''        if (GUI.Button(ToggleRect(width), "SAVE / FPS")) SetOpen(!opened);
+        if (opened)''', '''        if (GUI.Button(ToggleRect(width), "SAVE / FPS")) SetOpen(!opened);
+        if (!opened && Time.realtimeSinceStartupAsDouble < refusedUntil)
+        {
+            float noticeWidth = Mathf.Min(width - 12, 340);
+            GUI.Box(new Rect(width - noticeWidth - 6, 45, noticeWidth, 28),
+                "Hãy rời giao chiến hoặc đợi di chuyển xong.");
+        }
+        if (opened)''')
+    s = once(s, '''            GUILayout.Label(status);
+            if (GUILayout.Button("Đóng")) SetOpen(false);''', '''            if (Game1.LocalTraining.IsPlaying && GUILayout.Button("Lưu và về màn hình chính", GUILayout.Height(30)))
+            {
+                try { Game1.LocalTraining.SaveAndReturnToTitle(); SetOpen(false); }
+                catch (Exception error) { status = "Chưa lưu được nhân vật. Hãy thử lại."; Debug.LogException(error); }
+            }
+            GUILayout.Label(status);
+            if (GUILayout.Button("Đóng")) SetOpen(false);''')
+    return s
+edit("NroPortableSaveMenu.cs", menu)
+
+def small_image(s):
+    return once(s, '''                            if (sprite != null && sprite.w >= 4 && sprite.h >= 4) GameCanvas.resizeImage(sprite);''',
+        '''                            if (sprite != null && sprite.w >= 4 && sprite.h >= 4)
+                                GameCanvas.ResizeOwnedFallbackIcon(sprite);''')
+edit_game("SmallImage.cs", small_image)
+
+def canvas(s):
+    return once(s, '''		public static void resizeImage(Image img)''', '''        // Only StreamingAssets PNGs decoded for this single icon are owned here.
+        // Pixel sampling on CPU avoids a GPU readback for typical tiny icon fallbacks.
+        internal static void ResizeOwnedFallbackIcon(Image image)
+        {
+            Texture2D original = image.texture;
+            if (original == null) return;
+            int width = Mathf.Max(1, image.w / 4 * mGraphics.zoomLevel);
+            int height = Mathf.Max(1, image.h / 4 * mGraphics.zoomLevel);
+            if (width == original.width && height == original.height) return;
+            Texture2D result = null;
+            try
+            {
+                if (original.isReadable && (long)original.width * original.height <= 65536L)
+                {
+                    var source = original.GetPixels32(0);
+                    var pixels = new Color32[width * height];
+                    for (int y = 0; y < height; y++)
+                    {
+                        int sourceRow = NroIconScaling.SourceIndex(y, original.height, height) * original.width;
+                        for (int x = 0; x < width; x++)
+                            pixels[y * width + x] = source[sourceRow + NroIconScaling.SourceIndex(x, original.width, width)];
+                    }
+                    result = new Texture2D(width, height, TextureFormat.RGBA32, false);
+                    result.SetPixels32(pixels);
+                    result.Apply(false);
+                }
+                else result = Resize(original, width, height);
+                Image.setTextureQuality(result);
+            }
+            catch (Exception error)
+            {
+                if (result != null) UnityEngine.Object.Destroy(result);
+                Debug.LogWarning("NRO icon resize: " + error.Message);
+                return; // Keep the original sprite if scaling fails.
+            }
+            image.texture = result;
+            image.w = result.width;
+            image.h = result.height;
+            UnityEngine.Object.Destroy(original);
+        }
+
+		public static void resizeImage(Image img)''')
+edit_game("GameCanvas.cs", canvas)
+PY_NRO_PERF2
+
+cat > Assets/Scripts/NroIconScaling.cs <<'CS_NRO_PERF2'
+internal static class NroIconScaling
+{
+    // Pixel-center nearest neighbour, matching point and clamp texture sampling.
+    internal static int SourceIndex(int outputIndex, int sourceLength, int outputLength) =>
+        (int)(((long)outputIndex * 2 + 1) * sourceLength / (2L * outputLength));
+}
+CS_NRO_PERF2
