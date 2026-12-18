@@ -9166,3 +9166,1799 @@ if any(x in s for x in ("chosenMobMultiplier","ChooseMobMultiplier","SetMobMulti
 p.write_text(s,encoding="utf-8")
 PY_NRO_FIXED_TNSM
 
+
+
+# Offline combat numbers, per-defeat progression and active item/shield HUD.
+python3 - <<'PY_NRO_COMBAT_HUD'
+from pathlib import Path
+base=Path("Assets/Scripts/Assembly-CSharp/Game1")
+
+def change(name, edits):
+    p=base/name
+    b=p.read_bytes()
+    eol="\r\n" if b"\r\n" in b else "\n"
+    s=b.decode("utf-8").replace("\r\n","\n")
+    for old,new in edits:
+        if s.count(old)!=1:raise SystemExit(f"Combat HUD/display anchor mismatch: {name}: {old[:85]!r} (count {s.count(old)})")
+        s=s.replace(old,new,1)
+    p.write_bytes(s.replace("\n",eol).encode("utf-8"))
+
+change("LocalTraining.cs",[
+('''            economy.CollectHudItems(hud);
+            long now = mSystem.currentTimeMillis();
+            float effectNow = Focus.Clock;
+            for (int i = 0; i < player.vSkill.size(); i++)
+            {
+                if (!(player.vSkill.elementAt(i) is Skill skill) || skill.template == null) continue;
+                hud.Add(skill.template.iconId, OfflineTimerHud.RemainingCooldown(skill, now), cooldown: true);
+                switch (skill.template.id)
+                {
+                    case 19:
+                        if (HasShield(player))
+                            hud.Add(skill.template.iconId, OfflineTimerHud.EffectMs(shieldUntil - effectNow));
+                        break;
+                    case 27:
+                        hud.Add(skill.template.iconId, OfflineTimerHud.EffectMs(transformedUntil - effectNow));
+                        break;
+                }
+            }
+            disciple?.CollectHudTime(hud, effectNow);
+            return true;''','''            economy.CollectHudItems(hud);
+            if (HasShield(player))
+            {
+                int icon = -1;
+                if (player.vSkill != null)
+                    for (int i = 0; i < player.vSkill.size(); i++)
+                        if (player.vSkill.elementAt(i) is Skill shield && shield.template != null && shield.template.id == 19)
+                        {
+                            icon = shield.template.iconId;
+                            break;
+                        }
+                hud.Add(icon, OfflineTimerHud.EffectMs(shieldUntil - Focus.Clock));
+            }
+            return true;'''),
+('''            player.cTiemNang = AddPositive(oldPotential, gain);
+            disciple?.GainPower(gain);
+''','''            player.cTiemNang = AddPositive(oldPotential, gain);
+            disciple?.GainPower(gain);
+            NroDefeatRewardText.Add(target.x, target.y - target.h,
+                player.cTiemNang - oldPotential, player.cPower - oldPower);
+''')])
+
+change("LocalDisciple.cs",[
+('''        internal void CollectHudTime(OfflineTimerHud hud, float now)
+        {
+            if (porata == null && IsFused)
+                hud.Add(-1, OfflineTimerHud.EffectMs(fusionUntil - now), sprite: GameScr.imgFusion);
+            else if (!IsFused)
+                hud.Add(-1, OfflineTimerHud.EffectMs(canFuseAt - now), cooldown: true, sprite: GameScr.imgFusion);
+        }
+
+''','')])
+
+change("OfflineAccessories.cs",[
+('''            hud.AddItem(UnlimitedBeanTemplate, BeanRemainingMs, cooldown: true);
+''','')])
+
+change("LocalImperialSword.cs",[
+('''                critical = critical, text = damage.ToString()
+''','''                critical = critical, text = critical ? NroCombatLabels.Dotted(damage) : damage.ToString()
+''')])
+
+change("OfflineCampaign.cs",[
+('''                    player.cPower += global::System.Math.Min(finished.power, long.MaxValue - player.cPower);
+                    player.cTiemNang += global::System.Math.Min(finished.potential, long.MaxValue - player.cTiemNang);
+                    wallet.Credit(10);
+                    OfflineEconomy.Message("Đã hoàn thành " + finished.name + " · +10 Ngọc Xanh");''','''                    long previousPower = player.cPower, previousPotential = player.cTiemNang;
+                    player.cPower += global::System.Math.Min(finished.power, long.MaxValue - player.cPower);
+                    player.cTiemNang += global::System.Math.Min(finished.potential, long.MaxValue - player.cTiemNang);
+                    wallet.Credit(10);
+                    string progression = NroCombatLabels.Reward(player.cTiemNang - previousPotential, player.cPower - previousPower);
+                    OfflineEconomy.Message("Đã hoàn thành " + finished.name +
+                        (progression.Length > 0 ? " · " + progression : "") + " · +10 Ngọc Xanh");''')])
+
+change("GameScr.cs",[
+('''\t\t\tflyTextString[num] = flyString;''','''\t\t\tflyTextString[num] = LocalTraining.IsPlaying && color == mFont.FATAL
+                ? NroCombatLabels.Critical(flyString) : flyString;'''),
+('''\t\t\tmSystem.paintFlyText(g);
+\t\t\tGameCanvas.debug("PA14", 1);''','''\t\t\tmSystem.paintFlyText(g);
+            NroDefeatRewardText.Paint(g);
+\t\t\tGameCanvas.debug("PA14", 1);'''),
+('''            internal bool Cooldown;
+            internal Image Sprite;''',''''''),
+('''        internal void Add(int icon, long remainingMs, bool cooldown = false, Image sprite = null)
+        {
+            if (remainingMs > 0)
+                entries.Add(new Counter { Icon = icon, Remaining = remainingMs, Cooldown = cooldown, Sprite = sprite });
+        }
+
+        internal void AddItem(short item, long remainingMs, bool cooldown = false)
+        {
+            if (remainingMs <= 0) return;
+            Add(ItemTemplates.get(item)?.iconID ?? -1, remainingMs, cooldown);
+        }
+
+        internal static long RemainingCooldown(Skill skill, long now)
+        {
+            if (skill == null || skill.coolDown <= 0 || skill.lastTimeUseThisSkill <= 0) return 0;
+            long elapsed = global::System.Math.Max(0L, now - skill.lastTimeUseThisSkill);
+            return global::System.Math.Max(0L, skill.coolDown - elapsed);
+        }
+''','''        internal void Add(int icon, long remainingMs)
+        {
+            if (remainingMs > 0)
+                entries.Add(new Counter { Icon = icon, Remaining = remainingMs });
+        }
+
+        internal void AddItem(short item, long remainingMs)
+        {
+            if (remainingMs <= 0) return;
+            Add(ItemTemplates.get(item)?.iconID ?? -1, remainingMs);
+        }
+'''),
+('''            if (ms < 3000) return -((ms - 1) / 100 + 1); // A 0.3s skill is not a one second skill.''',
+ '''            if (ms < 3000) return -((ms - 1) / 100 + 1); // Preserve the last tenth of an active effect.'''),
+('''            // Skill cooldowns and short effects first. Preserve a stable order for long boosts.
+            bool aQuick = a.Cooldown || a.Remaining <= 120000;
+            bool bQuick = b.Cooldown || b.Remaining <= 120000;''','''            // Short effects first. Preserve a stable order for long boosts.
+            bool aQuick = a.Remaining <= 120000;
+            bool bQuick = b.Remaining <= 120000;'''),
+('''            int byIcon = a.Icon.CompareTo(b.Icon);
+            return byIcon == 0 ? a.Cooldown.CompareTo(b.Cooldown) : byIcon;''','''            return a.Icon.CompareTo(b.Icon);'''),
+('''            g.setColor(counter.Cooldown ? 0x15273d : 0x143329, .92f);
+            g.fillRect(x, y, CellWidth - 2, CellHeight - 2);
+            g.setColor(counter.Cooldown ? 0x8dc5ff : 0x8de2af);
+            g.fillRect(x, y + 1, 2, CellHeight - 4);
+            Image icon = counter.Sprite ?? SmallImage.HudIcon(counter.Icon);''','''            g.setColor(0x143329, .92f);
+            g.fillRect(x, y, CellWidth - 2, CellHeight - 2);
+            g.setColor(0x8de2af);
+            g.fillRect(x, y + 1, 2, CellHeight - 4);
+            Image icon = counter.Icon >= 0 ? SmallImage.HudIcon(counter.Icon) : null;'''),
+('''mFont.tahoma_7_white.drawString(g, counter.Cooldown ? "HC" : "HL",''','''mFont.tahoma_7_white.drawString(g, "HL",'''),
+('''            // Tiny baseline mark redundantly separates hồi chiêu from hiệu lực even without color.
+            if (counter.Cooldown)
+            {
+                g.setColor(0x8dc5ff);
+                g.fillRect(x + 4, y + 14, 12, 1);
+            }
+''','')])
+PY_NRO_COMBAT_HUD
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCombatLabels.cs <<'CS_NRO_COMBAT_LABELS'
+using System.Globalization;
+using UnityEngine;
+
+namespace Game1
+{
+    internal static class NroCombatLabels
+    {
+        static readonly NumberFormatInfo Numbers = new NumberFormatInfo
+        {
+            NumberGroupSeparator = ".",
+            NumberGroupSizes = new[] {3},
+            NumberDecimalDigits = 0
+        };
+
+        internal static string Dotted(long value) => value.ToString("N0", Numbers);
+
+        internal static string Critical(string text)
+        {
+            if (!long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long value)) return text;
+            return (text[0] == '+' ? "+" : "") + Dotted(value);
+        }
+
+        internal static string Reward(long potential, long power)
+        {
+            if (potential <= 0 && power <= 0) return "";
+            if (potential == power) return "+" + Dotted(potential) + " TN/SM";
+            if (potential <= 0) return "+" + Dotted(power) + " SM";
+            if (power <= 0) return "+" + Dotted(potential) + " TN";
+            return "+" + Dotted(potential) + " TN · +" + Dotted(power) + " SM";
+        }
+    }
+
+    // Independent of the five normal fly-text slots so a damage burst never
+    // suppresses every TN/SM popup. One paint-only entry per defeat, no cast total.
+    internal static class NroDefeatRewardText
+    {
+        private const int Capacity = 16, MaxPaint = 5;
+        private const float Life = 1.16f;
+        private struct Entry {internal int x, y, map; internal float born; internal string text;}
+        private static readonly Entry[] rows = new Entry[Capacity];
+        private static int cursor;
+
+        internal static void Add(int x, int y, long potential, long power)
+        {
+            if (potential <= 0 && power <= 0) return;
+            // The reward is always applied first. Skip text for enemies far off screen.
+            if (x < GameScr.cmx - 26 || x > GameScr.cmx + GameScr.gW + 26) return;
+            rows[cursor] = new Entry {x=x,y=y,map=TileMap.mapID,born=LocalTraining.Focus.Clock,
+                text=NroCombatLabels.Reward(potential,power)};
+            cursor=(cursor+1)%Capacity;
+        }
+
+        internal static void Paint(mGraphics g)
+        {
+            if (!LocalTraining.IsPlaying || Event.current == null || Event.current.type != EventType.Repaint) return;
+            var font=mFont.tahoma_7b_green2;
+            int left=-g.getTranslateX(), top=-g.getTranslateY(), w=GameCanvas.w, h=GameCanvas.h;
+            int painted=0, z=mGraphics.zoomLevel;
+            float now=LocalTraining.Focus.Clock;
+            if (z<=0 || w<24 || h<24 || font==null) return;
+            for (int i=0;i<Capacity && painted<MaxPaint;i++)
+            {
+                var row=rows[(cursor+Capacity-1-i)%Capacity];
+                float age=now-row.born;
+                if (row.text==null || row.map!=TileMap.mapID || age<0 || age>=Life) continue;
+                if (row.x<left-18 || row.x>left+w+18 || row.y<top-45 || row.y>top+h+45) continue;
+                int half=global::System.Math.Min(w/2, font.getWidth(row.text)/2+4);
+                int x=left+Mathf.Clamp(row.x-left,half,w-half);
+                int y=top+Mathf.Clamp(row.y-top+12-Mathf.RoundToInt(17f*age)+painted*12,6,h-16);
+                font.drawString(g,row.text,x,y,mFont.CENTER,mFont.tahoma_7b_dark);
+                painted++;
+            }
+        }
+    }
+}
+CS_NRO_COMBAT_LABELS
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 03358420584c4dc6be1985af851fe3a8' > Assets/Scripts/Assembly-CSharp/Game1/NroCombatLabels.cs.meta
+
+
+# Master bulk potential options. Base-stat purchases remain permanent while fused.
+python3 - <<'PY_NRO_MASTER_BULK_STATS'
+from pathlib import Path
+base=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def patch(name,*edits):
+ p=base/name
+ b=p.read_bytes()
+ eol="\r\n" if b"\r\n" in b else "\n"
+ s=b.decode("utf-8").replace("\r\n","\n")
+ for a,v in edits:
+  if s.count(a)!=1:raise SystemExit(f"Potential menu anchor failed: {name}: {a[:85]!r}")
+  s=s.replace(a,v,1)
+ p.write_bytes(s.replace("\n",eol).encode("utf-8"))
+
+patch("Panel.cs",
+('''        private static readonly int[] MainPotentialSteps = { 1, 10, 100 };
+        private static readonly int[] PetPotentialSteps = { 1, 10, 100, 1000 };
+        private static readonly string[] PotentialStatNames = { "HP", "KI", "Sức đánh", "Giáp", "Chí mạng" };''',
+'''        private static readonly int[] MainPotentialSteps = { 1, 10, 100 };
+        private static readonly int[] MainVitalPotentialSteps = { 1, 10, 100, 5000 };
+        private static readonly int[] MainAttackPotentialSteps = { 1, 10, 100, 1000 };
+        private static readonly int[] NarrowVitalPotentialSteps = { 5000, 1, 10, 100 };
+        private static readonly int[] NarrowAttackPotentialSteps = { 1000, 1, 10, 100 };
+        private static readonly int[] PetPotentialSteps = { 1, 10, 100, 1000 };
+        private static readonly string[] PotentialStatNames = { "HP", "KI", "SĐ", "Giáp", "Chí mạng" };
+
+        internal static int[] OfflinePotentialSteps(bool forPet, int stat, int width)
+        {
+            if (forPet) return PetPotentialSteps;
+            // Native cards use 60 px; keep the new bulk purchase visible first if
+            // the four amounts do not fit. The existing custom option still scrolls.
+            if (stat < 2 && stat >= 0) return width < 242 ? NarrowVitalPotentialSteps : MainVitalPotentialSteps;
+            if (stat == 2) return width < 242 ? NarrowAttackPotentialSteps : MainAttackPotentialSteps;
+            return MainPotentialSteps;
+        }'''),
+('''                ? NinjaUtil.getMoneys(price) + " TN: +" + gain + (stat == 4 ? "%" : "")''',
+ '''                ? NroCombatLabels.Dotted(price) + " TN: +" + NroCombatLabels.Dotted(gain) + (stat == 4 ? "%" : "")'''),
+('''            if (LocalTraining.DiscipleFused) { OfflineEconomy.Message("Hãy tách hợp thể trước."); return; }
+            var choices = new MyVector();
+            foreach (int amount in forPet ? PetPotentialSteps : MainPotentialSteps)
+            {
+                if (!LocalTraining.TryPotentialQuote(unit, forPet, stat, amount, out long shownPrice, out long gain)) continue;
+                string title = "+" + gain + (stat == 4 ? "% " : " ") + PotentialStatNames[stat] +
+                    "\\n-" + NinjaUtil.getMoneys(shownPrice);''',
+'''            if (forPet && LocalTraining.DiscipleFused) { OfflineEconomy.Message("Hãy tách hợp thể trước."); return; }
+            var choices = new MyVector();
+            foreach (int amount in OfflinePotentialSteps(forPet, stat, GameCanvas.w))
+            {
+                if (!LocalTraining.TryPotentialQuote(unit, forPet, stat, amount, out long shownPrice, out long gain)) continue;
+                string amountLabel = "+" + NroCombatLabels.Dotted(gain) + (stat == 4 ? "%" : "");
+                string title = amountLabel + " " + PotentialStatNames[stat];
+                if (mFont.tahoma_7_yellow.getWidth(title) > 50) title = amountLabel;
+                title += "\\n-" + NroCombatLabels.Dotted(shownPrice);'''),
+('''                    Char current = forPet ? Char.myPetz() : Char.myCharz();
+                    if (current != unit ||''',
+'''                    if (!LocalTraining.IsPlaying) return;
+                    Char current = forPet ? Char.myPetz() : Char.myCharz();
+                    if (current != unit ||'''))
+
+patch("LocalTraining.cs",
+('''            if (count <= 0 || count > short.MaxValue || DiscipleFused)
+            {
+                return;
+            }''',
+'''            // This is the master's permanent base, even while an earring or a
+            // time-limited fusion is active. The pet path above keeps its own guard.
+            if (!playing || economy == null || count <= 0 || count > short.MaxValue)
+            {
+                return;
+            }'''),
+('''                case 1: player.cMPFull = player.cMPGoc = NroSafeStats.Add(player.cMPGoc, gain); break;
+                case 2: player.cDamFull = player.cDamGoc = NroSafeStats.Add(player.cDamGoc, gain); break;
+                case 3: player.cDefull = player.cDefGoc = NroSafeStats.Add(player.cDefGoc, gain); break;
+                case 4: player.cCriticalFull = ++player.cCriticalGoc; break;''',
+'''                case 1: player.cMPGoc = NroSafeStats.Add(player.cMPGoc, gain); break;
+                case 2: player.cDamGoc = NroSafeStats.Add(player.cDamGoc, gain); break;
+                case 3: player.cDefGoc = NroSafeStats.Add(player.cDefGoc, gain); break;
+                case 4: player.cCriticalGoc++; break;'''))
+PY_NRO_MASTER_BULK_STATS
+
+
+# Restore offline training through cinematic completion, cancellation and failed attack input.
+python3 - <<'PY_NRO_AUTO_RESUME'
+from pathlib import Path
+
+gs = Path("Assets/Scripts/Assembly-CSharp/Game1")
+scripts = gs.parent.parent
+def change(source, anchor, target):
+    if source.count(anchor) != 1:
+        raise SystemExit(f"offline auto-resume anchor expected once, found {source.count(anchor)}: {anchor[:110]!r}")
+    return source.replace(anchor, target, 1)
+
+def edit(path, changes):
+    content = path.read_text(encoding="utf-8-sig")
+    for old, new in changes:
+        content = change(content, old, new)
+    path.write_text(content, encoding="utf-8")
+
+p = gs / "LocalTraining.cs"
+s = p.read_text(encoding="utf-8-sig")
+old = s[s.index("        private static Skill TrainSkillAt"):s.index("        private static bool TrainLootLanding")]
+s = change(s, old, '''        private static bool TrainTargetLine(int x, int y, int targetY)
+        {
+            // Same no-attack tile check as GameScr.checkClickToBotton; test candidate footings
+            // as well, rather than choosing a spot where the normal cast always rejects.
+            while (targetY < y)
+            {
+                y -= 5;
+                if (TileMap.tileTypeAt(x, y, 8192)) return false;
+            }
+            return true;
+        }
+
+        private static Skill TrainSkillAt(Char p, Mob target, int x, int y, float now, long ms,
+            bool ready, bool movement, bool ordinary)
+        {
+            Skill choice = null;
+            foreach (Skill sk in GameScr.onScreenSkill)
+            {
+                if (sk?.template == null || (sk.template.maxPoint > 0 && sk.point <= 0)) continue;
+                int id = sk.template.id;
+                if (id < 0 || (ready && (ms - sk.lastTimeUseThisSkill < sk.coolDown || now < trainRetryUntil[id]))) continue;
+                // The bundled Earth Kaioken remains the real learned attack, not a substitute
+                // for another race, a removed hotbar skill, or a free attack while low on KI.
+                if (id == 9 && (p.cgender != 0 || !sk.template.isAttackSkill())) continue;
+                if (ordinary && id != 1 && id != 9) continue;
+                bool support = id == 19 || id == 27;
+                if (support && (movement || (id == 19 ? HasShield(p) : now < transformedUntil))) continue;
+                if (id == 24)
+                {
+                    if (!SuperKameHits(x, y, target.x < x ? -1 : 1, TileMap.pxw / 2, target)) continue;
+                }
+                else if (!support && id != ImperialSwordSkillId &&
+                    (Mathf.Abs(target.getX() - x) > sk.dx || Mathf.Abs(target.getY() - y) > sk.dy)) continue;
+                if ((id == 1 || id == 9) && (!GameScr.gI().isMeCanAttackMob(target) || !TrainTargetLine(x, y, target.getY()))) continue;
+                long cost = sk.template.manaUseType == 1 ? NroSafeStats.PercentOf(p.cMPFull, sk.manaUse) :
+                    sk.template.manaUseType == 2 ? global::System.Math.Max(1L, sk.manaUse) : sk.manaUse;
+                if (cost > p.cMP) continue;
+                if (ordinary && id == 9) return sk;
+                if (choice == null || choice.coolDown < sk.coolDown) choice = sk;
+            }
+            return choice;
+        }
+
+        private static bool TrainPlan(Char p, Mob target, float now, long ms, bool ordinary, out Skill skill,
+            out Vector2Int point)
+        {
+            point = new Vector2Int(p.cx, p.cy);
+            skill = TrainSkillAt(p, target, p.cx, p.cy, now, ms, true, false, ordinary);
+            if (skill != null) return true; // Do not move into melee range for an in-range attack.
+            bool waitingInRange = TrainSkillAt(p, target, p.cx, p.cy, now, ms, false, true, ordinary) != null;
+            int side = p.cx <= target.x ? -1 : 1;
+            int best = int.MaxValue;
+            for (int j = 0; j < 3; j++)
+            {
+                int x = target.x + (j == 0 ? side * 21 : j == 1 ? -side * 21 : 0);
+                for (int row = target.y / 24 - 2; row <= target.y / 24 + 4; row++)
+                {
+                    int y = row * 24;
+                    int score = Mathf.Abs(y - target.y) + j * 3;
+                    if (score >= best || (Mathf.Abs(x - p.cx) <= 3 && Mathf.Abs(y - p.cy) <= 3) ||
+                        !TrainFooting(x, row) || TrainSkillAt(p, target, x, y, now, ms, waitingInRange, true, ordinary) == null) continue;
+                    // If already in range for a cooling skill, only re-position for a ready attack.
+                    point = new Vector2Int(x, y);
+                    best = score;
+                }
+            }
+            return waitingInRange || best < int.MaxValue;
+        }
+
+        private static bool FindTrainPlan(Char p, float now, long ms, bool ordinary, out Skill choice, out Vector2Int landing)
+        {
+            choice = null;
+            landing = Vector2Int.zero;
+            if (TrainTarget(trainMob) && TrainPlan(p, trainMob, now, ms, ordinary, out choice, out landing)) return true;
+            Mob best = null;
+            long nearest = long.MaxValue;
+            for (int i = 0; i < GameScr.vMob.size(); i++)
+            {
+                if (!(GameScr.vMob.elementAt(i) is Mob m) || !TrainTarget(m)) continue;
+                long dx = (long)m.x - p.cx, dy = (long)m.y - p.cy;
+                long distance = dx * dx + dy * dy;
+                if (distance >= nearest || !TrainPlan(p, m, now, ms, ordinary, out Skill planned, out Vector2Int place)) continue;
+                best = m;
+                nearest = distance;
+                choice = planned;
+                landing = place;
+            }
+            if (best == null) return false;
+            trainMob = best;
+            return true;
+        }
+
+''')
+old = s[s.index("        private static float nextTrain,"):s.index("        private static bool SuperKameHits")]
+s = change(s, old, '''        private static float nextTrain, nextTrainCount, nextTrainSave, trainMoveReadyAt;
+        private static readonly float[] trainRetryUntil = new float[128];
+        private static Mob trainMob;
+        private static int trainOrdinaryAttacks, trainNoOrdinaryPlans;
+        private static float trainIntroUntil, trainVisualSince = -1f, trainVisualLastTick;
+        private static SkillPaint trainObservedPaint;
+        private static PlayerDart trainObservedDart;
+        private static Arrow trainObservedArrow;
+        private static bool trainObservedNewPaint;
+
+        private static void ClearTrainingWatch()
+        {
+            trainVisualSince = -1f;
+            trainObservedPaint = null;
+            trainObservedDart = null;
+            trainObservedArrow = null;
+        }
+
+        internal static void ResetTrainingAction()
+        {
+            trainMob = null;
+            trainMoveReadyAt = trainIntroUntil = 0;
+            trainOrdinaryAttacks = 0;
+            trainNoOrdinaryPlans = 0;
+            Array.Clear(trainRetryUntil, 0, trainRetryUntil.Length);
+            ClearTrainingWatch();
+        }
+
+        private static void MarkTrainingCinematic(float intro = 0f)
+        {
+            if (!TrainingActive) return;
+            trainOrdinaryAttacks = 3;
+            trainNoOrdinaryPlans = 0;
+            trainIntroUntil = Focus.Clock + intro;
+            ClearTrainingWatch();
+        }
+
+        private static bool TrainingVisualBusy(Char p, float now)
+        {
+            if (p.skillPaint == null && !p.isPaintNewSkill && p.dart == null && p.arr == null)
+            {
+                ClearTrainingWatch();
+                return false;
+            }
+            bool lostProjectileTarget = (p.dart != null || p.arr != null) && p.charFocus == null &&
+                (p.mobFocus == null || p.mobFocus.hp <= 0 || p.mobFocus.isDie || !actors.Contains(p.mobFocus));
+            if (lostProjectileTarget)
+            {
+                p.ReleaseStalledOfflineTrainingPaint();
+                ClearTrainingWatch();
+                return false;
+            }
+            if (trainVisualSince < 0f || now - trainVisualLastTick > .5f || !ReferenceEquals(trainObservedPaint, p.skillPaint) ||
+                !ReferenceEquals(trainObservedDart, p.dart) || !ReferenceEquals(trainObservedArrow, p.arr) ||
+                trainObservedNewPaint != p.isPaintNewSkill)
+            {
+                trainVisualSince = now;
+                trainObservedPaint = p.skillPaint;
+                trainObservedDart = p.dart;
+                trainObservedArrow = p.arr;
+                trainObservedNewPaint = p.isPaintNewSkill;
+            }
+            // The legacy projectile can chase forever; a dead/detached target can also
+            // leave a dead painter around. Never finish it by applying an extra hit.
+            trainVisualLastTick = now;
+            if (now - trainVisualSince < 3f) return true;
+            p.ReleaseStalledOfflineTrainingPaint();
+            ClearTrainingWatch();
+            return false;
+        }
+
+        private static void TrainTick(float now)
+        {
+            if (NroPortableSaveMenu.BlocksGameplay || !MenuReady())
+            {
+                ClearTrainingWatch(); // A modal pause is not time spent watching a stalled attack.
+                return;
+            }
+            if (actors.Practicing && economy.Training) economy.PauseTraining();
+            if (!economy.Training)
+            {
+                if (trainMob != null || trainOrdinaryAttacks > 0 || trainVisualSince >= 0f || trainMoveReadyAt != 0)
+                    ResetTrainingAction();
+                return;
+            }
+            if (now >= nextTrainCount)
+            {
+                nextTrainCount = now + .25f;
+                economy.CountTraining();
+                if (now >= nextTrainSave) { nextTrainSave = now + 15; Save(); }
+            }
+            var p = Char.myCharz();
+            if (!economy.Training || now < nextTrain || now < trainMoveReadyAt ||
+                GameCanvas.isPointerDown || WaitingForRevive || Flying || pendingMap != null ||
+                ImperialCasting || TeleportSwordCasting || IsDodging(p) || !CanCastImperial(p) ||
+                p.statusMe == 5 || p.statusMe == 14 || p.isLockMove || InfoDlg.isLock || Char.isLockKey ||
+                p.isLockAttack || GameScr.gI().mobCapcha != null ||
+                GameCanvas.keyHold[1] || GameCanvas.keyHold[3] ||
+                GameCanvas.keyHold[Main.isPC ? 21 : 2] || GameCanvas.keyHold[Main.isPC ? 23 : 4] ||
+                GameCanvas.keyHold[Main.isPC ? 24 : 6] || GameCanvas.keyHold[Main.isPC ? 25 : 5]) return;
+            if (runtimeSkill != null || swordTarget != null ||
+                (TileMap.mapID == swordMap && swordVolley.TrainingVisualActive(now)) || now < trainIntroUntil ||
+                currentMap == null || currentMap.id != TileMap.mapID || now < canTravelAt) return;
+            nextTrain = now + .10f;
+            if (p.cHP < p.cHPFull * .45 || p.cMP < p.cMPFull * .18) economy.TryUseQuickBean();
+            if (TrainingVisualBusy(p, now) || p.currentMovePoint != null) return;
+            if (!TrainTarget(trainMob)) trainMob = null;
+            if (!TrainTarget(p.mobFocus)) p.mobFocus = null;
+            if (TrainPickup(p, now)) return; // Each real drop stays queued on the map until granted.
+            long ms = mSystem.currentTimeMillis();
+            Skill choice = null;
+            Vector2Int landing = Vector2Int.zero;
+            bool found = trainOrdinaryAttacks > 0 && FindTrainPlan(p, now, ms, true, out choice, out landing);
+            if (found) trainNoOrdinaryPlans = 0;
+            if (!found)
+            {
+                // If ordinary combat is unavailable (e.g. only a special is equipped),
+                // permit the normal configured rotation after several *unpaused* attempts.
+                if (trainOrdinaryAttacks > 0 && ++trainNoOrdinaryPlans < 8) return;
+                trainNoOrdinaryPlans = 8;
+                if (!FindTrainPlan(p, now, ms, false, out choice, out landing)) return;
+            }
+            p.charFocus = null;
+            p.npcFocus = null;
+            p.itemFocus = null;
+            p.mobFocus = trainMob;
+            if (p.cx != landing.x || p.cy != landing.y)
+            {
+                dodge.BlinkForTraining(p, landing, trainMob.x >= landing.x ? 1 : -1);
+                trainMoveReadyAt = now + .16f;
+                return;
+            }
+            if (choice == null) return; // Keep this target while its reachable skills cool down.
+            p.cdir = trainMob.x >= p.cx ? 1 : -1;
+            p.myskill = choice;
+            int chosenId = choice.template.id;
+            long startedBefore = choice.lastTimeUseThisSkill;
+            // doFire may return without starting anything. Back off this skill instead
+            // of retrying the same silent rejection ten times per second.
+            trainRetryUntil[chosenId] = now + .65f;
+            GameScr.gI().doFire(true, true, keepPosition: true, trainingCast: true);
+            if (choice.lastTimeUseThisSkill == startedBefore) return;
+            trainRetryUntil[chosenId] = 0;
+            if ((chosenId == 1 || chosenId == 9) && trainOrdinaryAttacks > 0)
+            {
+                trainOrdinaryAttacks--;
+                trainNoOrdinaryPlans = 0;
+            }
+        }
+
+''')
+s = change(s, '''            lastTrainMap = map.id;
+            trainMob = null;
+            trainMoveReadyAt = 0;''', '''            lastTrainMap = map.id;
+            ResetTrainingAction();''')
+s = change(s, '''            swordHitAt = started + SwordVolleyEffect.ImpactTime;
+            swordVolley.Start''', '''            swordHitAt = started + SwordVolleyEffect.ImpactTime;
+            MarkTrainingCinematic();
+            swordVolley.Start''')
+s = change(s, '''                shieldOwner = null;
+                shieldUntil''', '''                ResetTrainingAction();
+                shieldOwner = null;
+                shieldUntil''')
+s = change(s, '''            TickRuntimeCombat(Char.myCharz());
+            CheckTrainPosition(Char.myCharz());
+            TrainTick(now);
+            TickImperial(Char.myCharz(), now);''', '''            TickRuntimeCombat(Char.myCharz());
+            TickImperial(Char.myCharz(), now);
+            CheckTrainPosition(Char.myCharz());
+            TrainTick(now);''')
+s = change(s, '''                formStarted = Focus.Clock;
+                transformedUntil''', '''                formStarted = Focus.Clock;
+                MarkTrainingCinematic(.40f);
+                transformedUntil''')
+s = change(s, '''            runtimeMap = TileMap.mapID;
+            runtimeHit = false;''', '''            runtimeMap = TileMap.mapID;
+            runtimeHit = false;
+            MarkTrainingCinematic();''')
+p.write_text(s, encoding="utf-8")
+
+edit(gs / "OfflineEconomy.cs", [
+    ('''            wallet.trainingOn=false;
+            LocalTraining.Save();
+        }
+        internal void ToggleTraining''', '''            wallet.trainingOn=false;
+            LocalTraining.ResetTrainingAction();
+            LocalTraining.Save();
+        }
+        internal void ToggleTraining'''),
+])
+edit(gs / "LocalImperialSword.cs", [
+    ('''            GameScr.gI().auto = 0;
+            imperial = new ImperialCast''', '''            GameScr.gI().auto = 0;
+            MarkTrainingCinematic();
+            imperial = new ImperialCast'''),
+])
+edit(gs / "LocalTeleportSword.cs", [
+    ('''            teleportSwordDamage = 0;
+            teleportSword = new TeleportSwordCast''', '''            teleportSwordDamage = 0;
+            MarkTrainingCinematic();
+            teleportSword = new TeleportSwordCast'''),
+])
+edit(scripts / "SwordVolleyEffect.cs", [
+    ('''    internal void Stop()
+''', '''    internal bool TrainingVisualActive(float now)
+    {
+        float age = now - startedAt;
+        return age >= 0f && age < EndTime;
+    }
+
+    internal void Stop()
+'''),
+])
+edit(gs / "Char.cs", [
+    ('''		private void updateSkillPaint()
+''', '''        // Used only after the offline trainer observes one stuck visual across
+        // several active seconds; a cancelled attack must not synthesize damage.
+        internal void ReleaseStalledOfflineTrainingPaint()
+        {
+            indexSkill = 0;
+            isPaintNewSkill = false;
+            timeReset_newSkill = 0;
+            skillPaint = skillPaintRandomPaint = null;
+            dart = null;
+            arr = null;
+            eff0 = eff1 = eff2 = null;
+            i0 = i1 = i2 = 0;
+            effPaints = null;
+        }
+
+		private void updateSkillPaint()
+'''),
+])
+edit(gs / "GameScr.cs", [
+    ('''		public bool isAttack(bool keepPosition = false)''', '''		public bool isAttack(bool keepPosition = false, bool trainingCast = false)'''),
+    ('''				isAutoPlay = true;
+				if (!isMeCanAttackMob''', '''				if (!trainingCast) isAutoPlay = true;
+				if (!isMeCanAttackMob'''),
+    ('''|| num == -1 || num > num2)''', '''|| num == -1 || (!trainingCast && num > num2))'''),
+    ('''		public void doFire(bool isFireByShortCut, bool skipWaypoint, bool keepPosition = false)''',
+     '''		public void doFire(bool isFireByShortCut, bool skipWaypoint, bool keepPosition = false, bool trainingCast = false)'''),
+    ('''				else if (isAttack(keepPosition))''', '''				else if (isAttack(keepPosition, trainingCast))'''),
+    ('''		private void checkAuto()
+		{
+			long num''', '''		private void checkAuto()
+		{
+            if (LocalTraining.TrainingActive) { auto = 0; return; }
+			long num'''),
+    ('''			if (isAutoPlay && GameCanvas.gameTick % 20 == 0)''', '''			if (!LocalTraining.IsPlaying && isAutoPlay && GameCanvas.gameTick % 20 == 0)'''),
+])
+PY_NRO_AUTO_RESUME
+
+
+# Dịch Chuyển Tức Thời: horizontal hand-anchored swing and a delayed silhouette-aligned light cut.
+# Rendering only: the original cast clock, collision, movement, hit, crit, save and scene return remain intact.
+python3 - <<'PY_NRO_HORIZONTAL_SWORD'
+from pathlib import Path
+root=Path("Assets/Scripts/Assembly-CSharp/Game1")
+baseline={}
+def read(name):
+    p=root/name
+    raw=p.read_bytes()
+    baseline[p]=(raw, b"\r\n" in raw, raw.startswith(b"\xef\xbb\xbf"))
+    return raw.decode("utf-8-sig").replace("\r\n","\n")
+def replace(s,old,new):
+    if s.count(old)!=1: raise SystemExit("NRO horizontal sword: ambiguous patch anchor "+repr(old[:120]))
+    return s.replace(old,new,1)
+def between(s,start,end,new):
+    if s.count(start)!=1 or s.count(end)!=1: raise SystemExit("NRO horizontal sword: unexpected render section "+start)
+    a=s.index(start); b=s.index(end,a)
+    return s[:a]+new+s[b:]
+
+visual=read("LocalTeleportSwordVisual.cs")
+mob=read("Mob.cs")
+actors=read("LocalWorldActors.cs")
+mark="internal virtual void DescribeTeleportCut("
+if mark in mob:
+    if "private static void PaintHorizontalSwing(" in visual and "internal override void DescribeTeleportCut(" in actors:
+        print("NRO horizontal sword already applied"); raise SystemExit(0)
+    raise SystemExit("NRO horizontal sword: incomplete previous patch")
+
+visual=replace(visual, '        private static readonly float[] LightningJags = { 0, -8, 6, -10, 4, -6, 8, -8, 4, -5, 0 };\n','')
+visual=replace(visual, '''            int spread = Mathf.RoundToInt(w * .32f);
+            int approach = Mathf.RoundToInt(w * .078f), behind = Mathf.RoundToInt(w * .13f);''','''            target.DescribeTeleportCut(-dir, out int neckX, out int neckUp, out int bodyHalf);
+            // Tight-space casting keeps the same actor anchor through the entire scene.
+            // The cut itself always belongs to the target, never to the caster at the wall.
+            int spread = Mathf.RoundToInt(w * .32f);
+            int approach = Mathf.Clamp(Mathf.RoundToInt(w * .078f), 18, 36) + Mathf.Clamp(bodyHalf - 17, 0, 12);
+            approach = Mathf.Min(approach, Mathf.Max(1, spread));
+            int behind = Mathf.RoundToInt(w * .13f);''')
+visual=replace(visual, '''            int heroX = stationary || age < Appear ? foeX - dir * spread :
+                foeX + dir * Mathf.RoundToInt(Mathf.Lerp(-approach, behind, coast));''','''            int heroX = stationary ? foeX - dir * approach : age < Appear ? foeX - dir * spread :
+                foeX + dir * Mathf.RoundToInt(Mathf.Lerp(-approach, behind, coast));''')
+visual=replace(visual, '            int slashX = stationary ? heroX : foeX;', '''            int slashX = Mathf.Clamp(foeX + neckX, left + w / 6, left + 5 * w / 6);
+            int cutY = Mathf.Max(top + 12, surface - neckUp);
+            int cutReach = Mathf.Min(Mathf.Clamp(bodyHalf + 26, 34, 84),
+                Mathf.Max(1, Mathf.Min(slashX - left, left + w - slashX) - 6));''')
+visual=replace(visual, '''                if (impactConfirmed) PaintSlash(g, slashX, surface, dir, age - SlashAt, true);''','''                if (impactConfirmed) PaintSlashReflection(g, slashX, surface, cutReach, dir, age - SlashAt);''')
+visual=replace(visual, '''                int strike = swing ? Mathf.Min(3, Mathf.FloorToInt(Ease(SwingAt, SwingEnd, age) * 4f)) : 0;
+                int pose = swing ? 9 : crossing ? 4 + step % 3 : 0;
+                int atlasPose = swing ? 16 + strike : crossing ? 0 : Mathf.FloorToInt(age * 4f) % 8;''','''                float swingProgress = Mathf.InverseLerp(SwingAt, SwingEnd, age);
+                // Atlas 18 is a palm spell with an orb, not a sword pose. Use ready,
+                // fully extended, and follow-through frames to visibly travel across the chest.
+                int strike = swingProgress < .20f ? 0 : swingProgress < .78f ? 1 : 2;
+                int pose = swing ? 9 + strike : crossing ? 4 + step % 3 : 0;
+                int atlasPose = crossing ? 0 : age >= Appear && age < WalkAt
+                    ? (swing ? (strike == 2 ? 19 : 16 + strike) : age < SwingAt ? 16 : 19)
+                    : Mathf.FloorToInt(age * 4f) % 8;''')
+visual=between(visual, '                    float wrist = Ease(SwingAt,','            if (age >= RestoreStart)', '''                    bool custom = HongLien.Worn(player) && lienAtlas != null;
+                    GripPoint(heroX, heroY, dir, custom, atlasPose, crossing, swingProgress, out int handX, out int handY);
+                    float vanish = Ease(SwingEnd, BladeGone, age);
+                    if (swing || (age >= SwingEnd && age < SwingEnd + .15f))
+                        PaintHorizontalSwing(g, heroX, handX, handY, dir, age);
+                    // The projected blade foreshortens during the crossing of the wrist;
+                    // the lit edge and its wake then resolve along the horizontal plane.
+                    float reach = swing ? Mathf.Lerp(22f, 43f, Ease(.13f, .55f, swingProgress)) : 35f;
+                    float lift = age < SwingAt ? -6f : crossing ? 6f : Mathf.Lerp(-3f, 1f, swingProgress);
+                    PaintBlade(g, handX, handY, dir, reach, lift, vanish, age);
+                }
+                if (impactConfirmed) PaintHorizontalCut(g, slashX, cutY, cutReach, dir, age - SlashAt);
+            }
+''')
+visual=replace(visual, '        private static void PaintBlade(mGraphics g, int x, int y, int dir, float swing, float dissolve, float age)', '''        private static void GripPoint(int x, int feet, int dir, bool custom, int pose, bool walking, float swing, out int atX, out int atY)
+        {
+            // The 16/17/19 pivots are measured on the real Hồng Liên atlas.
+            // Ordinary characters use the same native body progression as the animation.
+            int dx = custom ? walking ? -13 : pose == 16 ? 12 : pose == 17 ? 18 : pose == 19 ? 15 : -13
+                : walking ? 7 : swing < .20f ? 6 : swing < .78f ? 13 : 9;
+            int dy = custom ? walking ? 30 : pose == 16 ? 30 : pose == 17 ? 38 : pose == 19 ? 36 : 30
+                : walking ? 15 : swing < .20f ? 18 : swing < .78f ? 23 : 21;
+            atX = x + dir * dx;
+            atY = feet - dy;
+        }
+
+        private static void PaintHorizontalSwing(mGraphics g, int hero, int grip, int y, int dir, float age)
+        {
+            var brush = new Brush(g);
+            float p = Ease(SwingAt, SwingEnd, age);
+            float a = Ease(SwingAt, SwingAt + .028f, age) * (1f - Ease(SwingEnd, SwingEnd + .15f, age));
+            if (a <= 0f) return;
+            int from = hero - dir * Mathf.RoundToInt(Mathf.Lerp(17f, 4f, p));
+            int tip = grip + dir * Mathf.RoundToInt(Mathf.Lerp(24f, 47f, p));
+            int lead = grip + dir * 11;
+            int turn = Mathf.RoundToInt(Mathf.Sin(p * Mathf.PI) * 3f);
+            brush.setColor(0x775CD5, .24f * a);
+            brush.drawLine(from, y + 5, tip, y, 8f);
+            brush.setColor(0x72DFD8, .48f * a);
+            brush.drawLine(from, y + 5, lead, y + turn, 3f);
+            brush.drawLine(lead, y + turn, tip, y, 3f);
+            brush.setColor(0xF4FFEC, .90f * a);
+            brush.drawLine(grip, y + 1, tip, y + 1, 1.55f);
+            brush.setColor(0xD1CCFF, .48f * a);
+            brush.drawLine(from + dir * 9, y + 8, lead - dir * 4, y + 5);
+        }
+
+        private static void PaintBlade(mGraphics g, int x, int y, int dir, float extended, float lift, float dissolve, float age)''')
+visual=replace(visual, '            float dx = dir * Mathf.Lerp(25f, 37f, swing), dy = Mathf.Lerp(-29f, 7f, swing);','            float dx = dir * extended, dy = lift;')
+visual=between(visual, '        private static void LightningPoint(', '        internal static void PaintDamage(', '''        private static void PaintSlashReflection(mGraphics g, int x, int surface, int half, int dir, float age)
+        {
+            if (age < 0f || age >= .76f) return;
+            var brush = new Brush(g);
+            float fading = 1f - Ease(.14f, .76f, age);
+            int span = Mathf.RoundToInt(half * Mathf.Lerp(.40f, 1f, Ease(0f, .17f, age)));
+            for (int i = 0; i < 3; i++)
+            {
+                int drift = dir * Mathf.RoundToInt(4f * Mathf.Sin(age * 16f + i * 1.5f));
+                int reach = span * (6 - i) / 7;
+                brush.setColor(i == 0 ? 0xB2FCF3 : 0x7D8AC8, fading * (.23f - i * .05f));
+                brush.drawLine(x + drift - reach, surface + 4 + 3 * i,
+                    x + drift + reach, surface + 4 + 3 * i, i == 0 ? 2f : 1f);
+            }
+        }
+
+        private static void PaintHorizontalCut(mGraphics g, int x, int lineY, int half, int dir, float age)
+        {
+            if (age < 0f || age >= 1.04f) return;
+            var brush = new Brush(g);
+            float fading = 1f - Ease(.20f, 1.04f, age);
+            float grow = Ease(0f, .135f, age);
+            // Open through the body on the first frame, then expand toward both sides.
+            // No sprite splitting; core is always level and the ornamental sparks float away.
+            int reach = Mathf.Max(1, Mathf.RoundToInt(half * Mathf.Lerp(.52f, 1f, grow)));
+            const int segments = 8;
+            for (int i = 0; i < segments; i++)
+            {
+                float u = i / (float)segments, v = (i + 1f) / segments;
+                int from = x + dir * Mathf.RoundToInt((u * 2f - 1f) * reach);
+                int to = x + dir * Mathf.RoundToInt((v * 2f - 1f) * reach);
+                float taper = Mathf.Sin((u + v) * .5f * Mathf.PI);
+                float a = fading * (.46f + .54f * taper);
+                int tone = ColorAt(.32f + u * .62f);
+                brush.setColor(0x6343AB, a * .21f);
+                brush.drawLine(from, lineY, to, lineY, 4f + 8f * taper);
+                brush.setColor(tone, a * .76f);
+                brush.drawLine(from, lineY, to, lineY, 1.7f + 2.7f * taper);
+                brush.setColor(0xFFFFE9, a * .96f);
+                brush.drawLine(from, lineY, to, lineY, 1.2f + taper * .60f);
+
+                if (i < 1 || i > 6 || age < .025f) continue;
+                int side = i % 2 == 0 ? -1 : 1;
+                float drift = Ease(.024f, .35f, age);
+                int shift = dir * Mathf.RoundToInt((3f + 7f * taper) * drift);
+                int lift = side * Mathf.RoundToInt((2f + 8f * taper) * drift);
+                int sparkX = to + shift;
+                int sparkY = lineY + lift;
+                int tail = dir * Mathf.RoundToInt((3f + 9f * taper) * drift);
+                brush.setColor(tone, a * .55f * (1f - Ease(.32f, .70f, age)));
+                brush.drawLine(to, lineY, sparkX, sparkY, 1.3f);
+                brush.drawLine(sparkX, sparkY, sparkX + tail, sparkY - side * 2, 1f);
+                brush.setColor(0xF3FEF5, a * .64f);
+                brush.fillRect(sparkX + tail + dir * (2 + i % 3),
+                    sparkY + side * Mathf.RoundToInt(3f + 9f * drift), 2, 1 + i % 2);
+            }
+        }
+
+''')
+
+# The target's paint method determines the frame, flip, and offset; the cut reads
+# the same geometry, with fallback for incomplete stock/mod sprite metadata.
+mob=replace(mob, '\t\tinternal virtual void PaintTeleportSwordBody(mGraphics g, int atX, int atY, int facing)', '''        internal virtual void DescribeTeleportCut(int facing, out int offsetX, out int neckUp, out int half)
+        {
+            if (!changBody)
+            {
+                DescribeEffectCut(getTemplate()?.data, frame, facing, out offsetX, out neckUp, out half);
+                return;
+            }
+            Image changed = SmallImage.HudIcon(smallBody);
+            int sizeY = changed != null ? changed.getHeight() : 18;
+            int sizeX = changed != null ? changed.getWidth() : 18;
+            offsetX = 0;
+            neckUp = 9 + System.Math.Max(3, sizeY * 2 / 3);
+            half = System.Math.Max(5, System.Math.Min(60, sizeX / 2));
+        }
+
+        protected void DescribeEffectCut(EffectData data, int pose, int facing, out int offsetX, out int neckUp, out int half)
+        {
+            offsetX = 0;
+            neckUp = System.Math.Max(8, h * 7 / 10);
+            half = System.Math.Max(6, System.Math.Min(w / 2, 60));
+            if (data?.frame == null || data.imgInfo == null || pose < 0 || pose >= data.frame.Length) return;
+            Frame shape = data.frame[pose];
+            if (shape?.dx == null || shape.dy == null || shape.idImg == null) return;
+            int n = System.Math.Min(shape.idImg.Length, System.Math.Min(shape.dx.Length, shape.dy.Length));
+            int top = int.MaxValue, bottom = int.MinValue, left = int.MaxValue, right = int.MinValue;
+            for (int i = 0; i < n; ++i)
+            {
+                ImageInfo part = data.getImageInfo(shape.idImg[i]);
+                if (part == null || part.w < 2 || part.h < 2) continue;
+                top = System.Math.Min(top, shape.dy[i]);
+                bottom = System.Math.Max(bottom, shape.dy[i] + part.h);
+                left = System.Math.Min(left, shape.dx[i]);
+                right = System.Math.Max(right, shape.dx[i] + part.w);
+            }
+            if (bottom <= top || right <= left) return;
+            // Compact frames are whole-body. Multipart humanoids often have tall
+            // hair or horns: use the bottom of a true near-top head part instead
+            // of a fixed percentage through the eyes. Ignore transparent 1px markers.
+            int height = bottom - top, line = top + height * 41 / 100;
+            int middle = (left + right) / 2, score = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                ImageInfo part = data.getImageInfo(shape.idImg[i]);
+                if (part == null || part.w < 5 || part.h < System.Math.Max(3, height / 6) ||
+                    part.h * 3 > height * 2 || shape.dy[i] - top > height * 14 / 100) continue;
+                int center = shape.dx[i] + part.w / 2;
+                int value = 4 * part.w * part.h / (4 + System.Math.Abs(center - middle));
+                if (value <= score) continue;
+                score = value;
+                line = shape.dy[i] + part.h - System.Math.Max(1, part.h / 14);
+            }
+            line = System.Math.Max(top + 1, System.Math.Min(line, top + height * 72 / 100));
+            int band = System.Math.Max(2, height / 14);
+            int neckL = int.MaxValue, neckR = int.MinValue;
+            for (int i = 0; i < n; ++i)
+            {
+                ImageInfo part = data.getImageInfo(shape.idImg[i]);
+                if (part == null || part.w < 2 || part.h < 2 ||
+                    shape.dy[i] > line + band || shape.dy[i] + part.h < line - band) continue;
+                neckL = System.Math.Min(neckL, shape.dx[i]);
+                neckR = System.Math.Max(neckR, shape.dx[i] + part.w);
+            }
+            if (neckR <= neckL) { neckL = left; neckR = right; }
+            offsetX = System.Math.Max(-32, System.Math.Min(32, facing * (neckL + neckR) / 2));
+            neckUp = System.Math.Max(4, GameCanvas.transY - line);
+            half = System.Math.Max(5, System.Math.Min(60, (neckR - neckL) / 2));
+        }
+
+\t\tinternal virtual void PaintTeleportSwordBody(mGraphics g, int atX, int atY, int facing)''')
+actors=replace(actors, '        internal override void PaintTeleportSwordBody(mGraphics graphics, int atX, int atY, int facing)', '''        internal override void DescribeTeleportCut(int facing, out int offsetX, out int neckUp, out int half)
+        {
+            if (outfit == null)
+            {
+                DescribeEffectCut(getTemplate()?.data, 0, facing, out offsetX, out neckUp, out half);
+                return;
+            }
+            // Humanoid bosses are assembled from separate head/body sprites.
+            // Put the line near their seam, rather than one fixed y for every boss head.
+            offsetX = 0;
+            neckUp = 22;
+            half = 14;
+            int[][] pose = Char.CharInfo?[0];
+            Part[] parts = GameScr.parts;
+            if (pose == null || parts == null || outfit.head < 0 || outfit.head >= parts.Length ||
+                outfit.body < 0 || outfit.body >= parts.Length) return;
+            PartImage[] heads = parts[outfit.head]?.pi, torso = parts[outfit.body]?.pi;
+            if (heads == null || torso == null || pose[0][0] >= heads.Length || pose[2][0] >= torso.Length) return;
+            PartImage headPart = heads[pose[0][0]], bodyPart = torso[pose[2][0]];
+            if (headPart == null || bodyPart == null) return;
+            Image head = SmallImage.HudIcon(headPart.id), body = SmallImage.HudIcon(bodyPart.id);
+            int headH = head != null ? head.getHeight() : 20;
+            int bodyW = body != null ? body.getWidth() : 26;
+            int headTop = -pose[0][2] + headPart.dy, shoulder = -pose[2][2] + bodyPart.dy;
+            neckUp = Mathf.Clamp(-Mathf.RoundToInt((headTop + headH * .88f + shoulder) * .5f), 7, 68);
+            offsetX = Mathf.Clamp(facing * (pose[2][1] + bodyPart.dx + bodyW / 2), -16, 16);
+            half = Mathf.Clamp(bodyW / 2, 6, 60);
+        }
+
+        internal override void PaintTeleportSwordBody(mGraphics graphics, int atX, int atY, int facing)''')
+
+for name, code in (("LocalTeleportSwordVisual.cs",visual),("Mob.cs",mob),("LocalWorldActors.cs",actors)):
+    p=root/name
+    raw, crlf, bom=baseline[p]
+    data=code.replace("\n","\r\n").encode() if crlf else code.encode()
+    p.write_bytes((b"\xef\xbb\xbf" if bom else b"")+data)
+print("NRO #20: visual-only horizontal swing, sprite-bound delayed neck-height cut and water reflection")
+PY_NRO_HORIZONTAL_SWORD
+
+
+# Flat Capsule picker: one native horizontal row, one canonical destination per map ID.
+python3 - <<'PY_NRO_FLAT_CAPSULE'
+from pathlib import Path
+p=Path("Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs")
+raw=p.read_bytes()
+eol="\r\n" if b"\r\n" in raw else "\n"
+s=raw.decode("utf-8").replace("\r\n","\n")
+def replace(a,b):
+ global s
+ if s.count(a)!=1: raise SystemExit("Flat Capsule: missing/ambiguous anchor: "+a[:70])
+ s=s.replace(a,b,1)
+def between(a,b,new):
+ if s.count(a)!=1 or s.count(b)!=1:raise SystemExit("Flat Capsule: section mismatch: "+a[:70])
+ old=s[s.index(a):s.index(b,s.index(a))]
+ replace(old,new)
+between('        private static readonly string[] CapsuleGroupNames','        internal static void OpenCapsule(Item ticket)', '''        private const int CapsuleArena = 9, CapsuleSnake = 10, CapsuleMountain = 11, CapsuleShip = 12;
+        private const int CapsuleTreasure = 13, CapsulePotaufeu = 14, CapsuleYardart = 15, CapsuleAncient = 16;
+        private const int CapsuleMyth = 17, CapsuleShadow = 18, CapsuleStars = 19, CapsuleCelestial = 20;
+        private static readonly string[] CapsuleGroupNames =
+        {
+            "Trái Đất", "Namếc", "Xayda", "Nơi khác", "Fide", "Tương Lai", "Cold", "Doanh Trại", "Khí Ga",
+            "Võ đài", "Đường Rắn Độc", "Ngũ Hành Sơn", "Phi thuyền", "Kho Báu", "Potaufeu",
+            "Yardart", "Xayda cổ", "Miền thần thoại", "Miền bóng tối", "Hành tinh xa", "Thiên Tử"
+        };
+        private static Dictionary<int, int> capsuleRegions;
+        private static LocalWorldCatalog.Map[] capsuleSource;
+        private static OfflineDungeons capsuleRouteSource;
+        private static List<LocalWorldCatalog.Map>[] capsuleStops;
+        private static Dictionary<int, string> capsuleNames;
+
+''')
+between('        private static void ShowCapsuleGroups(Item ticket, int page)','        private static System.Collections.Generic.Dictionary<int, int> BuildCapsuleRegions', '''        private static void ShowCapsuleGroups(Item ticket, int focusGroup)
+        {
+            GameCanvas.menu.showMenu=false;
+            if (!economy.Carries(ticket) || Flying || WaitingForRevive) return;
+            IndexCapsuleStops();
+            var list = new MyVector();
+            int focus = 0;
+            for (int i = 0; i < CapsuleGroupNames.Length; i++)
+            {
+                int group = i;
+                bool course = group == CapsuleCamp || group == CapsuleGas;
+                if (!course && capsuleStops[group].Count == 0) continue;
+                if (group == focusGroup) focus = list.size();
+                list.addElement(new Command(CapsuleGroupNames[group], () => CapsuleRegionPage(ticket, group, 0)));
+            }
+            list.addElement(new Command("Hủy", () => GameCanvas.menu.showMenu=false));
+            // Menu.startAt() uses 60-unit touch buttons and native horizontal swiping.
+            // Its pos argument is ignored; restore the region after returning from its list.
+            GameCanvas.menu.startAt(list, 0);
+            if (focus != 0)
+            {
+                int offset = GameCanvas.menu.menuX + focus * GameCanvas.menu.menuW
+                    + GameCanvas.menu.menuW / 2 - GameCanvas.w / 2;
+                Menu.cmx = Menu.cmtoX = Mathf.Clamp(offset, 0, Menu.cmxLim);
+                if (GameCanvas.menu.menuSelectedItem >= 0) GameCanvas.menu.menuSelectedItem = focus;
+            }
+        }
+
+        private static void IndexCapsuleStops()
+        {
+            var maps = LocalWorldCatalog.Maps;
+            if (capsuleStops != null && ReferenceEquals(maps, capsuleSource) && ReferenceEquals(dungeons, capsuleRouteSource)) return;
+            var regions = BuildCapsuleRegions(maps);
+            // These routes were public flight stops before; change their menus, not their entry rules.
+            AddCapsuleCourseRegion(regions, 2, CapsuleTreasure);
+            AddCapsuleCourseRegion(regions, 4, CapsuleSnake);
+            AddCapsuleCourseRegion(regions, 5, CapsuleArena);
+            AddCapsuleCourseRegion(regions, 6, CapsuleShip);
+            AddCapsuleCourseRegion(regions, 7, CapsuleMountain);
+            AddCapsuleCourseRegion(regions, 8, CapsulePotaufeu);
+
+            var seen = new HashSet<int>();
+            var buckets = new List<LocalWorldCatalog.Map>[CapsuleGroupNames.Length];
+            var captions = new Dictionary<int, string>();
+            for (int i = 0; i < buckets.Length; i++) buckets[i] = new List<LocalWorldCatalog.Map>();
+            foreach (var map in maps)
+            {
+                // Match LocalWorldCatalog.FindMap: the first VALID record wins. Never dedupe by name.
+                if (!ValidFlightMap(map) || !seen.Add(map.id) || dungeons.IsCapsuleCourseMap(map.id)) continue;
+                int group = FlightGroup(map, regions);
+                buckets[group].Add(map);
+            }
+            for (int i = 0; i < buckets.Length; i++)
+            {
+                var stops = buckets[i];
+                stops.Sort((a,b) => (i == CapsuleOther && a.id == 84 ? -1 : a.id)
+                    .CompareTo(i == CapsuleOther && b.id == 84 ? -1 : b.id));
+                var counts = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var m in stops)
+                {
+                    string key = (m.name ?? "").Trim();
+                    counts.TryGetValue(key, out int count);
+                    counts[key] = count + 1;
+                }
+                var indices = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var m in stops)
+                {
+                    string key = (m.name ?? "").Trim();
+                    indices.TryGetValue(key, out int index);
+                    indices[key] = ++index;
+                    captions.Add(m.id, key.Length == 0 ? "Map " + m.id : counts[key] == 1 ? key : key + " · " + index);
+                }
+            }
+            capsuleStops = buckets;
+            capsuleNames = captions;
+            capsuleSource = maps;
+            capsuleRouteSource = dungeons;
+        }
+
+        private static void AddCapsuleCourseRegion(Dictionary<int,int> groups, int routeId, int group)
+        {
+            var route = dungeons.CapsuleRoute(routeId);
+            if (route == null) return;
+            foreach (int id in route.maps) if (!groups.ContainsKey(id)) groups.Add(id, group);
+        }
+
+        private static int FlightGroup(LocalWorldCatalog.Map m, Dictionary<int,int> groups)
+        {
+            if (groups.TryGetValue(m.id, out int group)) return group;
+            // Identical names on separate map IDs are kept, including alternate arena/ship entrances.
+            switch (m.id)
+            {
+                case 51: case 52: case 112: case 113: case 145: return CapsuleArena;
+                case 127: return CapsuleShip;
+                case 48: case 49: case 50: case 111: return 0;
+                case 164: return 1;
+                case 168: case 169: case 170: case 171: return CapsuleShadow;
+                case 173: case 174: return CapsuleCelestial;
+            }
+            if (m.id >= 85 && m.id <= 91) return CapsuleStars; // M-2 through Tigere in this catalog
+            if (m.id >= 0 && m.id <= 44 && m.planet >= 0 && m.planet <= 2) return m.planet;
+            return CapsuleOther; // Includes newly added world maps even without a named area.
+        }
+
+''')
+replace('        private static Dictionary<int, int> capsuleRegions;\n','')
+replace('''            foreach (var map in maps)
+                if (map != null && map.planet == 2 && map.kind == 0 && ValidFlightMap(map))
+                    walkable[map.id] = map;''','''            var seen = new HashSet<int>();
+            foreach (var map in maps)
+                if (ValidFlightMap(map) && seen.Add(map.id) && map.planet == 2 && map.kind == 0)
+                    walkable.Add(map.id, map);''')
+replace('            return regions;\n        }\n\n        private static void AddCapsuleRegion','''            AddCapsuleRegion(walkable, regions, 131, CapsuleYardart);
+            AddCapsuleRegion(walkable, regions, 160, CapsuleAncient);
+            AddCapsuleRegion(walkable, regions, 165, CapsuleMyth);
+            return regions;
+        }
+
+        private static void AddCapsuleRegion''')
+a=s.index('        private static void CapsuleRegionPage(')
+b=s.index('        private static void BeginFlight(',a)
+section=s[a:b]; old=section
+for x,y in [
+('int group, int groupPage, int start)','int group, int start)'),
+('ticket, group, groupPage,','ticket, group,'),
+('ticket, course, group, groupPage,','ticket, course, group,'),
+('ShowCapsuleGroups(ticket, groupPage)','ShowCapsuleGroups(ticket, group)'),
+('''            var maps = Array.FindAll(LocalWorldCatalog.Maps, m => ValidFlightMap(m) && m.id != TileMap.mapID
+                && !dungeons.IsCapsuleCourseMap(m.id) && FlightGroup(m.id) == group);
+            Array.Sort(maps, (left, right) => (group == CapsuleOther && left.id == 84 ? -1 : left.id)
+                .CompareTo(group == CapsuleOther && right.id == 84 ? -1 : right.id));''','''            var maps = capsuleStops[group].FindAll(m => m.id != TileMap.mapID);'''),
+('maps.Length','maps.Count'),
+('course.maps.Count','course.maps.Length'),
+('new Command(dest.name,','new Command(capsuleNames[dest.id],'),
+('new Command(map.name,','new Command("Ải " + number + ": " + map.name,'),
+('''new Command("Trước", () => CapsuleRegionPage(ticket, group, start - page))''','''new Command("Trước", () => CapsuleRegionPage(ticket, group, Mathf.Max(0, start - page)))'''),
+('''new Command("Trước", () => CapsuleCoursePage(ticket, course, group, start - page))''','''new Command("Trước", () => CapsuleCoursePage(ticket, course, group, Mathf.Max(0, start - page)))''')
+]:
+ if x not in section: raise SystemExit("Flat Capsule destination changed: "+x)
+ section=section.replace(x,y)
+replace(old,section)
+if 'Thêm vùng' in s or 'CapsuleGroupPages' in s or 'groupPage' in section:raise SystemExit("Legacy Capsule navigation leaked")
+p.write_bytes(s.replace("\n",eol).encode("utf-8"))
+print("Flat Capsule: native swipe root, grouped catalog IDs, dungeon entry rules unchanged")
+PY_NRO_FLAT_CAPSULE
+
+
+
+# NRO #20 cinematic refit, applied after the existing horizontal-sword phase. Visuals only.
+python3 - <<'PY_NRO_SWORD_CINEMATIC_REFIT'
+from pathlib import Path
+import hashlib,base64
+p=Path("Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs")
+a=Path("Assets/Resources/BundledGameData/NroSwordCinematic.png")
+raw=p.read_bytes()
+s=raw.decode("utf-8-sig").replace("\r\n","\n")
+png=base64.b64decode('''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''')
+assert hashlib.sha256(png).hexdigest()=="941e9fb9b2e3202f5a0f68f782b3bc340ea204cfab68ef6231360efcceefa074", "Invalid sword atlas"
+meta="""fileFormatVersion: 2
+guid: 941a921a5f438ef190b9c033f5476982
+TextureImporter:
+  serializedVersion: 12
+  mipmaps:
+    enableMipMap: 0
+  isReadable: 0
+  alphaIsTransparency: 1
+  nPOTScale: 0
+  maxTextureSize: 512
+  textureSettings:
+    serializedVersion: 2
+    filterMode: 1
+    wrapU: 1
+    wrapV: 1
+  externalObjects: {}
+""".encode()
+outputs=((a,png),(a.with_suffix(".png.meta"),meta))
+if "static void DrawJian(" in s:
+    if any(not path.is_file() or path.read_bytes()!=data for path,data in outputs): raise SystemExit("NRO recut output is incomplete")
+    print("NRO #20 cinematic refit already applied");raise SystemExit(0)
+def once(old,new):
+    global s
+    if s.count(old)!=1: raise SystemExit("NRO #20 unexpected source anchor: "+old[:90])
+    s=s.replace(old,new,1)
+def sub(first,last,new):
+    global s
+    if s.count(first)!=1 or s.count(last)!=1: raise SystemExit("NRO #20 unexpected source range: "+first)
+    x=s.index(first); y=s.index(last,x); s=s[:x]+new+s[y:]
+sub('        private static readonly int[] Pearl', '        private static Texture2D seaAtlas', '''        private static Texture2D jian;
+        private static bool artRead;
+''')
+once('            if (!seaLoaded) { seaLoaded = true; seaAtlas = LoadPng("TeleportSwordSea"); }','''            if (!seaLoaded) { seaLoaded = true; seaAtlas = LoadPng("TeleportSwordSea"); }
+            if (!artRead) { artRead = true; jian = Resources.Load<Texture2D>("BundledGameData/NroSwordCinematic"); }''')
+once('Mathf.Clamp(Mathf.RoundToInt(w * .078f), 18, 36) + Mathf.Clamp(bodyHalf - 17, 0, 12)', 'Mathf.Clamp(Mathf.RoundToInt(w * .105f), 25, 46) + Mathf.Clamp(bodyHalf - 15, 0, 10)')
+once('Mathf.Clamp(bodyHalf + 26, 34, 84)', 'Mathf.Clamp(bodyHalf + 19, 28, 68)')
+once('''                if (impactConfirmed) PaintSlashReflection(g, slashX, surface, cutReach, dir, age - SlashAt);''','''                float afterHit = impactConfirmed ? age - SlashAt : -1f;
+                if (afterHit >= .045f && afterHit < .68f)
+                {
+                    float rippleGlow = Ease(.045f, .15f, afterHit) * (1f - Ease(.18f, .68f, afterHit));
+                    Ribbon(g, 3, slashX, surface + 3f, cutReach * 1.78f, 6f, .5f, 1, 0f, rippleGlow * .38f);
+                }''')
+once('''                PaintPuddle(g, foeX, surface, age);''','''                float lean = BodyLean(age);
+                float twitch = afterHit > 0f && afterHit < .29f ?
+                    Mathf.Sin(Mathf.PI * afterHit / .29f) * (1f - afterHit / .29f) : 0f;
+                int recoil = dir * Mathf.RoundToInt(5f * twitch);
+                PaintPuddle(g, foeX + recoil, surface, age);''')
+fixed='''                    PaintCaster(g, player, heroX, heroY, dir, pose, atlasPose, crossing ? step : -1);'''
+if s.count(fixed)!=2: raise SystemExit("NRO #20 actor layer changed")
+s=s.replace(fixed,'''                    PaintLeaningCaster(g, player, heroX, heroY, dir, pose, atlasPose, crossing ? step : -1, lean);''')
+once('target.PaintTeleportSwordBody(g, foeX, surface, -dir);','target.PaintTeleportSwordBody(g, foeX + recoil, surface, -dir);')
+sub('                    bool custom = HongLien.Worn(player) && lienAtlas != null;', '            if (age >= RestoreStart)', '''                    bool custom = HongLien.Worn(player) && lienAtlas != null;
+                    GripPoint(heroX, heroY, dir, custom, atlasPose, crossing, swingProgress, out int handX, out int handY);
+                    // Rotating around the feet also rotates the grip. The blade stays locked to the fist.
+                    float phi = lean * dir * Mathf.PI / 180f;
+                    float dx = handX - heroX, dy = handY - heroY;
+                    handX = heroX + Mathf.RoundToInt(dx * Mathf.Cos(phi) - dy * Mathf.Sin(phi));
+                    handY = heroY + Mathf.RoundToInt(dx * Mathf.Sin(phi) + dy * Mathf.Cos(phi));
+                    float aim = age < SwingAt ? Mathf.Lerp(.72f, -.65f, Ease(Appear + .04f, SwingAt, age)) :
+                        Mathf.Lerp(-.65f, 1f, Ease(.035f, .56f, swingProgress));
+                    if (crossing) aim = .79f;
+                    float lift = crossing ? 13f : age < SwingAt ? -13f : Mathf.Lerp(-8f, 5f, Ease(.17f, .87f, swingProgress));
+                    float vanish = Ease(WalkAt - .10f, BladeGone, age);
+                    float wake = Ease(SwingAt + .023f, SwingAt + .080f, age) * (1f - Ease(SwingAt + .11f, SwingEnd + .21f, age));
+                    if (wake > .005f)
+                    {
+                        int tip = handX + dir * 45;
+                        Ribbon(g, 1, (heroX + tip) * .5f, handY + 3f,
+                            Mathf.Max(14f, Mathf.Abs(tip - heroX) + 22f), 21f, .5f, dir, 0f, wake * .91f);
+                    }
+                    DrawJian(g, handX, handY, dir, aim, lift, vanish);
+                }
+                if (afterHit >= 0f) PaintLightningCut(g, slashX, cutY, cutReach, dir, afterHit);
+            }
+''')
+sub('        private static void PaintHorizontalSwing(','        private static float Ease(','''        private static float BodyLean(float age) =>
+            -5f * Ease(Appear, SwingAt, age) * (1f - Ease(SwingAt, SwingAt + .075f, age))
+            + 8f * Ease(SwingAt + .020f, SwingAt + .115f, age) * (1f - Ease(SwingEnd - .02f, WalkAt, age));
+
+        private static void PaintLeaningCaster(mGraphics g, Char p, int x, int y, int dir, int pose, int atlasPose, int step, float lean)
+        {
+            Matrix4x4 prior = GUI.matrix;
+            try
+            {
+                int z = mGraphics.zoomLevel;
+                if (Mathf.Abs(lean) > .08f)
+                    GUIUtility.RotateAroundPivot(dir * lean, new Vector2((x + g.getTranslateX()) * z, (y + g.getTranslateY()) * z));
+                PaintCaster(g, p, x, y, dir, pose, atlasPose, step);
+            }
+            finally { GUI.matrix = prior; }
+        }
+
+        private static void Ribbon(mGraphics g, int row, float x, float y, float width, float height, float pivot, int dir, float tilt, float alpha)
+        {
+            if (jian == null || alpha <= .003f) return;
+            int z = mGraphics.zoomLevel;
+            float px = (x + g.getTranslateX()) * z, py = (y + g.getTranslateY()) * z;
+            Matrix4x4 before = GUI.matrix;
+            try
+            {
+                Vector2 grip = new Vector2(px, py);
+                if (dir < 0) GUIUtility.ScaleAroundPivot(new Vector2(-1f, 1f), grip);
+                if (Mathf.Abs(tilt) > .08f) GUIUtility.RotateAroundPivot(tilt, grip);
+                AtlasFrame(jian, row, 1, 4, new Rect(px - width * z * pivot, py - height * z * .5f, width * z, height * z), alpha);
+            }
+            finally { GUI.matrix = before; }
+        }
+
+        private static void DrawJian(mGraphics g, int x, int y, int dir, float aim, float lift, float dissolve)
+        {
+            float alpha = 1f - dissolve;
+            if (alpha < .015f) return;
+            int facing = aim < 0f ? -dir : dir;
+            float width = 62f * (.29f + .71f * Mathf.Abs(aim)) * (1f - dissolve * .51f);
+            if (jian != null)
+            {
+                Ribbon(g, 0, x, y, width, 11f * (1f - dissolve * .45f), .203125f, facing, lift, alpha);
+                return;
+            }
+            var pen = new Brush(g);
+            int reach = Mathf.RoundToInt(width * .77f);
+            int endY = y + Mathf.RoundToInt(width * .66f * Mathf.Sin(lift * Mathf.PI / 180f));
+            pen.setColor(0x8CBABF, alpha * .81f);
+            pen.drawLine(x, y, x + facing * reach, endY, 2.2f);
+            pen.setColor(0xFFFFED, alpha);
+            pen.drawLine(x,y-1,x+facing*reach,endY,.8f);
+        }
+
+''')
+sub('        private static int ColorAt(', '        internal static void PaintDamage(','''        private static void PaintLightningCut(mGraphics g, int x, int y, int half, int facing, float age)
+        {
+            if (age < 0f || age >= .78f) return;
+            float reach = half * Mathf.Lerp(.52f, 1f, Ease(0f, .10f, age));
+            float fading = 1f - Ease(.105f, .78f, age);
+            float burst = (1f - Ease(.105f, .37f, age)) * (.83f + .17f * Mathf.Cos(age * 63f));
+            float flicker = Mathf.FloorToInt(age * 31f);
+            var brush = new Brush(g);
+            // The reference uses a compact blue-white ignition with warmer specks.
+            // The surviving light is a thin crack, not a uniform band across the body.
+            if (burst > .02f)
+                Ribbon(g, 2, x, y, 30f + 9f * burst, 20f + 10f * burst, .5f, 1, 0f, burst * .94f);
+            const int steps = 10;
+            int px = x - Mathf.RoundToInt(reach) * facing, py = y;
+            for (int i = 1; i <= steps; ++i)
+            {
+                float u = i / (float)steps;
+                float taper = Mathf.Sin(Mathf.PI * (i - .5f) / steps);
+                int qx = x + facing * Mathf.RoundToInt((u * 2f - 1f) * reach);
+                int qy = y + (i == 5 || i == steps ? 0 : Mathf.RoundToInt(Mathf.Sin(i * 4.47f + flicker * 1.2f) * (1f + burst)));
+                float alpha = fading * (.17f + .83f * taper);
+                brush.setColor(0x397BE5, alpha * (.14f + .31f * burst));
+                brush.drawLine(px, py, qx, qy, 1.7f + 2.9f * burst * taper);
+                brush.setColor(i % 3 == 0 ? 0x98C8FF : 0xC0F5FF, alpha * .79f);
+                brush.drawLine(px, py, qx, qy, .70f + .70f * burst * taper);
+                if (i >= 3 && i <= 7 && burst > .03f)
+                {
+                    brush.setColor(0xF6FFFF, alpha * .83f * burst);
+                    brush.drawLine(px, py, qx, qy, .68f + .58f * taper);
+                }
+                px = qx; py = qy;
+            }
+            float reachArc = Ease(.008f, .095f, age);
+            if (burst < .025f || reachArc <= .015f) return;
+            for (int i = 0; i < 6; ++i)
+            {
+                int side = i % 2 == 0 ? -1 : 1;
+                float beat = .82f + .18f * Mathf.Cos(2.2f * i + flicker);
+                int from = x + facing * Mathf.RoundToInt(reach * (i - 2.5f) * .215f);
+                int twist = ((i * 13) % 8 - 3) * facing;
+                int aX = from + Mathf.RoundToInt((3 + twist) * reachArc);
+                int aY = y + side * Mathf.RoundToInt((3f + i % 3) * reachArc);
+                int bX = aX + Mathf.RoundToInt((twist - 2) * reachArc);
+                int bY = aY + side * Mathf.RoundToInt((5 + i % 2 * 4) * reachArc * beat);
+                int endX = bX + Mathf.RoundToInt((7 - i * 2 + twist) * reachArc);
+                int endY = bY + side * Mathf.RoundToInt((6 + i % 3 * 2) * reachArc);
+                brush.setColor(0x577BFF, burst * .41f * beat);
+                brush.drawLine(from,y,aX,aY,2.1f); brush.drawLine(aX,aY,bX,bY,1.8f); brush.drawLine(bX,bY,endX,endY,1.35f);
+                brush.setColor(0x98EDFF, burst * .84f * beat);
+                brush.drawLine(from,y,aX,aY,.93f); brush.drawLine(aX,aY,bX,bY,.75f); brush.drawLine(bX,bY,endX,endY,.55f);
+                brush.setColor(0xA3C0F9, burst * .56f);
+                brush.drawLine(bX,bY,bX+(4-i)*facing,bY+side*(5+i%3),.58f);
+                if (i % 2 == 1)
+                {
+                    int sx=endX + facing * (5 + i), sy=endY - side * (3 + i % 2);
+                    brush.setColor(0xF5C46B, burst * .86f);
+                    brush.drawLine(sx,sy,sx + facing * 5,sy - side * 3,1.05f);
+                    brush.setColor(0xFFF3B6, burst * .75f);
+                    brush.fillRect(sx + facing * 8, sy + side, 1, 1);
+                }
+            }
+        }
+
+''')
+for path,data in outputs:
+    if path.exists() and path.read_bytes()!=data: raise SystemExit("NRO #20 refuses to overwrite "+str(path))
+for path,data in outputs:
+    if not path.exists(): path.write_bytes(data)
+p.write_bytes((b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"")+
+    (s.replace("\n","\r\n") if b"\r\n" in raw else s).encode())
+print("NRO #20 native jian sweep and reference-inspired cyan branches prepared")
+PY_NRO_SWORD_CINEMATIC_REFIT
+
+
+# NRO #20 lightning-only revision: wider electrical cut, sharper filament and 12 branch bolts.
+# All visual coordinates are consumed by the renderer only. Apply after the cinematic polish.
+python3 - <<'PY_NRO_WIDE_LIGHTNING'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs')
+raw=p.read_bytes()
+s=raw.decode('utf-8-sig').replace('\r\n','\n')
+if 'const int bolts = 12;' in s:
+    print('NRO widened lightning already applied'); raise SystemExit(0)
+old='''            int cutReach = Mathf.Min(Mathf.Clamp(bodyHalf + 19, 28, 68),
+                Mathf.Max(1, Mathf.Min(slashX - left, left + w - slashX) - 6));'''
+new='''            // Graphic reach only: roughly half of the viewport at full extension.
+            // Keep even the branching tips inside the picture at narrow aspect ratios.
+            int cutReach = Mathf.Min(Mathf.Max(28, Mathf.RoundToInt(w * .252f)),
+                Mathf.Max(1, Mathf.Min(slashX - left, left + w - slashX) - 14));'''
+if s.count(old)!=1: raise SystemExit('NRO wide lightning: expected cinematic geometry anchor')
+s=s.replace(old,new,1)
+start='        private static void PaintLightningCut('
+end='        internal static void PaintDamage('
+if s.count(start)!=1 or s.count(end)!=1: raise SystemExit('NRO wide lightning: expected cinematic effect section')
+x=s.index(start); y=s.index(end,x)
+s=s[:x]+'''        private static void PaintLightningCut(mGraphics g, int x, int y, int half, int facing, float age)
+        {
+            if (age < 0f || age >= .78f) return;
+            float reach = half * Mathf.Lerp(.52f, 1f, Ease(0f, .102f, age));
+            float fading = 1f - Ease(.105f, .78f, age);
+            float current = (1f - Ease(.115f, .39f, age)) * (.90f + .10f * Mathf.Cos(age * 57f));
+            float bloom = 1f - Ease(.060f, .245f, age);
+            int flicker = Mathf.FloorToInt(age * 29f);
+            var brush = new Brush(g);
+            // The reference has a tiny, brilliant blue-white spark at contact. Keep
+            // bloom local and brief so the longer filament and individual forks read cleanly.
+            if (bloom > .025f)
+                Ribbon(g, 2, x, y, 32f + 12f * bloom, 18f + 8f * bloom, .5f, 1, 0f, bloom * .83f);
+
+            const int steps = 16;
+            int px = x - Mathf.RoundToInt(reach) * facing, py = y;
+            for (int i = 1; i <= steps; ++i)
+            {
+                float u = i / (float)steps;
+                float taper = Mathf.Sin(Mathf.PI * (i - .5f) / steps);
+                int qx = x + facing * Mathf.RoundToInt((u * 2f - 1f) * reach);
+                float jitter = Mathf.Sin(i * 4.21f + flicker * 1.15f) * (1f + 1.5f * current);
+                int qy = i == steps / 2 || i == steps ? y : y + Mathf.RoundToInt(jitter);
+                float alpha = fading * (.25f + .75f * taper);
+                brush.setColor(0x347DF0, alpha * (.15f + .24f * current));
+                brush.drawLine(px, py, qx, qy, 2.2f + 3f * current * taper);
+                brush.setColor(i % 4 == 1 ? 0xA1DBFF : 0xE9FFFF, alpha * (.73f + .25f * current));
+                brush.drawLine(px, py, qx, qy, .78f + (1.16f + .38f * current) * taper);
+                px = qx; py = qy;
+            }
+
+            float growth = Ease(.008f, .098f, age);
+            if (current < .025f || growth <= .015f) return;
+            int left = -g.getTranslateX(), top = -g.getTranslateY();
+            int right = left + GameCanvas.w - 2, bottom = top + GameCanvas.h - 2;
+            const int bolts = 12;
+            for (int i = 0; i < bolts; ++i)
+            {
+                int side = i % 2 == 0 ? -1 : 1;
+                float align = (i - (bolts - 1) * .5f) / ((bolts - 1) * .5f);
+                float density = 1f - Mathf.Abs(align);
+                float flick = .82f + .18f * Mathf.Cos(i * 2.41f + flicker);
+                int root = x + facing * Mathf.RoundToInt(reach * align * .78f);
+                int travel = (align < 0f ? -1 : 1) * facing;
+                int hinge = ((i * 11 + flicker) % 9 - 4);
+                int branchY = Mathf.Clamp(y + side * Mathf.RoundToInt((4f + i % 3 * 1.4f) * growth), top + 2, bottom);
+                int branchX = Mathf.Clamp(root + travel * Mathf.RoundToInt((3f + i % 4 * 2f) * growth), left + 2, right);
+                int midX = Mathf.Clamp(branchX + travel * Mathf.RoundToInt((7f + hinge * .9f) * growth), left + 2, right);
+                int midY = Mathf.Clamp(branchY + side * Mathf.RoundToInt((6f + density * 4f + i % 3 * 1.2f) * growth * flick), top + 2, bottom);
+                int tipX = Mathf.Clamp(midX + travel * Mathf.RoundToInt((9f + i % 3 * 2f) * growth), left + 2, right);
+                int tipY = Mathf.Clamp(midY + side * Mathf.RoundToInt((4f + density * 6f + i % 2 * 2f) * growth), top + 2, bottom);
+                float a = current * (.57f + .43f * density) * flick;
+                if (i >= 3 && i <= 8)
+                {
+                    brush.setColor(0x5588FF, a * .42f);
+                    brush.drawLine(root, y, branchX, branchY, 2.65f);
+                    brush.drawLine(branchX, branchY, midX, midY, 1.85f);
+                }
+                brush.setColor(0x9FE8FF, a * .93f);
+                brush.drawLine(root, y, branchX, branchY, 1.30f);
+                brush.setColor(0xA4F5FF, a * .88f);
+                brush.drawLine(branchX, branchY, midX, midY, 1.04f);
+                brush.drawLine(midX, midY, tipX, tipY, .74f);
+
+                if (i % 3 != 0)
+                {
+                    int forkX = Mathf.Clamp(midX - travel * (4 + i % 3 * 2), left + 2, right);
+                    int forkY = Mathf.Clamp(midY + side * (8 + i % 4), top + 2, bottom);
+                    brush.setColor(0x8AB9FE, a * .64f);
+                    brush.drawLine(midX, midY, forkX, forkY, .70f);
+                }
+                if (i == 2 || i == 7 || i == 10)
+                {
+                    int sx = Mathf.Clamp(tipX + travel * 4, left + 2, right);
+                    int sy = Mathf.Clamp(tipY - side * 5, top + 2, bottom);
+                    brush.setColor(0xF5C46B, a * .93f);
+                    brush.drawLine(sx, sy, Mathf.Clamp(sx + travel * 6, left + 2, right),
+                        Mathf.Clamp(sy - side * 3, top + 2, bottom), 1.10f);
+                    brush.setColor(0xFFF3B6, a * .79f);
+                    brush.fillRect(Mathf.Clamp(sx + travel * 10, left + 2, right), sy + side, 1, 1);
+                }
+            }
+        }
+
+'''+s[y:]
+p.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+(s.replace('\n','\r\n') if b'\r\n' in raw else s).encode())
+print('NRO #20 native widened neck-height lightning and 12 separated bolt roots')
+PY_NRO_WIDE_LIGHTNING
+
+
+# NRO #20 color-only delta. Preserve the widened cyan channel; add six gold and six scarlet forks.
+# Needs the previous wide-lightning phase. No changes to skills, attacks, movement, save or world logic.
+python3 - <<'PY_NRO_LIGHTNING_COLOR_FORKS'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs')
+raw=p.read_bytes()
+s=raw.decode('utf-8-sig').replace('\r\n','\n')
+if '        private static void PaintChromaticForks(' in s:
+    print('NRO chromatic lightning already applied'); raise SystemExit(0)
+if s.count('            const int bolts = 12;')!=1: raise SystemExit('NRO chromatic lightning requires the 12-root widened phase')
+a=s.index('        private static void PaintLightningCut(')
+b=s.index('        internal static void PaintDamage(',a)
+old=s[a:b]
+anchor='''            }
+        }
+
+'''
+if not old.endswith(anchor): raise SystemExit('NRO chromatic lightning: unexpected render endpoint')
+stub='''            }
+            PaintChromaticForks(g, x, y, reach, facing, age, flicker, growth, left, top, right, bottom);
+        }
+
+        private static void PaintChromaticForks(mGraphics g, int x, int y, float reach, int facing,
+            float age, int flicker, float growth, int left, int top, int right, int bottom)
+        {
+            // Gold and warm scarlet are separate current paths, not a tint on the blue
+            // or fill on the actors. They interleave across opposite sides of the cut.
+            float gold = Ease(.023f, .082f, age) * (1f - Ease(.18f, .43f, age));
+            float red = Ease(.037f, .102f, age) * (1f - Ease(.20f, .46f, age));
+            if (gold <= .018f && red <= .018f) return;
+            var brush = new Brush(g);
+            const int coloredRoots = 6;
+            for (int i = 0; i < coloredRoots; ++i)
+            {
+                for (int band = 0; band < 2; ++band)
+                {
+                    bool warm = band == 0;
+                    float active = warm ? gold : red;
+                    if (active <= .018f) continue;
+                    int side = (i + band) % 2 == 0 ? -1 : 1;
+                    float u = (i - 2.5f) * .25f + (warm ? -.045f : .082f);
+                    float center = 1f - Mathf.Abs(u);
+                    int along = (u < 0f ? -1 : 1) * facing;
+                    float flash = .85f + .15f * Mathf.Cos(i * 2.8f + flicker * .69f + band * 1.37f);
+                    float alpha = active * (.74f + .26f * center) * flash;
+                    int root = x + facing * Mathf.RoundToInt(reach * u);
+                    int strike = Mathf.RoundToInt((6f + i % 3 + band * 2f) * growth);
+                    int ax = Mathf.Clamp(root + along * strike, left + 2, right);
+                    int ay = Mathf.Clamp(y + side * Mathf.RoundToInt((7f + center * 3f) * growth), top + 2, bottom);
+                    // A reverse elbow, then an outward zigzag. The short secondary fork exits the elbow.
+                    int bx = Mathf.Clamp(ax - along * (4 + (i + band) % 3 * 2), left + 2, right);
+                    int by = Mathf.Clamp(ay + side * Mathf.RoundToInt((7f + band * 2f + i % 3) * growth * flash), top + 2, bottom);
+                    int tipX = Mathf.Clamp(bx + along * Mathf.RoundToInt((10f + i % 4 * 2f + band) * growth), left + 2, right);
+                    int tipY = Mathf.Clamp(by + side * Mathf.RoundToInt((7f + (i + 2 * band) % 4 * 2f) * growth), top + 2, bottom);
+                    // Strong colored core against a darker glow; no whiteout or solid screen flash.
+                    brush.setColor(warm ? 0xDC8A25 : 0xD82D3B, alpha * .48f);
+                    brush.drawLine(root, y, ax, ay, 3.2f);
+                    brush.drawLine(ax, ay, bx, by, 2.7f);
+                    brush.drawLine(bx, by, tipX, tipY, 2.1f);
+                    brush.setColor(warm ? 0xFFE082 : 0xFF634E, alpha);
+                    brush.drawLine(root, y, ax, ay, 1.68f);
+                    brush.setColor(warm ? 0xFFF0A8 : 0xFF8971, alpha * .98f);
+                    brush.drawLine(ax, ay, bx, by, 1.48f);
+                    brush.setColor(warm ? 0xFFD75B : 0xFF5752, alpha * .97f);
+                    brush.drawLine(bx, by, tipX, tipY, 1.20f);
+                    int prongX = Mathf.Clamp(bx - along * (7 + i % 3), left + 2, right);
+                    int prongY = Mathf.Clamp(by + side * (7 + band * 2), top + 2, bottom);
+                    brush.setColor(warm ? 0xFFD274 : 0xFF5967, alpha * .84f);
+                    brush.drawLine(bx, by, prongX, prongY, 1.06f);
+                }
+            }
+        }
+
+'''
+s=s[:a]+old[:-len(anchor)]+stub+s[b:]
+p.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+
+    (s.replace('\n','\r\n') if b'\r\n' in raw else s).encode())
+print('NRO #20 adds six distinct gold and six scarlet lightning branches over unchanged cyan lightning')
+PY_NRO_LIGHTNING_COLOR_FORKS
+
+
+# NRO #20: let the bright three-color lightning follow a pronounced jagged spine.
+# Presentation only; apply after the chromatic lightning phase.
+python3 - <<'PY_NRO_LIGHTNING_ZIGZAG'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1/LocalTeleportSwordVisual.cs')
+raw=p.read_bytes();s=raw.decode('utf-8-sig').replace('\r\n','\n')
+if 'private static readonly int[] LightningElbows' in s:
+    print('NRO #20 zigzag already applied');raise SystemExit(0)
+def rep(a,b):
+    global s
+    if s.count(a)!=1: raise SystemExit('NRO zigzag rendering anchor changed: '+repr(a[:95]))
+    s=s.replace(a,b,1)
+rep('''                if (afterHit >= .045f && afterHit < .68f)
+                {
+                    float rippleGlow = Ease(.045f, .15f, afterHit) * (1f - Ease(.18f, .68f, afterHit));
+                    Ribbon(g, 3, slashX, surface + 3f, cutReach * 1.78f, 6f, .5f, 1, 0f, rippleGlow * .38f);
+                }''','''                if (afterHit >= .045f && afterHit < .68f)
+                    PaintZigzagReflection(g, slashX, surface + 5, cutReach, dir, afterHit);''')
+a=s.index('        private static void PaintLightningCut(')
+b=s.index('        internal static void PaintDamage(',a)
+before=s[a:b]
+s=s[:a]+'''        // Every glow, white edge, reflected edge and branch root references this
+        // same polyline. The central vertex remains exactly on the contact at neck height.
+        private static readonly int[] LightningElbows = { 0, -8, 9, -11, 7, 0, -9, 10, -7, 8, 0 };
+
+        private static float LightningY(float u, float reach, float current, int flicker)
+        {
+            int count = LightningElbows.Length - 1;
+            float pos = Mathf.Clamp01((u + 1f) * .5f) * count;
+            int lo = Mathf.Min(count - 1, Mathf.FloorToInt(pos));
+            return Mathf.Lerp(ElbowY(lo, reach, current, flicker),
+                ElbowY(lo + 1, reach, current, flicker), pos - lo);
+        }
+
+        private static float ElbowY(int i, float reach, float current, int flicker)
+        {
+            int elbow = LightningElbows[i];
+            if (elbow == 0) return 0f;
+            float scale = Mathf.Lerp(.64f, 1f, Mathf.Clamp01(reach / 92f));
+            return (elbow + Mathf.Sin(i * 3.16f + flicker * 1.24f) * current * 1.27f) * scale;
+        }
+
+        private static void PaintZigzagReflection(mGraphics g, int x, int waterY, int half, int dir, float age)
+        {
+            float alpha = Ease(.045f, .15f, age) * (1f - Ease(.18f, .68f, age));
+            float reach = half * Mathf.Lerp(.52f, 1f, Ease(0f, .102f, age)) * .92f;
+            int z = LightningElbows.Length - 1;
+            int previousX = x - dir * Mathf.RoundToInt(reach), previousY = waterY;
+            var brush = new Brush(g);
+            for (int i = 1; i <= z; ++i)
+            {
+                float t = i / (float)z;
+                int nextX = x + dir * Mathf.RoundToInt((t * 2f - 1f) * reach);
+                int nextY = waterY - Mathf.RoundToInt(ElbowY(i, reach, .5f, Mathf.FloorToInt(age * 26f)) * .43f);
+                brush.setColor(0x68B0E7, alpha * .18f * Mathf.Sin((i - .5f) * Mathf.PI / z));
+                brush.drawLine(previousX, previousY, nextX, nextY, 1.55f);
+                previousX = nextX; previousY = nextY;
+            }
+        }
+
+'''+before+s[b:]
+rep('''            const int steps = 16;''','''            int steps = LightningElbows.Length - 1;
+            int top = -g.getTranslateY(), bottom = top + GameCanvas.h - 2;''')
+rep('''                float jitter = Mathf.Sin(i * 4.21f + flicker * 1.15f) * (1f + 1.5f * current);
+                int qy = i == steps / 2 || i == steps ? y : y + Mathf.RoundToInt(jitter);''',
+    '''                int qy = Mathf.Clamp(y + Mathf.RoundToInt(ElbowY(i, reach, current, flicker)), top + 2, bottom);''')
+rep('''                brush.setColor(0x347DF0, alpha * (.15f + .24f * current));
+                brush.drawLine(px, py, qx, qy, 2.2f + 3f * current * taper);
+                brush.setColor(i % 4 == 1 ? 0xA1DBFF : 0xE9FFFF, alpha * (.73f + .25f * current));
+                brush.drawLine(px, py, qx, qy, .78f + (1.16f + .38f * current) * taper);''','''                brush.setColor(0x347DF0, alpha * (.13f + .23f * current));
+                brush.drawLine(px, py, qx, qy, 2.9f + 3.7f * current * taper);
+                brush.setColor(i % 4 == 1 ? 0xA1DBFF : 0xE9FFFF, alpha * (.73f + .25f * current));
+                brush.drawLine(px, py, qx, qy, 1.06f + (1.58f + .50f * current) * taper);''')
+rep('''            int left = -g.getTranslateX(), top = -g.getTranslateY();
+            int right = left + GameCanvas.w - 2, bottom = top + GameCanvas.h - 2;
+            const int bolts = 12;''','''            int left = -g.getTranslateX(), right = left + GameCanvas.w - 2;
+            const int bolts = 12;''')
+rep('''                int root = x + facing * Mathf.RoundToInt(reach * align * .78f);
+                int travel''','''                float start = align * .78f;
+                int root = x + facing * Mathf.RoundToInt(reach * start);
+                int rootY = Mathf.Clamp(y + Mathf.RoundToInt(LightningY(start, reach, current, flicker)), top + 2, bottom);
+                int travel''')
+rep('''int branchY = Mathf.Clamp(y + side * Mathf.RoundToInt((4f''','''int branchY = Mathf.Clamp(rootY + side * Mathf.RoundToInt((4f''')
+rep('''brush.drawLine(root, y, branchX, branchY, 2.65f);''','''brush.drawLine(root, rootY, branchX, branchY, 3.58f);''')
+rep('''brush.drawLine(branchX, branchY, midX, midY, 1.85f);''','''brush.drawLine(branchX, branchY, midX, midY, 2.50f);''')
+rep('''brush.drawLine(root, y, branchX, branchY, 1.30f);''','''brush.drawLine(root, rootY, branchX, branchY, 1.82f);''')
+rep('''brush.drawLine(branchX, branchY, midX, midY, 1.04f);''','''brush.drawLine(branchX, branchY, midX, midY, 1.46f);''')
+rep('''brush.drawLine(midX, midY, tipX, tipY, .74f);''','''brush.drawLine(midX, midY, tipX, tipY, 1.03f);''')
+rep('''brush.drawLine(midX, midY, forkX, forkY, .70f);''','''brush.drawLine(midX, midY, forkX, forkY, .98f);''')
+rep('''PaintChromaticForks(g, x, y, reach, facing, age, flicker, growth, left, top, right, bottom);''',
+    '''PaintChromaticForks(g, x, y, reach, facing, age, flicker, current, growth, left, top, right, bottom);''')
+rep('''float age, int flicker, float growth, int left, int top, int right, int bottom)''',
+    '''float age, int flicker, float current, float growth, int left, int top, int right, int bottom)''')
+rep('''                    int root = x + facing * Mathf.RoundToInt(reach * u);
+                    int strike''','''                    int root = x + facing * Mathf.RoundToInt(reach * u);
+                    int rootY = Mathf.Clamp(y + Mathf.RoundToInt(LightningY(u, reach, current, flicker)), top + 2, bottom);
+                    int strike''')
+rep('''int ay = Mathf.Clamp(y + side * Mathf.RoundToInt((7f''','''int ay = Mathf.Clamp(rootY + side * Mathf.RoundToInt((7f''')
+for old,new in (('root, y, ax, ay, 3.2f','root, rootY, ax, ay, 4.26f'),
+                ('ax, ay, bx, by, 2.7f','ax, ay, bx, by, 3.59f'),
+                ('bx, by, tipX, tipY, 2.1f','bx, by, tipX, tipY, 2.80f'),
+                ('root, y, ax, ay, 1.68f','root, rootY, ax, ay, 2.32f'),
+                ('ax, ay, bx, by, 1.48f','ax, ay, bx, by, 2.05f'),
+                ('bx, by, tipX, tipY, 1.20f','bx, by, tipX, tipY, 1.66f'),
+                ('bx, by, prongX, prongY, 1.06f','bx, by, prongX, prongY, 1.48f')):
+    rep('brush.drawLine('+old+');','brush.drawLine('+new+');')
+p.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+
+    (s.replace('\n','\r\n') if b'\r\n' in raw else s).encode())
+print('NRO #20 nine real lighting bends; matching jagged reflection and thicker cyan, gold and red forks')
+PY_NRO_LIGHTNING_ZIGZAG
