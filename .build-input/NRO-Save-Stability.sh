@@ -179,7 +179,8 @@ def training(src):
     src = once(src, "hit = decimal.Floor(hit * (100m + transformedBonus) / 100m);",
         "hit = NroSafeStats.ScaleDamage(hit, 100m + transformedBonus);")
     src = once(src, "hit = decimal.Floor(hit * 250 / 100);", "hit = NroSafeStats.ScaleDamage(hit, 250m);")
-    src = once(src, "hit *= 2;", "hit = NroSafeStats.ScaleDamage(hit, 200m);")
+    src = once(src, "if (disciple?.IsDisciple(attacker) == true && HasCharm(OfflineEconomy.DiscipleCharm)) hit *= 2;",
+        "if (disciple?.IsDisciple(attacker) == true && HasCharm(OfflineEconomy.DiscipleCharm)) hit = global::System.Math.Min(long.MaxValue, hit * 2m);")
     src = once(src, "hit = decimal.Floor(hit * (200 + (attacker.me ? economy.CriticalBonus : (attacker.hongDisciple ? 100 : 0))) / 100);",
         "hit = NroSafeStats.ScaleDamage(hit, 200m + (attacker.me ? economy.CriticalBonus : (attacker.hongDisciple ? 100 : 0)));")
     for stat in ("cHPGoc","cMPGoc","cDamGoc","cDefGoc"):
