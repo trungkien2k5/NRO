@@ -55,6 +55,10 @@ jobs:
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-shop-combat-boosts.patch
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-instant-transmission-cinematic.patch
           patch --batch --forward --fuzz=0 -d unity -p1 < .build-input/fix-training-armor.patch
+          bash -n .build-input/NRO-Save-Stability.sh
+          bash .build-input/NRO-Save-Stability.sh "$PWD/unity"
+          test -s unity/Assets/Scripts/NroPortableSaveMenu.cs
+          test -s unity/Assets/Plugins/iOS/NroPortablePicker.mm
           test ! -d unity/Assets/Scripts/Assembly-CSharp/Game2
           test -s unity/Assets/Resources/HongLien.bytes
           test -s unity/Assets/Resources/LienFX.bytes
