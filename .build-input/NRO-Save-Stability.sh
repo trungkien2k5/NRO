@@ -136,7 +136,7 @@ def gear(src):
         "return value > 0 && level > 0 ? NroSafeStats.Clamp(decimal.Ceiling((decimal)value * global::System.Math.Min(level, MaxGearLevel) * 5m / 100m)) : 0L;")
     src = once(src, "if (option.optionTemplate.id != 0) return option.getOptionString();",
         'if (option == null || option.optionTemplate == null) return "";\n            if (option.optionTemplate.id != 0) return option.getOptionString();')
-    src = once(src, "NinjaUtil.getMoneys(option.param + bonus)", "NinjaUtil.getMoneys(NroSafeStats.Add(option.param, bonus))")
+    src = once(src, "NinjaUtil.getMoneys(option.param + bonus)", "NinjaUtil.getMoneys(NroSafeStats.Add((long)option.param, bonus))")
     src = once(src, "long baseDamage = 0, bonus = 0;", 'if (item == null || item.itemOption == null) return "";\n            long baseDamage = 0, bonus = 0;')
     src = once(src, "baseDamage += option.param;", "baseDamage = NroSafeStats.Add(baseDamage, option.param);")
     src = once(src, "bonus += UpgradeStatBonus(option.param, level);", "bonus = NroSafeStats.Add(bonus, UpgradeStatBonus(option.param, level));")
@@ -168,8 +168,8 @@ def disciple(src):
 edit(game / "OfflineAccessories.cs", disciple)
 
 def training(src):
-    src = once(src, "if (!playing || target.hp <= 0 || !actors.Contains(target)", 
-        "if (!playing || target == null || attacker == null || skill == null || actors == null || economy == null || target.hp <= 0 || !actors.Contains(target)")
+    src = once(src, "if (!playing || target.hp <= 0 || (!teleportSwordHit && TeleportSwordLocks(target)) || !actors.Contains(target)", 
+        "if (!playing || target == null || attacker == null || skill == null || actors == null || economy == null || target.hp <= 0 || (!teleportSwordHit && TeleportSwordLocks(target)) || !actors.Contains(target)")
     src = once(src, "internal static bool HasCharm(int item) => playing && economy.HasCharm(item);",
         "internal static bool HasCharm(int item) => playing && economy != null && economy.HasCharm(item);")
     for stat in ("cHPGoc","cMPGoc","cDamGoc","cDefGoc"):
@@ -177,6 +177,14 @@ def training(src):
         if count != 1: raise SystemExit("Unexpected stat gain anchor: "+stat)
     return src
 edit(game / "LocalTraining.cs", training)
+
+def pet_stats(src):
+    src = once(src, "pet.cDamFull = pet.cDamGoc * factor;", "pet.cDamFull = NroSafeStats.Multiply(pet.cDamGoc, factor);")
+    # Other base stats use the same factor when present.
+    for stat in ("HP", "MP"):
+        src = src.replace("pet.c"+stat+"Full = pet.c"+stat+"Goc * factor;", "pet.c"+stat+"Full = NroSafeStats.Multiply(pet.c"+stat+"Goc, factor);")
+    return src
+edit(game / "LocalDisciple.cs", pet_stats)
 
 def dungeon(src):
     src = once(src, "if (Running || Char.myCharz().cHP <= 0) return;", 
@@ -191,6 +199,12 @@ internal static class NroSafeStats
 {
     internal static long Clamp(decimal value) => value <= 0m ? 0L : value >= long.MaxValue ? long.MaxValue : (long)value;
     internal static long Add(long a, long b) => Clamp((decimal)a + b);
+    internal static int Add(int a, long b) => (int)Math.Min(int.MaxValue, Clamp((decimal)a + b));
+    internal static long Multiply(long a, long b) {
+        if (a <= 0 || b <= 0) return 0;
+        return a > long.MaxValue / b ? long.MaxValue : a * b;
+    }
+    internal static int Multiply(int a, long b) => (int)Math.Min(int.MaxValue, Multiply((long)a, b));
 }
 ''', encoding="utf-8")
 PY
@@ -208,6 +222,7 @@ internal sealed class NroPortableSaveMenu : MonoBehaviour
     private bool opened, confirmImport, picking;
     private string status = "";
     private const string ObjectName = "NRO-PortableSaveMenu";
+    private Vector2 scroll;
 #if UNITY_IOS && !UNITY_EDITOR
     [DllImport("__Internal")] private static extern void NroPickSave(string path, int importing, string receiver);
 #endif
@@ -291,6 +306,7 @@ internal sealed class NroPortableSaveMenu : MonoBehaviour
     }
 
     // UnitySendMessage invokes these methods on the persistent menu object.
+    [UnityEngine.Scripting.Preserve]
     public void OnNroPickerResult(string result)
     {
         picking = false;
@@ -323,6 +339,7 @@ internal sealed class NroPortableSaveMenu : MonoBehaviour
             GUI.Box(rect, "");
             GUILayout.BeginArea(rect);
             GUILayout.Label("QUẢN LÝ NHÂN VẬT");
+            scroll = GUILayout.BeginScrollView(scroll);
             GUI.enabled = !picking;
             if (GUILayout.Button("Lưu bản sao trong máy", GUILayout.Height(30))) SaveFile(false);
             if (GUILayout.Button("Xuất save – chọn nơi lưu", GUILayout.Height(30))) SaveFile(true);
@@ -347,6 +364,7 @@ internal sealed class NroPortableSaveMenu : MonoBehaviour
             GUI.enabled = true;
             GUILayout.Label(status);
             if (GUILayout.Button("Đóng")) opened = false;
+            GUILayout.EndScrollView();
             GUILayout.EndArea();
         }
         GUI.matrix = old;
