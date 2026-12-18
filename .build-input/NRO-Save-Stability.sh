@@ -2330,3 +2330,683 @@ internal static class NroIconScaling
         (int)(((long)outputIndex * 2 + 1) * sourceLength / (2L * outputLength));
 }
 CS_NRO_PERF2
+
+# Ensure quest allies summon once even when the opening hit kills their leader.
+
+# Let the two quest prerequisite groups reinforce even on a lethal opening hit.
+python3 - <<'PY_NRO_QUEST_SUMMONS'
+from pathlib import Path
+
+path = Path("Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs")
+source = path.read_text(encoding="utf-8-sig")
+
+def patch_once(text, old, new):
+    if text.count(old) != 1:
+        raise SystemExit("Quest-summon patch: missing or repeated anchor: " + repr(old[:130]))
+    return text.replace(old, new, 1)
+
+source = patch_once(source, """        internal void RegisterHit(Mob target, Char attacker, bool died)
+        {
+            Actor actor = actors[target.mobId];
+            bool sequential = RecordBossQueueHit(actor, died);
+            if (!died)""", """        private static bool HasQuestPrerequisiteSummons(Actor actor) =>
+            actor.boss?.key == "TIEU_DOI_TRUONG" || actor.boss?.key == "ANDROID_13";
+
+        private void SummonReinforcements(Actor actor, bool sequential)
+        {
+            if (actor.boss == null || actor.reinforced) return;
+            actor.reinforced = true;
+            var summon = sequential ? null : Array.Find(LocalTraining.BossRules,
+                rule => !rule.afterDefeat && rule.boss == actor.boss.key);
+            if (summon == null) return;
+            bool keepTrackedSlots = HasQuestPrerequisiteSummons(actor);
+            for (int i = 0; i < summon.children.Length; i++)
+            {
+                string key = summon.children[i];
+                int bossIndex = Array.FindIndex(Definitions.bosses, boss => boss.key == key);
+                if (bossIndex < 0 || IsRemovedBoss(key)) continue;
+                // Do not bypass a prerequisite's existing respawn or phase by adding a second copy.
+                if (actors.Exists(other =>
+                    (other.boss?.key == key || keepTrackedSlots && other.rootBoss == key) &&
+                    (other.mob.hp > 0 || keepTrackedSlots && other.respawnAt > 0f))) continue;
+                int x = Mathf.Clamp(actor.mob.x + 40 + i * 28, 24, TileMap.pxw - 24);
+                AddBoss(Definitions.bosses[bossIndex], bossIndex, new Vector2Int(x, actor.mob.y));
+            }
+        }
+
+        internal void RegisterHit(Mob target, Char attacker, bool died)
+        {
+            Actor actor = actors[target.mobId];
+            bool sequential = RecordBossQueueHit(actor, died);
+            // Quests 22/26 require the children before the parent. Summon the catalog
+            // group even if the opening player hit kills the parent. The normal death,
+            // quest progress, cooldown and reward paths still execute exactly once.
+            if (died && !sequential && attacker.me && HasQuestPrerequisiteSummons(actor))
+                SummonReinforcements(actor, false);
+            if (!died)""")
+
+source = patch_once(source, """                if (actor.boss != null && !actor.reinforced)
+                {
+                    actor.reinforced = true;
+                    var summon = sequential ? null : Array.Find(LocalTraining.BossRules, rule => !rule.afterDefeat && rule.boss == actor.boss.key);
+                    if (summon != null)
+                    {
+                        for (int i = 0; i < summon.children.Length; i++)
+                        {
+                            string key = summon.children[i];
+                            int bossIndex = Array.FindIndex(Definitions.bosses, boss => boss.key == key);
+                            if (bossIndex < 0 || IsRemovedBoss(key) || actors.Exists(other => other.boss?.key == key && other.mob.hp > 0)) continue;
+                            int x = Mathf.Clamp(actor.mob.x + 40 + i * 28, 24, TileMap.pxw - 24);
+                            AddBoss(Definitions.bosses[bossIndex], bossIndex, new Vector2Int(x, actor.mob.y));
+                        }
+                    }
+                }
+                SaveDungeonActor(actor, false);""", """                SummonReinforcements(actor, sequential);
+                SaveDungeonActor(actor, false);""")
+
+path.write_text(source, encoding="utf-8")
+PY_NRO_QUEST_SUMMONS
+
+# Achievement save and single-award wallet transactions.
+python3 - "$PWD" <<'PY_ACHIEVEMENT_WALLET'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])/'Assets/Scripts/Assembly-CSharp/Game1'
+def exact(path,before,after):
+    p=root/path
+    s=p.read_text(encoding='utf-8')
+    if s.count(before)!=1: raise SystemExit(f'Achievements expected one anchor in {path}: {before[:120]!r} / {s.count(before)}')
+    p.write_text(s.replace(before,after,1),encoding='utf-8')
+exact('OfflineEconomy.cs','''            public List<DungeonLoot> pendingDungeonLoot;''','''            public List<DungeonLoot> pendingDungeonLoot;
+            public NroAchievements.Progress[] achievements;''')
+exact('OfflineEconomy.cs','''        private Wallet wallet;''','''        private Wallet wallet;
+        internal NroAchievements.Book AchievementBook { get; private set; }''')
+exact('OfflineEconomy.cs','''            wallet.gems = global::System.Math.Max(0, wallet.gems);''','''            wallet.gems = global::System.Math.Max(0, wallet.gems);
+            AchievementBook = new NroAchievements.Book(wallet.achievements);''')
+exact('OfflineEconomy.cs','''            if (discipleGear != null) wallet.petBody = SaveItems(discipleGear);
+            NroSaveCopy.SetGameString(saveKey, JsonUtility.ToJson(wallet));''','''            if (discipleGear != null) wallet.petBody = SaveItems(discipleGear);
+            wallet.achievements = AchievementBook.Snapshot();
+            NroSaveCopy.SetGameString(saveKey, JsonUtility.ToJson(wallet));''')
+exact('OfflineEconomy.cs','''        internal bool HasShop(int npc) =>''','''        internal bool TryClaimAchievement(NroAchievements.Entry entry)
+        {
+            if (!LocalTraining.CanCommitAchievementReward(this)) return false;
+            if (wallet.gems > int.MaxValue - NroAchievements.Reward)
+            {
+                Message("Ví Ngọc Xanh đã gần đầy. Hãy để trống chỗ nhận đủ 100 ngọc.");
+                return false;
+            }
+
+            // Wallet and claimed marker are serialized together under one preference key.
+            // A failed durable save restores both in memory (including the previously staged string).
+            string previousSave = NroSaveCopy.GetGameString(saveKey);
+            int previousGems = wallet.gems;
+            if (!AchievementBook.BeginClaim(entry)) return false;
+            try
+            {
+                // This direct award is exactly 100, not a mob drop and not affected by drop multipliers.
+                wallet.gems += NroAchievements.Reward;
+                UpdateBalance();
+                LocalTraining.Save();
+            }
+            catch (Exception error)
+            {
+                wallet.gems = previousGems;
+                AchievementBook.RevertClaim(entry);
+                wallet.achievements = AchievementBook.Snapshot();
+                NroSaveCopy.SetGameString(saveKey, previousSave);
+                UpdateBalance();
+                Debug.LogException(error);
+                Message("Chưa lưu được thành tựu. Chưa nhận ngọc, hãy thử lại.");
+                return false;
+            }
+            Message("Đã nhận 100 Ngọc Xanh · " + entry.Title);
+            return true;
+        }
+
+        internal bool HasShop(int npc) =>''')
+exact('LocalTraining.cs','''        internal static bool CombatSavePending => combatSaves.Pending;''','''        internal static bool CombatSavePending => combatSaves.Pending;
+        internal static OfflineEconomy AchievementWallet => playing ? economy : null;
+        internal static bool CanCommitAchievementReward(OfflineEconomy wallet) =>
+            playing && ReferenceEquals(wallet, economy) && currentMap != null && pendingMap == null &&
+            !combatSaves.InHit && !NroSaveCopy.PortableBootStaging;
+        internal static void RequestAchievementSave() =>
+            combatSaves.Request(Time.realtimeSinceStartupAsDouble);''')
+PY_ACHIEVEMENT_WALLET
+
+# Real gameplay achievements are observed at actual successful action sites.
+python3 - "$PWD" <<'PY_ACHIEVEMENT_OBSERVERS'
+"""Appendable NRO achievement observer generator; caller supplies extracted Unity root."""
+from pathlib import Path
+import sys
+
+def apply_achievement_hooks(root):
+    game=Path(root)/'Assets/Scripts/Assembly-CSharp/Game1'
+    def changes(file, *pairs):
+        f=game/file
+        s=f.read_bytes().decode()
+        nl='\r\n' if '\r\n' in s else '\n'
+        s=s.replace('\r\n','\n')
+        for old,new in pairs:
+            count=s.count(old)
+            if count != 1: raise ValueError(f'{file}: expected 1 anchor, got {count}: {old[:100]!r}')
+            s=s.replace(old,new,1)
+        f.write_bytes(s.replace('\n',nl).encode())
+
+    changes('LocalTraining.cs',
+        ('campaign?.EnterMap(map.id);','''campaign?.EnterMap(map.id);
+            NroAchievements.Record("map-visit", NroAchievements.Id(map.id));
+            if (map.planet >= 0 && map.planet <= 2)
+                NroAchievements.Record("continent-visit", NroAchievements.Id(map.planet));'''),
+        ('economy.BeginRevive();','''dungeons?.MarkAchievementKnockout();
+                    economy.BeginRevive();'''),
+        ('if (attacker.me && empowered && !teleportSwordHit && damage > 0)','''bool counterHit = attacker.me && empowered && !teleportSwordHit && damage > 0;
+            if (counterHit)'''),
+        ('''if (actors.RecordDrill(target,attacker,damageDealt)) return;
+            actors.RegisterHit''','''if (actors.RecordDrill(target,attacker,damageDealt)) return;
+            bool realEnemy = target.templateId != 0 && target.templateId != 82;
+            string skillKey = skill.template == null ? "" : NroAchievements.Id(skill.template.id);
+            if (realEnemy && damageDealt > 0 && attacker.me)
+            {
+                if (skillKey.Length > 0) NroAchievements.Record("skill-hit", skillKey);
+                if (counterHit) NroAchievements.Record("counter-hit");
+            }
+            actors.RegisterHit'''),
+        ('''bool realEnemy = target.templateId != 0 && target.templateId != 82;
+            bool regularMob''','''bool regularMob'''),
+        ('''string bossKey = actors.BossKey(target);
+            if (target.isBoss && realEnemy)''','''string bossKey = actors.BossKey(target);
+            if (realEnemy)
+            {
+                string mobKey = NroAchievements.Id(target.templateId);
+                if (regularMob) NroAchievements.Record("mob-kill", mobKey);
+                if (attacker.me)
+                {
+                    if (skillKey.Length > 0)
+                    {
+                        NroAchievements.Record("skill-kill", skillKey);
+                        if (counterHit) NroAchievements.Record("counter-kill", skillKey);
+                        if (critical) NroAchievements.Record("crit-kill", skillKey);
+                        if (dungeonEnemy) NroAchievements.Record("dungeon-skill-kill", skillKey);
+                    }
+                }
+                else NroAchievements.Record("pet-kill", mobKey);
+                if (target.isBoss)
+                {
+                    if (!string.IsNullOrEmpty(bossKey)) NroAchievements.Record("boss-kill", bossKey);
+                    NroAchievements.Record("boss-template-kill", mobKey);
+                    if (attacker.me && skillKey.Length > 0) NroAchievements.Record("skill-boss-kill", skillKey);
+                }
+            }
+            if (target.isBoss && realEnemy)'''),
+        ('''internal static bool TryPerfectBossDodge(Char player, float impactAt, RectInt area, int? projectileX)
+        {
+            return playing && player.me && (actors.Practicing || !HasShield(player)) && dodge.TryPerfect(player, impactAt, area, projectileX);
+        }''','''internal static bool TryPerfectBossDodge(Char player, float impactAt, RectInt area, int? projectileX, Mob source)
+        {
+            return playing && player.me && (actors.Practicing || !HasShield(player))
+                && dodge.TryPerfect(player, impactAt, area, projectileX, actors.BossKey(source));
+        }'''))
+
+    changes('LocalWorldActors.cs',
+        ('TryPerfectBossDodge(player, impactAt, area, null)','TryPerfectBossDodge(player, impactAt, area, null, mob)'),
+        ('TryPerfectBossDodge(player, impactAt, area, actor.plasma ? (int?)mob.x : null)',
+         'TryPerfectBossDodge(player, impactAt, area, actor.plasma ? (int?)mob.x : null, mob)'))
+
+    changes('OfflineDodge.cs',
+        ('internal bool TryPerfect(Char player, float impactAt, RectInt? area = null, int? projectileX = null)',
+         'internal bool TryPerfect(Char player, float impactAt, RectInt? area = null, int? projectileX = null, string bossKey = null)'),
+        ('LocalTraining.PerfectCounter();','''LocalTraining.PerfectCounter();
+            NroAchievements.Record("perfect-dodge", bossKey ?? "");'''))
+
+    changes('OfflineDungeons.cs',
+        ('private bool canAdvance, cleared;','''private bool canAdvance, cleared;
+        private bool achievementFlawless;
+
+        internal void MarkAchievementKnockout()
+        {
+            if (Running) achievementFlawless = false;
+        }'''),
+        ('''exitMap = TileMap.mapID;
+            current = dungeon;''','''exitMap = TileMap.mapID;
+            current = dungeon;
+            // A restored partial route cannot prove that nobody was knocked out.
+            string achievementRoutePrefix = RouteKey(dungeon) + ":";
+            achievementFlawless = !daily.stages.Exists(step => step?.key != null &&
+                step.key.StartsWith(achievementRoutePrefix, StringComparison.Ordinal));'''),
+        ('''daily.finished.Add(routeKey);
+                    dirty = true;''','''daily.finished.Add(routeKey);
+                    dirty = true;
+                    NroAchievements.Record("dungeon-clear", routeKey);
+                    if (achievementFlawless)
+                        NroAchievements.Record("dungeon-clear-no-knockout", routeKey);'''))
+
+    changes('OfflineGear.cs',
+        ('''state.level++;
+            FinishGearChange(slot);''','''state.level++;
+            NroAchievements.Record("forge", NroAchievements.Id(state.level));
+            FinishGearChange(slot);'''),
+        ('''bag[slot].quantity++;
+            }
+            return true;
+        }
+
+        private bool TakeLoot''','''bag[slot].quantity++;
+            }
+            NroAchievements.Record("loot", NroAchievements.Id(templateId));
+            return true;
+        }
+
+        private bool TakeLoot'''))
+
+    changes('OfflineCampaign.cs',
+        ('''progress.dailyClaims++;
+                        progress.dailyId = -1;
+                        LocalTraining.Save();''','''progress.dailyClaims++;
+                        progress.dailyId = -1;
+                        NroAchievements.Record("daily-claim", NroAchievements.Id(daily.id));
+                        LocalTraining.Save();'''))
+
+    changes('OfflineAccessories.cs',
+        ('''ActivateCharm(item, ShopBoostDuration);
+            RefreshShopBoostStats();
+            return true;''','''ActivateCharm(item, ShopBoostDuration);
+            RefreshShopBoostStats();
+            if (IsShopBoost(item)) NroAchievements.Record("shop-boost", NroAchievements.Id(item));
+            return true;'''))
+
+    changes('OfflineEconomy.cs',
+        ('''internal void CountTraining()
+        {
+            long now=BeanClock;''','''private double lastAchievementTrainingSample = -1d;
+        internal void CountTraining()
+        {
+            long now=BeanClock;
+            double sample = UnityEngine.Time.realtimeSinceStartupAsDouble;
+            double observedMs = lastAchievementTrainingSample >= 0d ? (sample - lastAchievementTrainingSample) * 1000d : 0d;
+            lastAchievementTrainingSample = sample;
+            bool measureTraining = Training && Carries(trainingCard)
+                && LocalTraining.IsPlaying && LocalTraining.WorldReady && !LocalTraining.WaitingForRevive
+                && !LocalTraining.Flying && !NroPortableSaveMenu.BlocksGameplay;
+            bool endlessTraining = trainingCard != null && trainingCard == perpetualCard;
+            long beforeTraining = wallet.trainingMs;'''),
+        ('''lastTrainingClock=now;
+        }
+        internal void PauseTraining''','''lastTrainingClock=now;
+            // Sample periodically, do not count background/suspend or double count on extra saves.
+            if (measureTraining && observedMs >= 1d && observedMs <= 1000d)
+            {
+                long activeMs = (long)observedMs;
+                if (!endlessTraining) activeMs = global::System.Math.Min(activeMs, global::System.Math.Max(0L, beforeTraining - wallet.trainingMs));
+                if (activeMs > 0) NroAchievements.Record("training-ms", count: activeMs);
+            }
+        }
+        internal void PauseTraining'''),
+        ('''wallet.beanReadyAt = now + BeanCooldownMs;
+            player.cHP = player.cHPFull;''','''bool emergency = player.cHPFull > 0 && (decimal)player.cHP * 4m < player.cHPFull;
+            wallet.beanReadyAt = now + BeanCooldownMs;
+            player.cHP = player.cHPFull;'''),
+        ('''if (!IsUnlimitedBean(item)) RemoveOne(index);
+            LocalTraining.Save();''','''if (!IsUnlimitedBean(item)) RemoveOne(index);
+            if (emergency) NroAchievements.Record("panic-bean");
+            LocalTraining.Save();'''))
+
+if __name__ == '__main__':
+    apply_achievement_hooks(Path(sys.argv[1]))
+PY_ACHIEVEMENT_OBSERVERS
+
+# New Aru-only NPC and mobile-friendly measured achievement book.
+python3 - "$PWD" <<'PY_ACHIEVEMENT_SCREEN'
+SCREEN_SOURCE='using System;\nusing System.Globalization;\nusing UnityEngine;\n\nnamespace Game1\n{\n    internal sealed class NroAchievementScreen : MonoBehaviour\n    {\n        internal const int NpcTemplateId = 80;\n        internal const int AruMap = 0;\n        internal const int AruX = 576;\n        private static NroAchievementScreen instance;\n        private static readonly CultureInfo vi = CultureInfo.GetCultureInfo("vi-VN");\n        private bool opened;\n        private int page, group;\n        private string[] groups = Array.Empty<string>();\n        private NroAchievements.Entry[] visible = Array.Empty<NroAchievements.Entry>();\n        private NroAchievements.Entry detail;\n        private GUIStyle titleStyle, infoStyle, centerStyle, bodyStyle;\n        private readonly Color panel = new Color(.075f,.102f,.13f,.99f);\n        private readonly Color frame = new Color(.32f,.45f,.52f,1f);\n        private readonly Color fill = new Color(.28f,.78f,.49f,1f);\n        private readonly Color track = new Color(.14f,.21f,.27f,1f);\n\n        internal static bool BlocksGameplay => instance != null && instance.opened;\n\n        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]\n        private static void Install()\n        {\n            if (instance != null) return;\n            var obj = new GameObject("NRO-Achievements");\n            DontDestroyOnLoad(obj);\n            instance = obj.AddComponent<NroAchievementScreen>();\n        }\n\n        internal static void OpenFromNpc()\n        {\n            if (!LocalTraining.IsPlaying || TileMap.mapID != AruMap ||\n                NroPortableSaveMenu.BlocksGameplay || instance == null) return;\n            if (!LocalTraining.CanOpenSaveOverlay())\n            {\n                GameScr.info1.addInfo("Hãy rời giao chiến trước khi xem thành tựu.", 0);\n                return;\n            }\n            var screen = instance;\n            screen.groups = BuildGroups(NroAchievements.Entries);\n            screen.group = screen.page = 0;\n            screen.detail = null;\n            screen.ApplyFilter();\n            LocalTraining.SyncTrainingClockForOverlay();\n            screen.opened = true;\n            if (GameCanvas.menu != null) GameCanvas.menu.showMenu = false;\n            Main.main?.CancelInputForSaveOverlay();\n        }\n\n        private void Close()\n        {\n            LocalTraining.SyncTrainingClockForOverlay();\n            opened = false;\n            detail = null;\n            Main.main?.CancelInputForSaveOverlay();\n        }\n\n        internal static int ProgressPercent(long value, long target)\n        {\n            if (target <= 0 || value <= 0) return 0;\n            if (value >= target) return 100;\n            return (int)((decimal)value * 100m / target);\n        }\n\n        internal static int RowsFor(float panelHeight) =>\n            global::System.Math.Max(1, global::System.Math.Min(6, (int)global::System.Math.Floor((panelHeight - 153) / 49)));\n\n        internal static int PageCount(int entryCount, int rows) =>\n            global::System.Math.Max(1, (entryCount + global::System.Math.Max(1,rows) - 1) / global::System.Math.Max(1,rows));\n\n        internal static string[] BuildGroups(NroAchievements.Entry[] entries)\n        {\n            var result = new System.Collections.Generic.List<string> { "Tất cả" };\n            foreach (var entry in entries)\n                if (!string.IsNullOrEmpty(entry.Group) && !result.Contains(entry.Group))\n                    result.Add(entry.Group);\n            return result.ToArray();\n        }\n\n        internal static NroAchievements.Entry[] Filter(NroAchievements.Entry[] entries, string filter) =>\n            filter == null ? entries : Array.FindAll(entries, e => e.Group == filter);\n\n        private void ApplyFilter()\n        {\n            visible = Filter(NroAchievements.Entries, group == 0 ? null : groups[group]);\n            page = 0;\n        }\n\n        private void StepGroup(int direction)\n        {\n            group = (group + direction + groups.Length) % groups.Length;\n            ApplyFilter();\n        }\n\n        private static void PaintRect(Rect r, Color tint)\n        {\n            if (Event.current.type != EventType.Repaint || r.width <= 0 || r.height <= 0) return;\n            Color previous = GUI.color;\n            GUI.color = tint;\n            GUI.DrawTexture(r, Texture2D.whiteTexture);\n            GUI.color = previous;\n        }\n\n        private void PaintProgress(Rect rect,long amount,long target)\n        {\n            PaintRect(rect, track);\n            float ratio = target > 0 ? (float)((decimal)global::System.Math.Max(0, global::System.Math.Min(amount,target)) / target) : 0f;\n            if (ratio > 0) PaintRect(new Rect(rect.x, rect.y, rect.width * ratio, rect.height), fill);\n        }\n\n        private void EnsureStyles()\n        {\n            if (titleStyle != null) return;\n            titleStyle = new GUIStyle(GUI.skin.label) { fontSize = 18, fontStyle = FontStyle.Bold,\n                alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip };\n            infoStyle = new GUIStyle(GUI.skin.label) { fontSize = 12, alignment = TextAnchor.MiddleLeft,\n                clipping = TextClipping.Clip };\n            centerStyle = new GUIStyle(infoStyle) { alignment = TextAnchor.MiddleCenter };\n            bodyStyle = new GUIStyle(titleStyle) { fontSize = 15, wordWrap = true, \n                alignment = TextAnchor.UpperLeft, clipping = TextClipping.Clip };\n            titleStyle.normal.textColor = new Color(.97f,.97f,.89f);\n            bodyStyle.normal.textColor = titleStyle.normal.textColor;\n            infoStyle.normal.textColor = new Color(.83f,.90f,.94f);\n            centerStyle.normal.textColor = infoStyle.normal.textColor;\n        }\n\n        private void OnGUI()\n        {\n            if (!opened) return;\n            if (!LocalTraining.IsPlaying || TileMap.mapID != AruMap) { Close(); return; }\n            Rect safe = Screen.safeArea;\n            if (safe.width < 1 || safe.height < 1) return;\n            float scale = Mathf.Min(safe.width / 340f, safe.height / 350f);\n            float width = Mathf.Min(620f, safe.width / scale - 14f);\n            float height = Mathf.Min(488f, safe.height / scale - 14f);\n            float left = safe.xMin + (safe.width - width * scale) / 2f;\n            float top = Screen.height - safe.yMax + (safe.height - height * scale) / 2f;\n            Matrix4x4 oldMatrix = GUI.matrix;\n            Color oldColor = GUI.color;\n            int oldDepth = GUI.depth;\n            bool oldEnabled = GUI.enabled;\n            try\n            {\n                GUI.matrix = Matrix4x4.TRS(new Vector3(left,top,0), Quaternion.identity, new Vector3(scale,scale,1));\n                GUI.depth = -160;\n                GUI.enabled = true;\n                GUI.color = Color.white;\n                EnsureStyles();\n                PaintRect(new Rect(0,0,width,height), frame);\n                PaintRect(new Rect(1,1,width-2,height-2), panel);\n                GUI.Label(new Rect(12,7,width-108,28), "SỔ THÀNH TỰU", titleStyle);\n                if (GUI.Button(new Rect(width-85,6,74,35), "Đóng")) { Close(); return; }\n                if (detail != null) PaintDetail(width,height);\n                else PaintList(width,height);\n            }\n            finally { GUI.matrix=oldMatrix; GUI.color=oldColor; GUI.depth=oldDepth; GUI.enabled=oldEnabled; }\n        }\n\n        private void PaintList(float width,float height)\n        {\n            int completed = 0, claimed = 0;\n            foreach (var entry in NroAchievements.Entries)\n            {\n                if (NroAchievements.Value(entry) >= entry.Target) completed++;\n                if (NroAchievements.IsClaimed(entry)) claimed++;\n            }\n            GUI.Label(new Rect(12,39,width-24,19), completed + "/" + NroAchievements.Entries.Length +\n                " hoàn thành  ·  " + claimed + " đã nhận thưởng", infoStyle);\n            if (GUI.Button(new Rect(11,63,42,34), "‹")) StepGroup(-1);\n            if (GUI.Button(new Rect(width-53,63,42,34), "›")) StepGroup(1);\n            GUI.Label(new Rect(57,65,width-114,30), groups[group] + "   (" + visible.Length + ")", centerStyle);\n            int rows = RowsFor(height);\n            int pages = PageCount(visible.Length, rows);\n            page = Mathf.Clamp(page,0,pages-1);\n            for (int i=0;i<rows;i++)\n            {\n                int index = page*rows+i;\n                if (index>=visible.Length) break;\n                var entry = visible[index];\n                long amount = NroAchievements.Value(entry);\n                bool received = NroAchievements.IsClaimed(entry);\n                string percent = received ? "Đã nhận" : ProgressPercent(amount,entry.Target) + "%";\n                float y = 104+i*49;\n                if (GUI.Button(new Rect(11,y,width-22,45), GUIContent.none)) { detail=entry; return; }\n                GUI.Label(new Rect(18,y+3,width-103,20), entry.Title, infoStyle);\n                GUI.Label(new Rect(width-82,y+3,64,20), percent, centerStyle);\n                PaintProgress(new Rect(20,y+29,width-40,6),amount,entry.Target);\n            }\n            float bottom = height-44;\n            bool enabled = GUI.enabled;\n            GUI.enabled = page>0;\n            if (GUI.Button(new Rect(11,bottom,83,34), "Trang trước")) page--;\n            GUI.enabled = page+1<pages;\n            if (GUI.Button(new Rect(width-94,bottom,83,34), "Trang sau")) page++;\n            GUI.enabled = enabled;\n            GUI.Label(new Rect(98,bottom,width-196,34), (page+1) + " / " + pages, centerStyle);\n        }\n\n        internal static string FormatTraining(long millis)\n        {\n            long seconds = global::System.Math.Max(0L, millis) / 1000;\n            return (seconds / 60).ToString(vi) + "p " + (seconds % 60).ToString("D2",vi) + "s";\n        }\n\n        private void PaintDetail(float width,float height)\n        {\n            var entry = detail;\n            long amount = NroAchievements.Value(entry);\n            int percent = ProgressPercent(amount,entry.Target);\n            bool received = NroAchievements.IsClaimed(entry);\n            GUI.Label(new Rect(15,51,width-30,51), entry.Title, bodyStyle);\n            GUI.Label(new Rect(15,102,width-30,24), entry.Group, infoStyle);\n            GUI.Label(new Rect(15,130,width-30,74), entry.Detail, bodyStyle);\n            string measured = entry.Kind == "training-ms"\n                ? FormatTraining(amount) + " / " + FormatTraining(entry.Target) + "   ·   " + percent + "%"\n                : amount.ToString("N0",vi) + " / " + entry.Target.ToString("N0",vi) + "   ·   " + percent + "%";\n            GUI.Label(new Rect(15,height-126,width-30,24), measured, infoStyle);\n            PaintProgress(new Rect(15,height-96,width-30,9),amount,entry.Target);\n            GUI.Label(new Rect(15,height-82,width-30,24), "Phần thưởng: 100 Ngọc Xanh", infoStyle);\n            if (GUI.Button(new Rect(11,height-44,84,34), "Quay lại")) { detail=null; return; }\n            bool enabled = GUI.enabled;\n            GUI.enabled = !received && percent==100;\n            string label = received ? "Đã nhận thưởng" : percent==100 ? "Nhận 100 Ngọc Xanh" : "Chưa hoàn thành";\n            if (GUI.Button(new Rect(width-173,height-44,162,34),label))\n                NroAchievements.Claim(entry);\n            GUI.enabled=enabled;\n        }\n    }\n}\n'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])/"Assets/Scripts"
+game=root/"Assembly-CSharp/Game1"
+def edit(p,a,b):
+ t=p.read_text(encoding="utf-8-sig")
+ if t.count(a)!=1: raise RuntimeError((str(p),a,t.count(a)))
+ p.write_text(t.replace(a,b),encoding="utf-8")
+p=game/"LocalWorldActors.cs"
+edit(p,"Npc.arrNpcTemplate = new NpcTemplate[Definitions.npcs.Length];",
+"""Npc.arrNpcTemplate = new NpcTemplate[global::System.Math.Max(Definitions.npcs.Length, NroAchievementScreen.NpcTemplateId + 1)];""")
+edit(p,"""                GameScr.vNpc.addElement(npc);
+            }
+            for (int i = 0; i < map.mobs.Length; i++) AddMob(map.mobs[i], i);""",
+"""                GameScr.vNpc.addElement(npc);
+            }
+            if (map.id == NroAchievementScreen.AruMap)
+            {
+                const int type = NroAchievementScreen.NpcTemplateId;
+                var model = Npc.arrNpcTemplate[49]; // Đường Tăng, original body and portrait.
+                Npc.arrNpcTemplate[type] = new NpcTemplate
+                {
+                    npcTemplateId = type, name = "Sứ giả Thành tựu", headId = model.headId,
+                    bodyId = model.bodyId, legId = model.legId, menu = Array.Empty<string[]>()
+                };
+                int x = NroAchievementScreen.AruX;
+                int y = 432;
+                if (!TileMap.tileTypeAt(x, y, 2)) y = LocalTraining.FindGround(x, 0).y;
+                GameScr.vNpc.addElement(new Npc(GameScr.vNpc.size(), 0, x, y + 3, type, 4544));
+            }
+            for (int i = 0; i < map.mobs.Length; i++) AddMob(map.mobs[i], i);""")
+edit(game/"LocalTraining.cs",
+"""            InfoDlg.hide();
+            LocalWorldCatalog.NpcSpawn npc = Array.Find(currentMap.npcs, item => item.typeId == npcId);""",
+"""            InfoDlg.hide();
+            if (npcId == NroAchievementScreen.NpcTemplateId && currentMap?.id == NroAchievementScreen.AruMap)
+            {
+                NroAchievementScreen.OpenFromNpc();
+                return;
+            }
+            LocalWorldCatalog.NpcSpawn npc = Array.Find(currentMap.npcs, item => item.typeId == npcId);""")
+p=root/"NroPortableSaveMenu.cs"
+edit(p,"""    internal static bool BlocksGameplay => instance != null && (instance.opened || instance.picking);""",
+"""    internal static bool BlocksGameplay => Game1.NroAchievementScreen.BlocksGameplay ||
+        instance != null && (instance.opened || instance.picking);""")
+edit(p,"        if (instance == null) return false;\n        if (BlocksGameplay) return true;",
+"""        if (BlocksGameplay) return true;
+        if (instance == null) return false;""")
+edit(p,"        if (opened == value || picking) return;",
+"""        if (opened == value || picking || (value && Game1.NroAchievementScreen.BlocksGameplay)) return;""")
+target=game/"NroAchievementScreen.cs"
+target.write_text(SCREEN_SOURCE,encoding="utf-8")
+target.with_suffix(".cs.meta").write_text("fileFormatVersion: 2\nguid: 178e06ea721e4b2d8de64824feaab399\n", encoding="ascii")
+PY_ACHIEVEMENT_SCREEN
+
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/NroAchievements.cs' <<'CS_NRO_ACHIEVEMENTS'
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace Game1
+{
+    internal static class NroAchievements
+    {
+        internal const int Reward = 100;
+        internal sealed class Entry
+        {
+            internal readonly string Key, Title, Detail, Group, Kind;
+            internal readonly long Target;
+            internal readonly bool Distinct;
+            private readonly HashSet<string> filter;
+            internal Entry(string key, string title, string detail, string group, long target, string kind, string filterText, bool distinct)
+            {
+                Key = key; Title = title; Detail = detail; Group = group; Target = target; Kind = kind; Distinct = distinct;
+                if (filterText != "*") filter = new HashSet<string>(filterText.Split('|'), StringComparer.Ordinal);
+            }
+
+            internal bool Matches(string parameter) => filter == null || filter.Contains(parameter);
+        }
+
+        // This optional array is stored in the existing Wallet record, alongside its gems.
+        // Missing in legacy saves means an empty book (not a reset of any other game state).
+        [Serializable]
+        internal sealed class Progress
+        {
+            public string key;
+            public long count;
+            public string[] seen;
+            public bool claimed;
+        }
+
+        private sealed class State
+        {
+            internal long Count;
+            internal bool Claimed;
+            internal HashSet<string> Seen;
+        }
+
+        internal static readonly Entry[] Entries = NroAchievementCatalog.Entries;
+        private static readonly Dictionary<string, Entry> byKey = new Dictionary<string, Entry>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, List<Entry>> byKind = new Dictionary<string, List<Entry>>(StringComparer.Ordinal);
+
+        static NroAchievements()
+        {
+            foreach (Entry entry in Entries)
+            {
+                byKey.Add(entry.Key, entry);
+                if (!byKind.TryGetValue(entry.Kind, out List<Entry> bucket))
+                {
+                    bucket = new List<Entry>();
+                    byKind.Add(entry.Kind, bucket);
+                }
+                bucket.Add(entry);
+            }
+        }
+
+        private static bool ValidParameter(string parameter) => parameter != null && parameter.Length > 0 && parameter.Length <= 64;
+        internal static string Id(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+        internal sealed class Book
+        {
+            private readonly Dictionary<string, State> states = new Dictionary<string, State>(StringComparer.Ordinal);
+            private Progress[] cached;
+
+            internal Book(Progress[] records)
+            {
+                if (records == null) return;
+                foreach (Progress record in records)
+                {
+                    if (record == null || record.key == null || !byKey.TryGetValue(record.key, out Entry entry)) continue;
+                    State state = GetOrCreate(entry);
+                    state.Claimed |= record.claimed;
+                    if (entry.Distinct)
+                    {
+                        if (record.seen == null) continue;
+                        foreach (string parameter in record.seen)
+                        {
+                            if (state.Seen.Count >= entry.Target) break;
+                            if (ValidParameter(parameter) && entry.Matches(parameter)) state.Seen.Add(parameter);
+                        }
+                    }
+                    else state.Count = global::System.Math.Max(state.Count, global::System.Math.Max(0L, global::System.Math.Min(entry.Target, record.count)));
+                }
+            }
+
+            private State GetOrCreate(Entry entry)
+            {
+                if (!states.TryGetValue(entry.Key, out State state))
+                {
+                    state = new State { Seen = entry.Distinct ? new HashSet<string>(StringComparer.Ordinal) : null };
+                    states.Add(entry.Key, state);
+                }
+                return state;
+            }
+
+            internal long ValueOf(Entry entry)
+            {
+                if (entry == null || !states.TryGetValue(entry.Key, out State state)) return 0;
+                if (state.Claimed) return entry.Target;
+                return state.Seen != null ? state.Seen.Count : state.Count;
+            }
+
+            internal bool Claimed(Entry entry) => entry != null && states.TryGetValue(entry.Key, out State state) && state.Claimed;
+
+            internal bool RecordEvent(string kind, string parameter, long count)
+            {
+                if (count <= 0 || string.IsNullOrEmpty(kind) || !byKind.TryGetValue(kind, out List<Entry> bucket)) return false;
+                parameter = parameter ?? string.Empty;
+                bool changed = false;
+                foreach (Entry entry in bucket)
+                {
+                    if (!entry.Matches(parameter) || (entry.Distinct && !ValidParameter(parameter))) continue;
+                    State state = GetOrCreate(entry);
+                    if (state.Claimed) continue;
+                    if (entry.Distinct)
+                    {
+                        if (state.Seen.Count < entry.Target && state.Seen.Add(parameter)) changed = true;
+                    }
+                    else if (state.Count < entry.Target)
+                    {
+                        state.Count += global::System.Math.Min(count, entry.Target - state.Count);
+                        changed = true;
+                    }
+                }
+                if (changed) cached = null;
+                return changed;
+            }
+
+            internal bool BeginClaim(Entry entry)
+            {
+                if (entry == null || !byKey.TryGetValue(entry.Key, out Entry actual) || !ReferenceEquals(actual, entry)
+                    || Claimed(entry) || ValueOf(entry) < entry.Target) return false;
+                states[entry.Key].Claimed = true;
+                cached = null;
+                return true;
+            }
+
+            internal void RevertClaim(Entry entry)
+            {
+                if (states.TryGetValue(entry.Key, out State state)) state.Claimed = false;
+                cached = null;
+            }
+
+            internal Progress[] Snapshot()
+            {
+                if (cached != null) return cached;
+                var records = new List<Progress>(states.Count);
+                foreach (Entry entry in Entries)
+                {
+                    if (!states.TryGetValue(entry.Key, out State state)) continue;
+                    long count = state.Seen != null ? state.Seen.Count : state.Count;
+                    if (count == 0 && !state.Claimed) continue;
+                    string[] seen = null;
+                    if (state.Seen != null)
+                    {
+                        seen = new string[state.Seen.Count];
+                        state.Seen.CopyTo(seen);
+                        Array.Sort(seen, StringComparer.Ordinal);
+                    }
+                    records.Add(new Progress { key = entry.Key, count = count, seen = seen, claimed = state.Claimed });
+                }
+                return cached = records.ToArray();
+            }
+        }
+
+        internal static long Value(Entry entry) => LocalTraining.AchievementWallet?.AchievementBook.ValueOf(entry) ?? 0L;
+        internal static bool IsClaimed(Entry entry) => LocalTraining.AchievementWallet?.AchievementBook.Claimed(entry) ?? false;
+        internal static bool Claim(Entry entry) => LocalTraining.AchievementWallet?.TryClaimAchievement(entry) ?? false;
+
+        internal static void Record(string kind, string parameter = "", long count = 1)
+        {
+            if (NroSaveCopy.PortableBootStaging) return;
+            if (LocalTraining.AchievementWallet?.AchievementBook.RecordEvent(kind, parameter, count) == true &&
+                kind != "training-ms")
+                LocalTraining.RequestAchievementSave(); // Training already checkpoints every fifteen seconds.
+        }
+    }
+}
+CS_NRO_ACHIEVEMENTS
+printf '%s\n' 'fileFormatVersion: 2' 'guid: fb87097ac4634daaa8e6f6de362973dc' > 'Assets/Scripts/Assembly-CSharp/Game1/NroAchievements.cs.meta'
+
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/NroAchievementCatalog.cs' <<'CS_NRO_ACHIEVEMENT_CATALOG'
+namespace Game1
+{
+    internal static class NroAchievementCatalog
+    {
+        internal static readonly NroAchievements.Entry[] Entries = new NroAchievements.Entry[]
+        {
+            new NroAchievements.Entry("map0", "Miền Fide", "Ghé 8 bản đồ khác nhau tại miền fide.", "Đi xa", 8L, "map-visit", "63|64|65|66|67|68|69|70|71|72|73|74|75|76|77|79|80|81|82|83", true),
+            new NroAchievements.Entry("map1", "Tương Lai", "Ghé 6 bản đồ khác nhau tại tương lai.", "Đi xa", 6L, "map-visit", "92|93|94|96|97|98|99|100|102|103", true),
+            new NroAchievements.Entry("map2", "Miền Cold", "Ghé 6 bản đồ khác nhau tại miền cold.", "Đi xa", 6L, "map-visit", "105|106|107|108|109|110", true),
+            new NroAchievements.Entry("world25", "Túi đầy dấu chân", "Ghé 25 bản đồ khác nhau.", "Đi xa", 25L, "map-visit", "*", true),
+            new NroAchievements.Entry("world65", "Dấu chân khắp vũ trụ", "Ghé 65 bản đồ khác nhau.", "Đi xa", 65L, "map-visit", "*", true),
+            new NroAchievements.Entry("three-planets", "Một vòng ba hành tinh", "Ghé đủ Trái Đất, Naméc và Xayda.", "Đi xa", 3L, "continent-visit", "0|1|2", true),
+            new NroAchievements.Entry("visit114", "Chạm bến phi thuyền", "Ghé Cổng phi thuyền.", "Đi xa", 1L, "map-visit", "114", false),
+            new NroAchievements.Entry("visit129", "Khán giả có vé", "Ghé Đại hội võ thuật.", "Đi xa", 1L, "map-visit", "129", false),
+            new NroAchievements.Entry("visit126", "Đón tuyết ở Santa", "Ghé Thành phố Santa.", "Đi xa", 1L, "map-visit", "126", false),
+            new NroAchievements.Entry("visit136", "Lối xuống hang sâu", "Ghé Hang Bạch Tuộc.", "Đi xa", 1L, "map-visit", "136", false),
+            new NroAchievements.Entry("visit138", "Cập cảng cờ đen", "Ghé Cảng hải tặc.", "Đi xa", 1L, "map-visit", "138", false),
+            new NroAchievements.Entry("visit140", "Vé đến Potaufeu", "Ghé Hang động Potaufeu.", "Đi xa", 1L, "map-visit", "140", false),
+            new NroAchievements.Entry("visit165", "Lạc vào thần thoại", "Ghé Vùng đất thần thoại.", "Đi xa", 1L, "map-visit", "165", false),
+            new NroAchievements.Entry("visit0", "Ghé lại quê Aru", "Ghé Làng Aru.", "Đi xa", 1L, "map-visit", "0", false),
+            new NroAchievements.Entry("daily-ranger", "Bò Mộng đổi đề", "Nhận thưởng 5 nhiệm vụ ngày có mã khác nhau ở Bò Mộng.", "Hậu cần", 5L, "daily-claim", "*", true),
+            new NroAchievements.Entry("visit42", "Vách núi quê nhà", "Ghé Vách núi Aru.", "Đi xa", 1L, "map-visit", "42", false),
+            new NroAchievements.Entry("visit84", "Vị khách từ xa", "Ghé Siêu Thị.", "Đi xa", 1L, "map-visit", "84", false),
+            new NroAchievements.Entry("planet0", "Người đi nhiều ở Trái Đất", "Ghé 6 bản đồ khác nhau trong vùng gốc của Trái Đất.", "Đi xa", 6L, "map-visit", "0|1|2|3|4|5|6|21|24|27|28|29|30|39|42|46|47|54|55|56|57|58|59|60|61|62", true),
+            new NroAchievements.Entry("planet1", "Người đi nhiều ở Naméc", "Ghé 6 bản đồ khác nhau trong vùng gốc của Naméc.", "Đi xa", 6L, "map-visit", "7|8|9|10|11|12|13|22|25|31|32|33|34|40|43", true),
+            new NroAchievements.Entry("planet2", "Người đi nhiều ở Xayda", "Ghé 6 bản đồ khác nhau trong vùng gốc của Xayda.", "Đi xa", 6L, "map-visit", "14|15|16|17|18|19|20|23|26|35|36|37|38|41|44|52|53", true),
+            new NroAchievements.Entry("roster114", "Đội Cổng phi thuyền", "Hạ 4 boss khác nhau trong nhóm boss của Cổng phi thuyền.", "Săn boss", 4L, "boss-kill", "MABU_MAP|SUPER_BU|BU_TENK|DRABULA_TANG1", true),
+            new NroAchievements.Entry("roster129", "Võ đài đợi người thắng", "Hạ 8 boss khác nhau trong nhóm boss của Đại hội võ thuật.", "Săn boss", 8L, "boss-kill", "SOI_HEC_QUYN|CHA_PA|DRACULA|VO_HINH|BONG_BANG|VUA_QUY_SATAN|THO_DAU_BAC|PON_PUT|CHAN_XU|TAU_PAY_PAY|YAMCHA|JACKY_CHUN|THIEN_XIN_HANG|THIEN_XIN_HANG_CLONE|LIU_LIU", true),
+            new NroAchievements.Entry("roster138", "Bộ ba Cảng hải tặc", "Hạ 3 boss khác nhau trong nhóm boss của Cảng hải tặc.", "Săn boss", 3L, "boss-kill", "NAMI|CHOPPER|ROBIN", true),
+            new NroAchievements.Entry("roster136", "Săn Hải tặc trong hang", "Hạ 3 boss khác nhau trong nhóm boss của Hang Bạch Tuộc.", "Săn boss", 3L, "boss-kill", "USOPP|FRANKY|BROOK", true),
+            new NroAchievements.Entry("boss_super_bu", "Hết đường hợp thể", "Hạ Super Bư.", "Săn boss", 1L, "boss-kill", "SUPER_BU", false),
+            new NroAchievements.Entry("boss_bu_tenk", "Chặn tên phá bĩnh", "Hạ Bư Tênk.", "Săn boss", 1L, "boss-kill", "BU_TENK", false),
+            new NroAchievements.Entry("boss_drabula_tang1", "Nắm bóng trong tay", "Hạ Drabula.", "Săn boss", 1L, "boss-kill", "DRABULA_TANG1", false),
+            new NroAchievements.Entry("boss_mabu_map", "Món ngọt để sau", "Hạ Mabư.", "Săn boss", 1L, "boss-kill", "MABU_MAP", false),
+            new NroAchievements.Entry("boss_santa_claus", "Lễ hội dẹp quái", "Hạ Ông già Nôen.", "Săn boss", 1L, "boss-kill", "SANTA_CLAUS", false),
+            new NroAchievements.Entry("boss_potaufeu_clone", "Bản sao đi sau", "Hạ Nhân bản Gohan.", "Săn boss", 1L, "boss-kill", "POTAUFEU_CLONE", false),
+            new NroAchievements.Entry("boss_usopp", "Ống ngắm rơi rồi", "Hạ Usopp.", "Săn boss", 1L, "boss-kill", "USOPP", false),
+            new NroAchievements.Entry("beam-underground", "Quét đường hầm", "Kết liễu 12 địch bằng Super Kame trong phó bản.", "Thử chiêu", 12L, "dungeon-skill-kill", "24", false),
+            new NroAchievements.Entry("boss_brook", "Khúc nhạc xương", "Hạ Brook.", "Săn boss", 1L, "boss-kill", "BROOK", false),
+            new NroAchievements.Entry("boss_nami", "Chớp tắt trên cảng", "Hạ Nami.", "Săn boss", 1L, "boss-kill", "NAMI", false),
+            new NroAchievements.Entry("three-elixirs", "Ba bình tiếp sức", "Kích hoạt đủ ba vật phẩm Cuồng Nộ, Bổ Huyết và Giáp Xên.", "Hậu cần", 3L, "shop-boost", "381|382|384", true),
+            new NroAchievements.Entry("boss_robin", "Một nghìn cánh tay", "Hạ Robin.", "Săn boss", 1L, "boss-kill", "ROBIN", false),
+            new NroAchievements.Entry("boss_liu_liu", "Chiếc ghế đổi chủ", "Hạ Liu Liu.", "Săn boss", 1L, "boss-kill", "LIU_LIU", false),
+            new NroAchievements.Entry("boss_vua_quy_satan", "Màn cuối của Quỷ vương", "Hạ Vua Quỷ Sa tăng.", "Săn boss", 1L, "boss-kill", "VUA_QUY_SATAN", false),
+            new NroAchievements.Entry("boss_thien_xin_hang", "Ba mắt vẫn trượt", "Hạ Thiên Xin Hăng.", "Săn boss", 1L, "boss-kill", "THIEN_XIN_HANG", false),
+            new NroAchievements.Entry("boss_jacky_chun", "Võ sư cuối buổi", "Hạ Jacky Chun.", "Săn boss", 1L, "boss-kill", "JACKY_CHUN", false),
+            new NroAchievements.Entry("boss_soi_hec_quyn", "Răng nanh chạm đất", "Hạ Sói Hẹc Quyn.", "Săn boss", 1L, "boss-kill", "SOI_HEC_QUYN", false),
+            new NroAchievements.Entry("dungeon-multi-tech", "Không một bài tủ", "Trong phó bản, kết liễu địch bằng 4 chiêu khác nhau.", "Thử chiêu", 4L, "dungeon-skill-kill", "*", true),
+            new NroAchievements.Entry("boss_species", "Sổ mặt boss", "Hạ 25 loại boss khác nhau.", "Săn boss", 25L, "boss-kill", "*", true),
+            new NroAchievements.Entry("boss_many", "Đêm dài săn boss", "Hạ 75 boss.", "Săn boss", 75L, "boss-kill", "*", false),
+            new NroAchievements.Entry("dg1", "Về đích: Doanh trại Độc Nhãn", "Hoàn thành Doanh trại Độc Nhãn.", "Phó bản", 1L, "dungeon-clear", "1:0|1:110", false),
+            new NroAchievements.Entry("dg2", "Về đích: Bản đồ kho báu", "Hoàn thành Bản đồ kho báu.", "Phó bản", 1L, "dungeon-clear", "2:0|2:110", false),
+            new NroAchievements.Entry("dg3", "Về đích: Khí gas hủy diệt", "Hoàn thành Khí gas hủy diệt.", "Phó bản", 1L, "dungeon-clear", "3:0|3:110", false),
+            new NroAchievements.Entry("dg4", "Về đích: Con đường rắn độc", "Hoàn thành Con đường rắn độc.", "Phó bản", 1L, "dungeon-clear", "4:0|4:110", false),
+            new NroAchievements.Entry("dg5", "Về đích: Đại hội võ thuật", "Hoàn thành Đại hội võ thuật.", "Phó bản", 1L, "dungeon-clear", "5:0|5:110", false),
+            new NroAchievements.Entry("dg6", "Về đích: Phi thuyền Babiday", "Hoàn thành Phi thuyền Babiday.", "Phó bản", 1L, "dungeon-clear", "6:0|6:110", false),
+            new NroAchievements.Entry("dg7", "Về đích: Ngũ Hành Sơn", "Hoàn thành Ngũ Hành Sơn.", "Phó bản", 1L, "dungeon-clear", "7:0|7:110", false),
+            new NroAchievements.Entry("dg8", "Về đích: Potaufeu", "Hoàn thành Potaufeu.", "Phó bản", 1L, "dungeon-clear", "8:0|8:110", false),
+            new NroAchievements.Entry("dg9", "Về đích: Hành tinh ngục tù", "Hoàn thành Hành tinh ngục tù.", "Phó bản", 1L, "dungeon-clear", "9:0|9:110", false),
+            new NroAchievements.Entry("dgall", "Sổ ải không trang trắng", "Hoàn thành đủ 9 phó bản khác nhau ở cấp thường.", "Phó bản", 9L, "dungeon-clear", "1:0|2:0|3:0|4:0|5:0|6:0|7:0|8:0|9:0", true),
+            new NroAchievements.Entry("dgclean1", "Trại không cần cáng", "Hoàn thành Doanh trại Độc Nhãn mà không gục trong lượt đó.", "Phó bản", 1L, "dungeon-clear-no-knockout", "1:0|1:110", false),
+            new NroAchievements.Entry("dgclean3", "Khí cạn, quân còn", "Hoàn thành Khí gas hủy diệt mà không gục trong lượt đó.", "Phó bản", 1L, "dungeon-clear-no-knockout", "3:0|3:110", false),
+            new NroAchievements.Entry("dgclean4", "Đường rắn vững chân", "Hoàn thành Con đường rắn độc mà không gục trong lượt đó.", "Phó bản", 1L, "dungeon-clear-no-knockout", "4:0|4:110", false),
+            new NroAchievements.Entry("dgclean5", "Đài võ không ngã", "Hoàn thành Đại hội võ thuật mà không gục trong lượt đó.", "Phó bản", 1L, "dungeon-clear-no-knockout", "5:0|5:110", false),
+            new NroAchievements.Entry("dgclean6", "Rời tàu bằng hai chân", "Hoàn thành Phi thuyền Babiday mà không gục trong lượt đó.", "Phó bản", 1L, "dungeon-clear-no-knockout", "6:0|6:110", false),
+            new NroAchievements.Entry("dgclean8", "Rời Potaufeu an toàn", "Hoàn thành Potaufeu mà không gục trong lượt đó.", "Phó bản", 1L, "dungeon-clear-no-knockout", "8:0|8:110", false),
+            new NroAchievements.Entry("skill1", "Sóng xanh cổ điển", "Kết liễu 25 địch bằng Kamejoko.", "Thử chiêu", 25L, "skill-kill", "1", false),
+            new NroAchievements.Entry("skillboss1", "Chốt trận bằng Kamejoko", "Kết liễu một boss bằng Kamejoko.", "Thử chiêu", 1L, "skill-boss-kill", "1", false),
+            new NroAchievements.Entry("skill10", "Triệu kiếm xuống trận", "Kết liễu 30 địch bằng Vạn Kiếm Tu Tiên.", "Thử chiêu", 30L, "skill-kill", "10", false),
+            new NroAchievements.Entry("skillboss10", "Chốt trận bằng Vạn Kiếm Tu Tiên", "Kết liễu một boss bằng Vạn Kiếm Tu Tiên.", "Thử chiêu", 1L, "skill-boss-kill", "10", false),
+            new NroAchievements.Entry("skill20", "Kiếm không vội", "Kết liễu 18 địch bằng Dịch Chuyển Tức Thời.", "Thử chiêu", 18L, "skill-kill", "20", false),
+            new NroAchievements.Entry("skillboss20", "Chốt trận bằng Dịch Chuyển Tức Thời", "Kết liễu một boss bằng Dịch Chuyển Tức Thời.", "Thử chiêu", 1L, "skill-boss-kill", "20", false),
+            new NroAchievements.Entry("skill22", "Đỏ mưa trên ải", "Kết liễu 50 địch bằng Nhất Kiếm Khai Hoàng.", "Thử chiêu", 50L, "skill-kill", "22", false),
+            new NroAchievements.Entry("skillboss22", "Chốt trận bằng Nhất Kiếm Khai Hoàng", "Kết liễu một boss bằng Nhất Kiếm Khai Hoàng.", "Thử chiêu", 1L, "skill-boss-kill", "22", false),
+            new NroAchievements.Entry("skill24", "Xuyên hàng dọc", "Kết liễu 45 địch bằng Super Kame.", "Thử chiêu", 45L, "skill-kill", "24", false),
+            new NroAchievements.Entry("skillboss24", "Chốt trận bằng Super Kame", "Kết liễu một boss bằng Super Kame.", "Thử chiêu", 1L, "skill-boss-kill", "24", false),
+            new NroAchievements.Entry("skillmix", "Không chỉ một bài", "Kết liễu địch bằng 5 kỹ năng khác nhau.", "Thử chiêu", 5L, "skill-kill", "*", true),
+            new NroAchievements.Entry("bosskill_skillmix", "Đổi chiêu hạ trùm", "Dùng 3 kỹ năng khác nhau để kết liễu boss.", "Thử chiêu", 3L, "skill-boss-kill", "*", true),
+            new NroAchievements.Entry("dodge", "Lách vừa kịp", "Thực hiện 25 cú né hoàn hảo.", "Né đòn", 25L, "perfect-dodge", "*", false),
+            new NroAchievements.Entry("counter", "Né rồi trả đòn", "Đánh trúng 15 đòn phản công sau né hoàn hảo.", "Né đòn", 15L, "counter-hit", "*", false),
+            new NroAchievements.Entry("bean", "Đậu cứu nguy", "Dùng đậu thần 5 lần khi còn dưới 25% HP.", "Hậu cần", 5L, "panic-bean", "*", false),
+            new NroAchievements.Entry("training_time", "Giữ nhịp tự luyện", "Tích lũy 30 phút tự luyện thực tế.", "Luyện tập", 1800000L, "training-ms", "*", false),
+            new NroAchievements.Entry("pet_together", "Cùng đệ tử lên đường", "Để đệ tử kết liễu 40 quái.", "Đồng hành", 40L, "pet-kill", "*", false),
+            new NroAchievements.Entry("pet_mix", "Đệ tử có sổ săn", "Để đệ tử kết liễu 8 loại quái khác nhau.", "Đồng hành", 8L, "pet-kill", "*", true),
+            new NroAchievements.Entry("loot_god", "Đồ thần không nằm mãi dưới đất", "Nhặt 4 món Thần Linh rơi trên đất.", "Hậu cần", 4L, "loot", "555|556|562|563|561", false),
+            new NroAchievements.Entry("loot_destroy", "Nặng tay nhặt báu", "Nhặt 2 món Hủy Diệt rơi trên đất.", "Hậu cần", 2L, "loot", "650|651|657|658|656", false),
+            new NroAchievements.Entry("loot_mix", "Chiến lợi phẩm có gu", "Nhặt được 6 mẫu trang bị Thần Linh hoặc Hủy Diệt khác nhau.", "Hậu cần", 6L, "loot", "555|556|562|563|561|650|651|657|658|656", true),
+            new NroAchievements.Entry("forge_any", "Lửa lò có công", "Nâng trang bị thành công 10 lần.", "Hậu cần", 10L, "forge", "*", false),
+            new NroAchievements.Entry("forge_7", "Một lần rực lò", "Nâng thành công một món trang bị lên +7.", "Hậu cần", 1L, "forge", "7", false),
+            new NroAchievements.Entry("mobpack0", "Tuần tra buổi sớm", "Hạ đủ 4 loại: Khủng long, Lợn lòi, Quỷ đất, Khủng long mẹ.", "Săn quái", 4L, "mob-kill", "1|2|3|4", true),
+            new NroAchievements.Entry("mobpack1", "Thợ săn đường mòn", "Hạ đủ 4 loại: Lợn lòi mẹ, Quỷ đất mẹ, Thằn lằn bay, Phi long.", "Săn quái", 4L, "mob-kill", "5|6|7|8", true),
+            new NroAchievements.Entry("mobpack2", "Sổ tay ngoài đồng", "Hạ đủ 4 loại: Quỷ bay, Thằn lằn mẹ, Phi long mẹ, Quỷ bay mẹ.", "Săn quái", 4L, "mob-kill", "9|10|11|12", true),
+            new NroAchievements.Entry("mobpack3", "Vượt dải đất đá", "Hạ đủ 4 loại: Ốc mượn hồn, Ốc sên, Heo Xayda mẹ, Heo rừng.", "Săn quái", 4L, "mob-kill", "13|14|15|16", true),
+            new NroAchievements.Entry("mobpack4", "Dò dấu chân lạ", "Hạ đủ 4 loại: Heo da xanh, Heo Xayda, Heo rừng mẹ, Heo xanh mẹ.", "Săn quái", 4L, "mob-kill", "17|18|19|20", true),
+            new NroAchievements.Entry("mobpack5", "Một vòng vùng sâu", "Hạ đủ 4 loại: Alien, Bulon, Ukulele, Quỷ mập.", "Săn quái", 4L, "mob-kill", "21|22|23|24", true),
+            new NroAchievements.Entry("mobpack6", "Đánh thức rừng", "Hạ đủ 4 loại: Tambourine, Drum, Akkuman, Thằn lằn bay 2.", "Săn quái", 4L, "mob-kill", "25|26|27|28", true),
+            new NroAchievements.Entry("critical-mixer", "Gom ba vệt vàng", "Dùng 3 chiêu khác nhau để kết liễu địch bằng chí mạng.", "Thử chiêu", 3L, "crit-kill", "*", true),
+            new NroAchievements.Entry("mobpack8", "Gác đường cũ", "Hạ đủ 4 loại: Quỷ địa ngục, Lính độc nhãn, Lính độc nhãn, Sói xám.", "Săn quái", 4L, "mob-kill", "33|34|35|36", true),
+            new NroAchievements.Entry("mobpack9", "Tổ săn cơ động", "Hạ đủ 4 loại: Robot bay, Robot thép, Nappa, Soldier.", "Săn quái", 4L, "mob-kill", "37|38|39|40", true),
+            new NroAchievements.Entry("close-shortcut", "Nắm đấm xuyên ải", "Kết liễu 15 địch trong phó bản bằng Kaioken cũ.", "Thử chiêu", 15L, "dungeon-skill-kill", "9", false),
+            new NroAchievements.Entry("mobpack11", "Đội tiên phong", "Hạ đủ 4 loại: Quỷ đầu vàng, Quỷ da tím, Quỷ già, Cá sấu.", "Săn quái", 4L, "mob-kill", "45|46|47|48", true),
+            new NroAchievements.Entry("safety-armor", "Ba lần có giáp", "Kích hoạt Giáp Xên 3 lần thành công, không tính lúc thuốc đang còn hiệu lực.", "Hậu cần", 3L, "shop-boost", "384", false),
+            new NroAchievements.Entry("mobpack13", "Bỏ túi bốn dấu", "Hạ đủ 4 loại: Lính vũ trụ, Khỉ lông đen, Khỉ giáp sắt, Khỉ lông đỏ.", "Săn quái", 4L, "mob-kill", "53|54|55|56", true),
+            new NroAchievements.Entry("tactical-finisher", "Đao phản công", "Sau né hoàn hảo, kết liễu 5 địch bằng đòn phản công.", "Né đòn", 5L, "counter-kill", "*", false),
+            new NroAchievements.Entry("boss-move-response", "Ngắt nhịp bằng nắm đấm", "Né hoàn hảo rồi kết liễu địch bằng phản công Kaioken.", "Né đòn", 1L, "counter-kill", "9", false),
+            new NroAchievements.Entry("ceiling-hit", "Chớp vàng sau màn nước", "Kết liễu địch bằng đòn chí mạng của Dịch Chuyển Tức Thời.", "Thử chiêu", 1L, "crit-kill", "20", false),
+        };
+    }
+}
+CS_NRO_ACHIEVEMENT_CATALOG
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 87d5bb46900445099ca8b3b7b62edaa0' > 'Assets/Scripts/Assembly-CSharp/Game1/NroAchievementCatalog.cs.meta'
