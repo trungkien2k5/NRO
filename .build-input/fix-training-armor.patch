@@ -2897,3 +2897,339 @@
                  if (lienAtlas != null)
                  {
                      int z = mGraphics.zoomLevel;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -9,6 +9,33 @@
+ {
+ 	public class GameScr : mScreen, IChatable
+ 	{
++        private readonly OfflineTimerHud timerHud = new OfflineTimerHud();
++
++        private void PaintTimers(mGraphics g, Char player)
++        {
++            if (isPaintRada != 1 || GameCanvas.panel.isShow || GameCanvas.menu.showMenu ||
++                GameCanvas.currentDialog != null || ChatPopup.currChatPopup != null ||
++                ChatPopup.serverChatPopUp != null || InfoDlg.isShow || isPaintPopup() ||
++                ChatTextField.gI().isShow || NewBagUI.GI().isShow || ModFunc.isEditButton ||
++                ModFunc.isShowMenuChat || ModFunc.GI().isAutoPhaLe)
++            {
++                timerHud.Hide();
++                return;
++            }
++            int y = ispaintPhubangBar() && isSmallScr() ? 51 : player.secondPower > 0 ? 45 : 38;
++            if (ModFunc.imgLogoBig != null && GameCanvas.w < 330)
++                y = global::System.Math.Max(y, 32 + ModFunc.imgLogoBig.getHeight() / 2);
++            int limit = global::System.Math.Min(GameCanvas.h / 2, 96);
++            if (TileMap.mapID == 127 || TileMap.mapID == 128) limit = global::System.Math.Min(limit, 86);
++            if (isVS() || (player.charFocus != null && player.isMeCanAttackOtherPlayer(player.charFocus)))
++                limit = global::System.Math.Min(limit, 67);
++            if (Char.vItemTime.size() != 0) limit = global::System.Math.Min(limit, 55);
++            if (textTime.size() != 0) y = global::System.Math.Max(y, 57);
++            if (yHP > 0) limit = global::System.Math.Min(limit, yHP - 20);
++            g.setClip(0, 0, GameCanvas.w, GameCanvas.h);
++            timerHud.Paint(g, player, y, limit);
++        }
++
+ 		public bool isWaitingDoubleClick;
+ 
+ 		public long timeStartDblClick;
+@@ -4997,6 +5024,7 @@
+ 			{
+ 				ModFunc.GI().Paint(g);
+ 				g.translate(-g.getTranslateX(), -g.getTranslateY());
++                PaintTimers(g, Char.myCharz());
+ 				if ((TileMap.mapID == 128 || TileMap.mapID == 127) && mabuPercent != 0)
+ 				{
+ 					int num15 = 30;
+@@ -7182,4 +7210,194 @@
+ 			}
+ 		}
+ 	}
++
++
++    // Passive overlay: derives countdowns from gameplay clocks, never starts or expires an effect.
++    internal sealed class OfflineTimerHud
++    {
++        private const int Left = 5, CellWidth = 48, CellHeight = 17, MaxRows = 3, MaxColumns = 4;
++        private const int PageMs = 3000;
++        private static readonly global::System.Comparison<Counter> SortCounters = Compare;
++        private readonly global::System.Collections.Generic.List<Counter> entries =
++            new global::System.Collections.Generic.List<Counter>(32);
++        private readonly long[] labelKeys = new long[MaxRows * MaxColumns];
++        private readonly string[] labels = new string[MaxRows * MaxColumns];
++        private long pageStart;
++        private int previousPages;
++
++        private struct Counter
++        {
++            internal int Icon;
++            internal long Remaining;
++            internal bool Cooldown;
++            internal Image Sprite;
++        }
++
++        internal void Add(int icon, long remainingMs, bool cooldown = false, Image sprite = null)
++        {
++            if (remainingMs > 0)
++                entries.Add(new Counter { Icon = icon, Remaining = remainingMs, Cooldown = cooldown, Sprite = sprite });
++        }
++
++        internal void AddItem(short item, long remainingMs, bool cooldown = false)
++        {
++            if (remainingMs <= 0) return;
++            Add(ItemTemplates.get(item)?.iconID ?? -1, remainingMs, cooldown);
++        }
++
++        internal static long RemainingCooldown(Skill skill, long now)
++        {
++            if (skill == null || skill.coolDown <= 0 || skill.lastTimeUseThisSkill <= 0) return 0;
++            long elapsed = global::System.Math.Max(0L, now - skill.lastTimeUseThisSkill);
++            return global::System.Math.Max(0L, skill.coolDown - elapsed);
++        }
++
++        internal static long EffectMs(float seconds)
++        {
++            return seconds > 0f && !float.IsInfinity(seconds)
++                ? (long)global::System.Math.Ceiling(seconds * 1000d) : 0L;
++        }
++
++        internal static long EffectMs(long ends, long nowUtcTicks)
++        {
++            if (ends <= nowUtcTicks) return 0;
++            return (ends - nowUtcTicks - 1) / TimeSpan.TicksPerMillisecond + 1;
++        }
++
++        internal static long DisplayKey(long ms)
++        {
++            if (ms <= 0) return 0;
++            if (ms < 3000) return -((ms - 1) / 100 + 1); // A 0.3s skill is not a one second skill.
++            if (ms <= 3600000) return (ms - 1) / 1000 + 1;
++            if (ms <= 86400000) return 10000 + (ms - 1) / 60000 + 1;
++            return 20000 + global::System.Math.Min(24000L, (ms - 1) / 3600000 + 1);
++        }
++
++        internal static string Format(long key)
++        {
++            if (key < 0) return (-key / 10) + "." + (-key % 10) + "s";
++            if (key < 60) return key + "s";
++            if (key < 3600) return (key / 60) + ":" + (key % 60).ToString("D2");
++            if (key < 20000)
++            {
++                long minutes = key == 3600 ? 60 : key - 10000;
++                return minutes >= 1440 ? "1n" : (minutes / 60) + "h" + (minutes % 60).ToString("D2");
++            }
++            long hours = key - 20000;
++            if (hours >= 24000) return "999n+";
++            return hours % 24 == 0 ? (hours / 24) + "n" : (hours / 24) + "n" + (hours % 24) + "h";
++        }
++
++        internal static int Columns(int screenWidth) =>
++            global::System.Math.Max(0, global::System.Math.Min(MaxColumns, (screenWidth - Left - 88) / CellWidth));
++
++        internal static int Rows(int y, int bottom) =>
++            global::System.Math.Max(0, global::System.Math.Min(MaxRows, (bottom - y) / CellHeight));
++
++        internal static int Pages(int items, int capacity)
++        {
++            if (items <= capacity || capacity <= 0) return 1;
++            // When there is room, keep the most urgent timer and a page indicator visible.
++            int pinned = capacity >= 3 ? 1 : 0;
++            int perPage = capacity >= 3 ? capacity - 2 : capacity;
++            return (items - pinned - 1) / perPage + 1;
++        }
++
++        private static int Compare(Counter a, Counter b)
++        {
++            // Skill cooldowns and short effects first. Preserve a stable order for long boosts.
++            bool aQuick = a.Cooldown || a.Remaining <= 120000;
++            bool bQuick = b.Cooldown || b.Remaining <= 120000;
++            if (aQuick != bQuick) return aQuick ? -1 : 1;
++            if (aQuick)
++            {
++                int byTime = a.Remaining.CompareTo(b.Remaining);
++                if (byTime != 0) return byTime;
++            }
++            int byIcon = a.Icon.CompareTo(b.Icon);
++            return byIcon == 0 ? a.Cooldown.CompareTo(b.Cooldown) : byIcon;
++        }
++
++        internal void Hide()
++        {
++            previousPages = 0;
++        }
++
++        internal void Paint(mGraphics g, Char player, int y, int bottom)
++        {
++            entries.Clear();
++            int columns = Columns(GameCanvas.w), capacity = columns * Rows(y, bottom);
++            if (capacity == 0 || !LocalTraining.CollectHudTimers(this, player))
++            {
++                Hide();
++                return;
++            }
++            if (entries.Count == 0)
++            {
++                Hide();
++                return;
++            }
++
++            entries.Sort(SortCounters);
++            int pages = Pages(entries.Count, capacity);
++            long now = mSystem.currentTimeMillis();
++            if (previousPages <= 1 || now < pageStart) pageStart = now;
++            previousPages = pages;
++            int page = pages == 1 ? 0 : (int)((now - pageStart) / PageMs % pages);
++            int count = global::System.Math.Min(entries.Count, capacity);
++            bool hasPager = pages > 1 && capacity >= 3;
++            int start = hasPager ? 1 + page * (capacity - 2) : page * capacity;
++            for (int cell = 0; cell < count; cell++)
++            {
++                int x = Left + cell % columns * CellWidth, top = y + cell / columns * CellHeight;
++                if (hasPager && cell == capacity - 1)
++                {
++                    g.setColor(0x122121, .85f);
++                    g.fillRect(x, top, CellWidth - 2, CellHeight - 2);
++                    mFont.tahoma_7b_white.drawString(g, (page + 1) + "/" + pages, x + CellWidth / 2, top + 3, mFont.CENTER);
++                    continue;
++                }
++                int index = hasPager ? (cell == 0 ? 0 : start + cell - 1) : start + cell;
++                if (index >= entries.Count) continue;
++                DrawCounter(g, entries[index], x, top, cell);
++            }
++        }
++
++        private void DrawCounter(mGraphics g, Counter counter, int x, int y, int cell)
++        {
++            g.setColor(counter.Cooldown ? 0x15273d : 0x143329, .92f);
++            g.fillRect(x, y, CellWidth - 2, CellHeight - 2);
++            g.setColor(counter.Cooldown ? 0x8dc5ff : 0x8de2af);
++            g.fillRect(x, y + 1, 2, CellHeight - 4);
++            Image icon = counter.Sprite ?? SmallImage.HudIcon(counter.Icon);
++            if (icon != null)
++            {
++                const int side = 12;
++                int w = icon.getWidth(), h = icon.getHeight(), size = global::System.Math.Max(w, h);
++                if (size > 0)
++                {
++                    w = global::System.Math.Max(1, w * side / size);
++                    h = global::System.Math.Max(1, h * side / size);
++                    g.drawImageScale(icon, x + 4 + (side - w) / 2, y + 2 + (side - h) / 2, w, h, 0);
++                }
++            }
++            else
++            {
++                mFont.tahoma_7_white.drawString(g, counter.Cooldown ? "HC" : "HL", x + 10, y + 3, mFont.CENTER);
++            }
++            long key = DisplayKey(counter.Remaining);
++            if (labels[cell] == null || labelKeys[cell] != key)
++            {
++                labelKeys[cell] = key;
++                labels[cell] = Format(key);
++            }
++            // Tiny baseline mark redundantly separates hồi chiêu from hiệu lực even without color.
++            if (counter.Cooldown)
++            {
++                g.setColor(0x8dc5ff);
++                g.fillRect(x + 4, y + 14, 12, 1);
++            }
++            mFont.tahoma_7b_white.drawString(g, labels[cell], x + 31, y + 3, mFont.CENTER, mFont.tahoma_7b_dark);
++        }
++    }
+ }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1353,6 +1353,34 @@
+             return true;
+         }
+ 
++        internal static bool CollectHudTimers(OfflineTimerHud hud, Char player)
++        {
++            if (!playing || currentMap == null || pendingMap != null || economy == null ||
++                player == null || !player.me || player.cHP <= 0 || player.isDie || player.isTeleport ||
++                Flying || FocusActive || TeleportSwordCasting || WaitingForRevive) return false;
++
++            economy.CollectHudItems(hud);
++            long now = mSystem.currentTimeMillis();
++            float effectNow = Focus.Clock;
++            for (int i = 0; i < player.vSkill.size(); i++)
++            {
++                if (!(player.vSkill.elementAt(i) is Skill skill) || skill.template == null) continue;
++                hud.Add(skill.template.iconId, OfflineTimerHud.RemainingCooldown(skill, now), cooldown: true);
++                switch (skill.template.id)
++                {
++                    case 19:
++                        if (HasShield(player))
++                            hud.Add(skill.template.iconId, OfflineTimerHud.EffectMs(shieldUntil - effectNow));
++                        break;
++                    case 27:
++                        hud.Add(skill.template.iconId, OfflineTimerHud.EffectMs(transformedUntil - effectNow));
++                        break;
++                }
++            }
++            disciple?.CollectHudTime(hud, effectNow);
++            return true;
++        }
++
+         internal static bool HasShield(Char player)
+         {
+             return Enabled && shieldOwner != null && ReferenceEquals(shieldOwner, player)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
+@@ -331,6 +331,14 @@
+         internal bool PorataAwake => IsFused && porata != null && porata.template.id == OfflineEconomy.PorataTwo;
+         internal bool IsFused => fusionUntil != 0f;
+ 
++        internal void CollectHudTime(OfflineTimerHud hud, float now)
++        {
++            if (porata == null && IsFused)
++                hud.Add(-1, OfflineTimerHud.EffectMs(fusionUntil - now), sprite: GameScr.imgFusion);
++            else if (!IsFused)
++                hud.Add(-1, OfflineTimerHud.EffectMs(canFuseAt - now), cooldown: true, sprite: GameScr.imgFusion);
++        }
++
+         internal void ApplyFusion()
+         {
+             if (!IsFused) return;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
+@@ -134,6 +134,24 @@
+             charm.expires = start + global::System.Math.Min(duration, DateTime.MaxValue.Ticks - start);
+         }
+ 
++        internal void CollectHudItems(OfflineTimerHud hud)
++        {
++            long now = DateTime.UtcNow.Ticks;
++            foreach (TimedCharm item in wallet.charms)
++            {
++                if (item != null && item.item >= 0 && item.item <= short.MaxValue)
++                    hud.AddItem((short)item.item, OfflineTimerHud.EffectMs(item.expires, now));
++            }
++
++            int armor = TrainingArmorModifier();
++            short armorId = armor == 10 ? (short)529 : armor == 20 ? (short)530 : armor == 30 ? (short)531 : (short)-1;
++            if (armorId >= 0)
++                hud.AddItem(armorId, OfflineTimerHud.EffectMs(wallet.trainingArmorBoostEnds, now));
++            if (Training && trainingCard != null && trainingCard != perpetualCard && Carries(trainingCard))
++                hud.AddItem(trainingCard.template.id, wallet.trainingMs);
++            hud.AddItem(UnlimitedBeanTemplate, BeanRemainingMs, cooldown: true);
++        }
++
+         internal bool HasCharm(int item)
+         {
+             long now = DateTime.UtcNow.Ticks;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/SmallImage.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/SmallImage.cs
+@@ -174,6 +174,13 @@
+             }
+         }
+ 
++        internal static Image HudIcon(int id)
++        {
++            if (imgNew == null) return null;
++            Image image = OfflineImage(id)?.img;
++            return image == imgEmpty ? null : image;
++        }
++
+         private static Small OfflineImage(int id)
+         {
+             if (id < 0 || id >= imgNew.Length) return null;
