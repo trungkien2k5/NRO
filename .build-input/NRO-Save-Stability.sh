@@ -73,7 +73,8 @@ def save_copy(src):
         File.WriteAllText(tmp, JsonUtility.ToJson(record));
         File.Move(tmp, PendingPath);
         queuedThisLaunch = true;
-        File.Delete(PortableIncoming);
+        try { File.Delete(PortableIncoming); }
+        catch (IOException e) { Debug.LogWarning("NRO incoming cleanup: " + e.Message); }
     }
 
     internal static void CancelPortableImport()
@@ -172,6 +173,15 @@ def training(src):
         "if (!playing || target == null || attacker == null || skill == null || actors == null || economy == null || target.hp <= 0 || (!teleportSwordHit && TeleportSwordLocks(target)) || !actors.Contains(target)")
     src = once(src, "internal static bool HasCharm(int item) => playing && economy.HasCharm(item);",
         "internal static bool HasCharm(int item) => playing && economy != null && economy.HasCharm(item);")
+    # Saturate each damage multiplier before the next one can overflow decimal.
+    src = once(src, "decimal hit = global::System.Math.Max(1m, (decimal)attacker.cDamFull * skill.damage / 100);",
+        "decimal hit = global::System.Math.Min(long.MaxValue, global::System.Math.Max(1m, (decimal)attacker.cDamFull * skill.damage / 100m));")
+    src = once(src, "hit = decimal.Floor(hit * (100m + transformedBonus) / 100m);",
+        "hit = NroSafeStats.ScaleDamage(hit, 100m + transformedBonus);")
+    src = once(src, "hit = decimal.Floor(hit * 250 / 100);", "hit = NroSafeStats.ScaleDamage(hit, 250m);")
+    src = once(src, "hit *= 2;", "hit = NroSafeStats.ScaleDamage(hit, 200m);")
+    src = once(src, "hit = decimal.Floor(hit * (200 + (attacker.me ? economy.CriticalBonus : (attacker.hongDisciple ? 100 : 0))) / 100);",
+        "hit = NroSafeStats.ScaleDamage(hit, 200m + (attacker.me ? economy.CriticalBonus : (attacker.hongDisciple ? 100 : 0)));")
     for stat in ("cHPGoc","cMPGoc","cDamGoc","cDefGoc"):
         src, count = re.subn(r"\bplayer\."+stat+r"\s*\+=\s*gain\b", "player."+stat+" = NroSafeStats.Add(player."+stat+", gain)", src)
         if count != 1: raise SystemExit("Unexpected stat gain anchor: "+stat)
@@ -183,6 +193,11 @@ def pet_stats(src):
     # Other base stats use the same factor when present.
     for stat in ("HP", "MP"):
         src = src.replace("pet.c"+stat+"Full = pet.c"+stat+"Goc * factor;", "pet.c"+stat+"Full = NroSafeStats.Multiply(pet.c"+stat+"Goc, factor);")
+    src = once(src, "gain = global::System.Math.Min(gain, long.MaxValue / 2);\n            if (LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm)) gain *= 2;",
+        "if (LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm)) gain = NroSafeStats.Multiply(gain, 2);")
+    for stat in ("cPower","cTiemNang"):
+        src = once(src, "pet."+stat+" += global::System.Math.Min(gain, long.MaxValue - pet."+stat+");",
+            "pet."+stat+" = NroSafeStats.Add(pet."+stat+", gain);")
     return src
 edit(game / "LocalDisciple.cs", pet_stats)
 
@@ -199,6 +214,8 @@ internal static class NroSafeStats
 {
     internal static long Clamp(decimal value) => value <= 0m ? 0L : value >= long.MaxValue ? long.MaxValue : (long)value;
     internal static long Add(long a, long b) => Clamp((decimal)a + b);
+    internal static decimal ScaleDamage(decimal value, decimal percent) =>
+        Math.Min(long.MaxValue, Math.Max(0m, decimal.Floor(value * percent / 100m)));
     internal static int Add(int a, long b) => (int)Math.Min(int.MaxValue, Clamp((decimal)a + b));
     internal static long Multiply(long a, long b) {
         if (a <= 0 || b <= 0) return 0;
