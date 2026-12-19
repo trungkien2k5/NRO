@@ -29320,3 +29320,256 @@ for a,b in changes:
  s=s.replace(a,b,1)
 with p.open("w",encoding="utf-8",newline="") as f:f.write(s)
 NRO_PT36_READ_BOOK
+
+python3 - <<'NRO_R37_MORI_BOSS'
+"""Remove the misplaced 100-HP Cỗ máy hủy diệt spawn from Làng Mori (map 7)."""
+from pathlib import Path
+import json
+
+catalog = Path("Assets/Resources/BundledGameData/world_catalog.json")
+original = catalog.read_text(encoding="utf-8")
+world = json.loads(original)
+mori = next(m for m in world["maps"] if m["id"] == 7)
+assert mori["name"] == "Làng Mori", "Unexpected map ID for Làng Mori"
+
+target = {"typeId": 76, "level": 1, "hp": 100, "x": 708, "y": 432}
+if target not in mori["mobs"]:
+    assert not any(mob["typeId"] == 76 for mob in mori["mobs"]), "The Mori spawn moved; inspect the roster first"
+    print("Mori spawn already absent")
+else:
+    def compact(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    # Replacing the exact map record avoids changing unrelated map data or serialization.
+    before = compact(mori)
+    assert original.count(before) == 1
+    assert mori["mobs"].count(target) == 1
+    mori["mobs"].remove(target)
+    patched = original.replace(before, compact(mori), 1)
+    assert json.loads(patched) == world
+    catalog.write_text(patched, encoding="utf-8")
+    print("Removed one template 76 spawn from Làng Mori")
+NRO_R37_MORI_BOSS
+
+python3 - <<'NRO_R37_SCENERY'
+from pathlib import Path
+from collections import Counter
+import json
+D=Path('Assets/Resources/BundledGameData')
+def read(name):return json.loads((D/(name+'.json')).read_text(encoding='utf-8-sig'))
+
+# Decorative offline placements only. Keep the templates/assets and native event,
+# inventory, NPC rendering, zone UI, and network-compatible cinematic code untouched.
+IDs={6:'Khu vực',24:'Rồng Thiêng',27:'Rồng Thiêng Namec',66:'Nồi bánh'}
+definitions={n['id']:n['name'] for n in read('world_entities')['npcs']}
+assert all(definitions.get(i)==name for i,name in IDs.items()), 'Unexpected scenery template mapping'
+adventure=read('offline_adventure')
+assert not any(step['kind'] in ('n','c') and set(IDs).intersection(step['values'])
+    for q in adventure['quests'] for step in q['steps']), 'Retain NPC placements needed for the campaign'
+assert not any(offer.get('npc') in IDs for offer in read('offline_shops')['offers']), 'Retain NPC placements required by a shop'
+target=D/'world_catalog.json'
+world=read('world_catalog')
+counts=Counter()
+for m in world['maps']:
+    filtered=[]
+    for npc in m['npcs']:
+        i=npc['typeId']
+        if i in IDs: counts[i]+=1
+        else: filtered.append(npc)
+    m['npcs']=filtered
+assert {i:counts[i] for i in IDs}=={6:37,24:1,27:1,66:2}, str(counts)
+target.write_text(json.dumps(world,ensure_ascii=False,separators=(',',':'))+'\n',encoding='utf-8')
+NRO_R37_SCENERY
+
+python3 - <<'NRO_R37_ACHIEVEMENT_TOUCH'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(n,*pairs):
+ p=g/n
+ raw=p.read_bytes()
+ s=raw.decode('utf8').replace('\r\n','\n')
+ for a,b in pairs:
+  if s.count(a)!=1:raise ValueError(n+': '+repr(a[:90])+' count '+str(s.count(a)))
+  s=s.replace(a,b,1)
+ p.write_bytes(s.replace('\n','\r\n' if b'\r\n'in raw else '\n').encode('utf8'))
+edit('GameScr.cs',
+('''			if (Controller.isStopReadMessage || Char.myCharz().isTeleport || Char.myCharz().isPaintNewSkill || InfoDlg.isLock)''',
+'''            // Other action inputs stay locked during a cinematic; only a
+            // deliberate release directly on the nearby achievement NPC can open its book.
+            if (!Controller.isStopReadMessage && !Char.myCharz().isTeleport && !InfoDlg.isLock &&
+                (Char.myCharz().isPaintNewSkill || LocalTraining.ImperialCasting || LocalTraining.TeleportSwordCasting) &&
+                TryTapAchievementDuringSkill()) return;
+			if (Controller.isStopReadMessage || Char.myCharz().isTeleport || Char.myCharz().isPaintNewSkill || InfoDlg.isLock)'''),
+('''            IMapObject mapObject = null;
+\t\t\tint num = 0;
+\t\t\tint num2 = 30;''','''            // The real achievement NPC has a tighter hitbox than the ordinary
+            // 30 px padded actor search. A nearby AI must not steal this tap.
+            var achievement = AchievementNpcAt(px,py);
+            if (achievement!=null) return achievement;
+            IMapObject mapObject = null;
+\t\t\tint num = 0;
+\t\t\tint num2 = 30;'''),
+('''\t\t\tChar.myCharz().cancelAttack();
+\t\t\tIMapObject mapObject = findClickToItem(num, num2);''','''            var achievement = AchievementNpcAt(num,num2);
+            if (achievement!=null && TryOpenAchievementNpc(achievement)) return true;
+\t\t\tChar.myCharz().cancelAttack();
+\t\t\tIMapObject mapObject = (IMapObject)achievement ?? findClickToItem(num, num2);'''),
+('''\t\tprivate void doDoubleClickToObj(IMapObject obj)
+\t\t{
+            if (!ModFunc''','''        private Npc AchievementNpcAt(int mapX,int mapY)
+        {
+            if (NroRingWorld.Captures || !LocalTraining.IsPlaying || TileMap.mapID!=NroAchievementScreen.AruMap) return null;
+            for (int i = 0; i < vNpc.size(); i++)
+                if (vNpc.elementAt(i) is Npc npc && NroAchievementScreen.IsNpc(npc) &&
+                    inRectangle(mapX,mapY,npc.cx-npc.getW()/2-3,npc.cy-npc.getH()-3,npc.getW()+6,npc.getH()+6))
+                    return npc;
+            return null;
+        }
+
+        private bool TryTapAchievementDuringSkill()
+        {
+            if (!GameCanvas.isTouch || !GameCanvas.isPointerJustRelease || !GameCanvas.isPointerClick ||
+                gamePad.disableClickMove() || popUpYesNo!=null || ChatPopup.currChatPopup!=null) return false;
+            var npc=AchievementNpcAt(GameCanvas.px+cmx,GameCanvas.py+cmy);
+            if (npc==null || !TryOpenAchievementNpc(npc)) return false;
+            GameCanvas.clearAllPointerEvent();
+            return true;
+        }
+
+        private bool TryOpenAchievementNpc(Npc npc)
+        {
+            if (NroRingWorld.Captures || ModFunc.isEditButton || ModFunc.isShowFilterList || ModFunc.isShowMenuChat ||
+                !NroAchievementScreen.CanTap(npc)) return false;
+            Service.gI().openMenu(npc.template.npcTemplateId);
+            return true;
+        }
+
+\t\tprivate void doDoubleClickToObj(IMapObject obj)
+\t\t{
+            if (obj is Npc npc && TryOpenAchievementNpc(npc)) return;
+            if (!ModFunc'''))
+edit('NroAchievementScreen.cs',
+('''        internal static void OpenFromNpc()
+''','''        internal static bool IsNpc(Npc npc) => npc?.template?.npcTemplateId==NpcTemplateId &&
+            !npc.isHide && npc.statusMe!=15;
+        internal static bool CanTap(Npc npc)
+        {
+            if (!CanReadHere || !IsNpc(npc) || NroPortableSaveMenu.BlocksGameplay ||
+                GameCanvas.panel==null || GameCanvas.panel.isShow || GameCanvas.currentDialog!=null ||
+                GameCanvas.menu?.showMenu==true || ChatTextField.gI().isShow) return false;
+            var player=Char.myCharz();
+            return player!=null && !player.isDie && player.cHP>0 && player.statusMe!=14 &&
+                global::System.Math.Abs((long)player.cx-npc.cx)<60 &&
+                global::System.Math.Abs((long)player.cy-npc.cy)<=40;
+        }
+
+        internal static void OpenFromNpc()
+'''))
+edit('OfflineAiInteraction.cs',
+('''        internal static bool ReadTarget(Target target,out OfflineLivingWorld.Profile profile)''','''        internal static bool CanBrowse => LocalTraining.IsPlaying && LocalTraining.WorldReady &&
+            !LocalTraining.Flying && !Char.ischangingMap && !NroRingWorld.Captures;
+        internal static bool ReadTarget(Target target,out OfflineLivingWorld.Profile profile)'''),
+('''            if(target==null || !LocalTraining.IsPlaying || !LocalTraining.WorldReady ||''','''            if(target==null || !CanBrowse ||'''),
+('''            if(!LocalTraining.CanOpenSaveOverlay())
+            {OfflineEconomy.Message("Hãy rời giao chiến rồi hãy thử lại.");return false;}''','''            return true;
+        }
+
+        private static bool ReadyForAction(Target target,out OfflineLivingWorld.Profile profile)
+        {
+            if(!Ready(target,out profile))return false;
+            if(!LocalTraining.CanOpenSaveOverlay())
+            {OfflineEconomy.Message("Trong lúc giao chiến chỉ có thể xem hồ sơ và trang bị.");return false;}'''),
+('''            if(!Ready(target,out var p))return;
+            // This deliberate challenge''','''            if(!ReadyForAction(target,out var p))return;
+            // This deliberate challenge'''),
+('''            if(!Ready(target,out var p))return;
+            OfflineAiSocial.TryAction''','''            if(!ReadyForAction(target,out var p))return;
+            OfflineAiSocial.TryAction'''),
+('''            if(!Ready(target,out var p))return;
+            var rows=OfflineAiSocial.GetOffers''','''            if(!ReadyForAction(target,out var p))return;
+            var rows=OfflineAiSocial.GetOffers'''),
+('''            if(!Ready(target,out _))return;
+            string token=offer.Id;''','''            if(!ReadyForAction(target,out _))return;
+            string token=offer.Id;'''),
+('''                if(!Ready(target,out var p))return;
+                OfflineAiSocial.TryTrade''','''                if(!ReadyForAction(target,out var p))return;
+                OfflineAiSocial.TryTrade'''))
+edit('OfflineLivingWorldUi.cs',
+('''            if (!CanOpen()) return;
+            Char player = Char.myCharz();
+            if (global::System.Math.Abs''','''            if (NroPortableSaveMenu.SaveOwnsModal || !OfflineAiInteraction.CanBrowse) return;
+            Char player = Char.myCharz();
+            if (player==null) return;
+            if (global::System.Math.Abs'''),
+('''            if (boundActor == null || profile.Friend) return;''','''            if (boundActor == null || profile.Friend || !LocalTraining.CanOpenSaveOverlay()) return;'''),
+('''                            OfflineLivingWorld.TrySetAlliance(profile.Id,!leave,out status);
+                            if(OfflineLivingWorld.TryGetProfile(boundActor,out var updated))profile=updated;''','''                            if(LocalTraining.CanOpenSaveOverlay())
+                            {
+                                OfflineLivingWorld.TrySetAlliance(profile.Id,!leave,out status);
+                                if(OfflineLivingWorld.TryGetProfile(boundActor,out var updated))profile=updated;
+                            }
+                            else status="Không thể đổi tổ đội trong lúc giao chiến.";'''))
+NRO_R37_ACHIEVEMENT_TOUCH
+
+python3 - <<'NRO_R37_SKIP_TRUYEN'
+"""Retire the book-fetch objective while preserving original campaign save indices."""
+from pathlib import Path
+import json
+
+g = Path("Assets/Scripts/Assembly-CSharp/Game1")
+catalog = Path("Assets/Resources/BundledGameData/offline_adventure.json")
+path = g / "OfflineCampaign.cs"
+source = path.read_text(encoding="utf-8")
+original = catalog.read_text(encoding="utf-8")
+data = json.loads(original)
+quest = next(q for q in data["quests"] if q["id"] == 14)
+assert len(quest["steps"]) == 3 and quest["steps"][0]["kind"] == "p" and quest["steps"][0]["values"] == [200000]
+assert quest["steps"][2]["kind"] == "n" and quest["steps"][2]["values"] == [13]
+book = quest["steps"][1]
+assert book["kind"] == "d" and book["values"] == [4, 5, 6] and "lấy truyện" in book["name"]
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+old_quest = compact(quest)
+assert original.count(old_quest) == 1
+quest["detail"] = "Đạt 200.000 sức mạnh rồi báo cáo với Quy Lão.\nThưởng 80.000 sức mạnh và 80.000 tiềm năng."
+quest["steps"][1] = {"kind": "skip", "values": [], "bosses": [], "name": "", "count": 1}
+patched_catalog = original.replace(old_quest, compact(quest), 1)
+assert json.loads(patched_catalog) == data
+
+def replace(old,new):
+    global source
+    assert source.count(old) == 1, old
+    source = source.replace(old,new,1)
+
+source = source.replace("SkipRemovedBossStepsInQuest", "SkipRemovedObjectivesInQuest")
+source = source.replace("AdvancePastRemovedBosses", "AdvancePastRemovedObjectives")
+replace('''        private void SkipRemovedObjectivesInQuest()
+        {
+            while (Quest != null && progress.step < Quest.steps.Length && RemovedBossObjective(Step))''','''        private static bool HiddenObjective(OfflineAdventureData.Step step) => step?.kind == "skip";
+
+        private void SkipRemovedObjectivesInQuest()
+        {
+            while (Quest != null && progress.step < Quest.steps.Length &&
+                (HiddenObjective(Step) || RemovedBossObjective(Step)))''')
+replace('''            var names = quest.steps.Select(entry => RemovedBossObjective(entry) ? entry.name + " (bỏ qua)" : entry.name).ToArray();
+            var counts = quest.steps.Select(entry => (short)(entry.count > 1 ? entry.count : -1)).ToArray();
+            GameScr.tasks = quest.steps.Select(entry => entry.kind == "n" || entry.kind == "c" ? entry.values[0] : -1).ToArray();
+            GameScr.mapTasks = quest.steps.Select(entry => entry.kind == "v" || entry.kind == "i" || entry.kind == "a"
+                ? entry.values[0] : -1).ToArray();
+            player.taskMaint = new Task((short)quest.id, (sbyte)progress.step, quest.name, quest.detail,''','''            // Hide retired steps in the native journal and map markers. Only the
+            // display index changes; campaign saves still use the original slot.
+            var shown = quest.steps.Any(HiddenObjective)
+                ? quest.steps.Where(entry => !HiddenObjective(entry)).ToArray() : quest.steps;
+            int journalIndex = shown == quest.steps
+                ? progress.step : Array.IndexOf(shown, Step);
+            var names = shown.Select(entry => RemovedBossObjective(entry) ? entry.name + " (bỏ qua)" : entry.name).ToArray();
+            var counts = shown.Select(entry => (short)(entry.count > 1 ? entry.count : -1)).ToArray();
+            GameScr.tasks = shown.Select(entry => entry.kind == "n" || entry.kind == "c" ? entry.values[0] : -1).ToArray();
+            GameScr.mapTasks = shown.Select(entry => entry.kind == "v" || entry.kind == "i" || entry.kind == "a"
+                ? entry.values[0] : -1).ToArray();
+            player.taskMaint = new Task((short)quest.id, (sbyte)journalIndex, quest.name, quest.detail,''')
+path.write_text(source, encoding="utf-8")
+catalog.write_text(patched_catalog, encoding="utf-8")
+NRO_R37_SKIP_TRUYEN
