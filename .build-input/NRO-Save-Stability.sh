@@ -30208,3 +30208,1213 @@ edit('Mod/XMAP/ManualXmap.cs',
             if (LocalTraining.IsPlaying){FollowOfflineDirection(position);return;}
 			if (IsKarinMap'''))
 NRO_R39_PIN_TOUCH
+
+python3 - <<'NRO_R40_FACTION_CORE'
+from pathlib import Path
+base = Path('Assets/Scripts/Assembly-CSharp/Game1')
+p = base/'Ai20Combat.cs'
+s = p.read_text(encoding='utf-8')
+def replace(a,b):
+ global s
+ if s.count(a)!=1: raise RuntimeError((p.name,a[:95],s.count(a)))
+ s=s.replace(a,b,1)
+replace('''        public int lastSkill=-1,style;
+''','''        public int lastSkill=-1,style;
+        public int factionKitVersion, primarySkill=-1, formSkill=-1, formHpPercent, channelSkill=-1;
+        public long baseMaxHp, channelUntil, channelTickAt, channelPulseAt, boundUntil;
+        public string channelTarget, boundBy;
+        public bool channelInterrupted;
+''')
+replace('''            a.dodgeAt=c.dodgeMs>0?nowMs-M.Min(2000,M.Max(0,c.dodgeAgeMs)+elapsed):nowMs-10000;a.empowered=c.counter;
+            int count=0;''','''            a.dodgeAt=c.dodgeMs>0?nowMs-M.Min(2000,M.Max(0,c.dodgeAgeMs)+elapsed):nowMs-10000;a.empowered=c.counter;
+            a.formSkill=c.formSkill==13||c.formSkill==27?c.formSkill:-1;
+            a.formHpPercent=M.Max(0,M.Min(100,c.formHpPercent));a.baseMaxHp=health;
+            RefreshMaxHp(a,health,nowMs);
+            a.hp=SavedCombatHp(c,a);
+            BuildDeck(a,c,nowMs,elapsed,false);
+            return a;
+        }
+
+        static void BuildDeck(Ai20Fighter a,OfflineLivingWorld.CitizenSave c,long nowMs,long elapsed,bool keepReady)
+        {
+            Ai20Skill[] old=keepReady?a.skills:null;
+            a.primarySkill=c.planet==2?5:c.planet==1?17:-1;
+            a.factionKitVersion=1;
+            int count=0;''')
+replace('''                var sk=new Ai20Skill{id=e.id,level=(int)l[at],manaType=e.mana,manaCost=(int)l[at+2],cooldown=(int)l[at+3],dx=(int)l[at+4],
+                    dy=(int)l[at+5],damage=(int)l[at+6],sprite=(int)l[at+7],readyAt=nowMs+M.Max(0,c.cooldowns[e.id]-elapsed)};
+                a.skills[n++]=sk;if(!Support(e.id))a.range=M.Max(a.range,sk.dx);}
+            return a;
+        }
+        static int Level''','''                long remaining=c.cooldowns!=null&&e.id<c.cooldowns.Length?M.Max(0,c.cooldowns[e.id]-elapsed):0L;
+                var sk=new Ai20Skill{id=e.id,level=(int)l[at],manaType=e.mana,manaCost=(int)l[at+2],cooldown=(int)l[at+3],dx=(int)l[at+4],
+                    dy=(int)l[at+5],damage=(int)l[at+6],sprite=(int)l[at+7],readyAt=nowMs+remaining};
+                // Embedded ranked/practice snapshots keep their own fight clock and cast deadlines.
+                if(old!=null)for(int j=0;j<old.Length;j++)if(old[j]!=null&&old[j].id==e.id){sk.readyAt=old[j].readyAt;break;}
+                a.skills[n++]=sk;if(!Support(a,e.id))a.range=M.Max(a.range,sk.dx);}
+        }
+
+        internal static void NormalizeBotKit(Ai20Fighter a,long now)
+        {
+            if(a==null||a.factionKitVersion==1||!UsesFreeKi(a))return;
+            var world=OfflineLivingWorld.World;
+            var c=world?.ReadState(a.id);
+            if(c==null)return;
+            if(c.planet==0){a.factionKitVersion=1;return;} // Do not touch an existing Earth deck.
+            long elapsed=c.combatStamp<=0?0:M.Min(int.MaxValue,M.Max(0,world.Clock-c.combatStamp)/TimeSpan.TicksPerMillisecond);
+            BuildDeck(a,c,now,elapsed,true);
+        }
+
+        internal static Ai20Skill PrimaryAttack(Ai20Fighter a)=>a==null||a.primarySkill<=0?null:a.Skill(a.primarySkill);
+        internal static bool BoundByFaction(Ai20Fighter a,long now)=>a!=null&&a.boundUntil>now;
+        internal static bool MonkeyActive(Ai20Fighter a,long now)=>a!=null&&a.formSkill==13&&a.formHpPercent>0&&a.transformUntil>now;
+        internal static void RefreshMaxHp(Ai20Fighter a,long baseHp,long now)
+        {
+            if(a==null)return;
+            a.baseMaxHp=M.Max(1L,baseHp);
+            a.maxHp=MonkeyActive(a,now)?NroSafeStats.Add(a.baseMaxHp,NroSafeStats.PercentOf(a.baseMaxHp,a.formHpPercent)):a.baseMaxHp;
+            a.hp=M.Min(a.hp,a.maxHp);
+        }
+        internal static long SavedCombatHp(OfflineLivingWorld.CitizenSave c,Ai20Fighter a)=>
+            M.Min(a.maxHp,a.formSkill==13&&a.formHpPercent>0&&a.maxHp>a.baseMaxHp&&c.hp>0?M.Max(c.hp,c.formHp):c.hp);
+
+        static int Level''')
+replace('''            if(e.id==6&&c.index%3==0||e.id==17&&c.index%3==1||e.id==13&&c.index%2==1||
+               e.id==27&&c.index%3==1||e.id==9&&c.index%3==2||e.id==20&&c.index%3!=0&&c.index!=12)return -1;
+            int level=-1;for(int j=0;j+7<e.levels.Length;j+=8)if(e.levels[j+1]<=c.power)level=j;return level;}''','''            if(e.id==6&&c.index%3==0||e.id==27&&c.index%3==1||e.id==9&&c.index%3==2||
+               e.id==20&&c.index%3!=0&&c.index!=12)return -1;
+            // Offline AI character builds share the native Lv7 numbers for their
+            // six requested faction skills, regardless of starting power.
+            if(e.id==5||e.id==8||e.id==12||e.id==13||e.id==17||e.id==23)return e.levels.Length-8;
+            int level=-1;
+            for(int j=0;j+7<e.levels.Length;j+=8)if(e.levels[j+1]<=c.power)level=j;return level;}''')
+replace('''        internal static bool Support(int id)=>id==19||id==27||id==13;
+        internal static bool Ready(Ai20Fighter a,Ai20Skill sk,long now)=>a!=null&&sk!=null&&a.hp>0&&now>=a.stunUntil&&now>=sk.readyAt&&a.ki>=Cost(a,sk);''','''        internal static bool Support(int id)=>id==19||id==27||id==13;
+        internal static bool Support(Ai20Fighter a,int id)=>Support(id)||UsesFreeKi(a)&&(id==8||id==12);
+        internal static bool ChannelLocked(Ai20Fighter a,long now)=>a!=null&&a.channelSkill>=0&&now<a.channelUntil;
+        internal static bool Ready(Ai20Fighter a,Ai20Skill sk,long now)=>a!=null&&sk!=null&&a.hp>0&&
+            now>=a.stunUntil&&!ChannelLocked(a,now)&&now>=sk.readyAt&&a.ki>=Cost(a,sk);''')
+replace('''            StrokeReach(sk.id,sk.dx,sk.dy,M.Abs((long)a.x-b.x),M.Abs((long)a.y-b.y));''',
+        '''            Support(a,sk.id)||StrokeReach(sk.id,sk.dx,sk.dy,M.Abs((long)a.x-b.x),M.Abs((long)a.y-b.y));''')
+replace('''        {if(a==null||a.hp<=0||now<a.dodgeReady||now<a.stunUntil)return false;''','''        {if(a==null||a.hp<=0||now<a.dodgeReady||now<a.stunUntil||ChannelLocked(a,now))return false;''')
+replace('''            long d=M.Min(b.hp,raw);b.hp-=d;return d;''','''            long d=M.Min(b.hp,raw);b.hp-=d;
+            if(d>0&&ChannelLocked(b,now))b.channelInterrupted=true;
+            return d;''')
+replace('''            if(a?.skills==null||b==null||b.hp<=0||a.hp<=0||now<a.decisionAt||now<a.stunUntil)return -1;''','''            NormalizeBotKit(a,now);
+            if(a?.skills==null||b==null||b.hp<=0||a.hp<=0||now<a.decisionAt||now<a.stunUntil||ChannelLocked(a,now))return -1;''')
+replace('''                else if(s.id==27||s.id==13){if(a.transformUntil>now||!UsesFreeKi(a)&&a.ki<a.maxKi/3)continue;n=134;}
+                else if(s.id==6){if(b.stunUntil>now||b.shieldUntil>now)continue;n=100;}
+                else {if(b.shieldUntil>now)continue;n=50+M.Min(70,s.damage/6)+(s.id==20&&a.style==12?45:0);
+                    n-=(int)(M.Min(100L,Cost(a,s)*100L/M.Max(1,a.ki))/3);}''','''                else if(s.id==27||s.id==13){if(a.transformUntil>now||!UsesFreeKi(a)&&a.ki<a.maxKi/3)continue;n=s.id==13&&a.primarySkill==5?218:a.primarySkill==5?120:134;}
+                else if(a.primarySkill==5&&s.id==8){
+                    if(a.hp>a.maxHp*.67&&a.ki>a.maxKi*.35 || a.hp>=a.maxHp&&a.ki>=a.maxKi)continue;
+                    n=a.hp<a.maxHp*.40?260:190;
+                }
+                else if(a.primarySkill==5&&s.id==23){
+                    if(b.stunUntil>now||b.shieldUntil>now||b.invulnerableUntil>now)continue;
+                    // Save time-consuming control for a threatening target, rather than
+                    // freezing a trivial farming target for an entire high-level channel.
+                    if(b.hp<=a.damage&&b.id==null)continue;
+                    n=(roll&7u)==0&&b.hp>a.damage?208:108;
+                }
+                else if(s.id==6){if(b.stunUntil>now||b.shieldUntil>now)continue;n=100;}
+                else {if(b.shieldUntil>now&&!(a.primarySkill==17&&s.id==12))continue;
+                    n=50+M.Min(70,s.damage/6)+(s.id==20&&a.style==12?45:0);
+                    if(s.id==a.primarySkill)n+=120;
+                    if(a.primarySkill==17&&s.id==12)n=250;
+                    n-=(int)(M.Min(100L,Cost(a,s)*100L/M.Max(1,a.ki))/3);}''')
+replace('''        internal static bool TryCast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+        {
+            dealt=0;var s=a?.Skill(id);if(!Ready(a,s,now)||b==null||b.hp<=0||!Reach(a,b,s))return false;
+            if(id==19&&now<a.shieldUntil||(id==13||id==27)&&now<a.transformUntil)return false;''','''        internal static void InterruptChannel(Ai20Fighter a,Ai20Fighter b,long now)
+        {
+            if(a==null||a.channelSkill<0)return;
+            if(a.channelSkill==23&&b!=null&&b.boundUntil==a.channelUntil&&b.boundBy==a.id)
+            {
+                if(b.stunUntil==b.boundUntil)b.stunUntil=now;
+                b.boundUntil=0;
+                b.boundBy=null;
+            }
+            a.channelSkill=-1;a.channelUntil=a.channelTickAt=0;
+            a.channelTarget=null;a.channelInterrupted=false;
+        }
+
+        internal static void TickChannel(Ai20Fighter a,Ai20Fighter b,long now)
+        {
+            NormalizeBotKit(a,now);
+            if(a==null)return;
+            if(a.formSkill==13&&a.formHpPercent>0&&!MonkeyActive(a,now))
+            {
+                a.formSkill=-1;a.formHpPercent=0;
+                RefreshMaxHp(a,a.baseMaxHp>0?a.baseMaxHp:a.maxHp,now);
+            }
+            if(a.channelSkill<0)return;
+            if(a.hp<=0||a.channelInterrupted||a.stunUntil>now)
+            {
+                InterruptChannel(a,b,now);return;
+            }
+            if(a.channelSkill==23)
+            {
+                if(now>=a.channelUntil||b==null||b.hp<=0||b.id!=a.channelTarget||
+                    b.boundUntil!=a.channelUntil||b.boundBy!=a.id)
+                    InterruptChannel(a,b,now);
+                return;
+            }
+            // Native regeneration is a visible channel: one HP/ KI pulse per
+            // second, never a cast-time instant heal, and at most one full bar.
+            var recharge=a.Skill(8);
+            if(a.channelSkill!=8||recharge==null||a.channelTickAt<=0){InterruptChannel(a,b,now);return;}
+            long until=M.Min(now,a.channelUntil);
+            int percent=M.Max(1,M.Min(100,recharge.damage));
+            for(int i=0;i<25&&a.channelTickAt<=until;i++)
+            {
+                a.hp=NroSafeStats.Restore(a.hp,a.maxHp,M.Max(1L,NroSafeStats.PercentOf(a.maxHp,percent)));
+                a.ki=NroSafeStats.Restore(a.ki,a.maxKi,M.Max(1L,NroSafeStats.PercentOf(a.maxKi,percent)));
+                a.channelPulseAt=a.channelTickAt;
+                a.channelTickAt+=1000L;
+                if(a.hp>=a.maxHp&&a.ki>=a.maxKi)break;
+            }
+            if(now>=a.channelUntil||a.hp>=a.maxHp&&a.ki>=a.maxKi)InterruptChannel(a,b,now);
+        }
+
+        internal static bool TryCast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+        {
+            NormalizeBotKit(a,now);
+            dealt=0;var s=a?.Skill(id);if(!Ready(a,s,now)||b==null||b.hp<=0||!Reach(a,b,s))return false;
+            bool recharge=a.primarySkill==5&&id==8,bind=a.primarySkill==5&&id==23;
+            if(id==19&&now<a.shieldUntil||(id==13||id==27)&&now<a.transformUntil||
+                recharge&&a.hp>=a.maxHp&&a.ki>=a.maxKi)return false;''')
+replace('''            if(id==13||id==27){a.transformBonus=M.Max(0,M.Min(1000,s.damage));
+                a.transformUntil=now+1000L*M.Max(5,M.Min(120,s.damage));return true;}
+            if(id==6){''','''            if(id==13||id==27)
+            {
+                a.formSkill=id;
+                if(id==13&&a.primarySkill==5)
+                {
+                    int level=M.Max(1,M.Min(7,s.level));
+                    a.formHpPercent=(level+3)*10;a.transformBonus=0;
+                    a.transformUntil=now+(level+5)*10000L;
+                    // The native form increases max HP without healing current HP.
+                    RefreshMaxHp(a,a.baseMaxHp>0?a.baseMaxHp:a.maxHp,now);
+                }
+                else
+                {
+                    a.formHpPercent=0;a.transformBonus=M.Max(0,M.Min(1000,s.damage));
+                    a.transformUntil=now+1000L*M.Max(5,M.Min(120,s.damage));
+                }
+                return true;
+            }
+            if(recharge)
+            {
+                a.channelSkill=8;a.channelInterrupted=false;a.channelPulseAt=0;
+                a.channelTickAt=now+1000L;
+                a.channelUntil=now+10000L;
+                return true;
+            }
+            if(bind)
+            {
+                if(b.stunUntil>now||b.shieldUntil>now||b.invulnerableUntil>now)return true;
+                a.channelSkill=23;a.channelInterrupted=false;a.channelTarget=b.id;
+                a.channelUntil=b.boundUntil=b.stunUntil=now+1000L*M.Max(1,s.damage);
+                b.boundBy=a.id;
+                return true;
+            }
+            if(id==6){''')
+replace('''            int pct=id==20?500:s.damage;a.critical=roll%100u<(uint)M.Max(0,M.Min(100,a.crit));''',
+        '''            int pct=id==20?500:s.damage;a.critical=MonkeyActive(a,now)||roll%100u<(uint)M.Max(0,M.Min(100,a.crit));''')
+replace('''{if(c==null||a==null)return;c.hp=a.hp;c.ki=a.ki;c.combatStamp=logical;''',
+        '''{if(c==null||a==null)return;
+            bool monkey=MonkeyActive(a,now);
+            c.formHp=monkey?a.hp:0L;c.formHpPercent=monkey?a.formHpPercent:0;
+            c.hp=monkey?M.Min(a.hp,a.baseMaxHp):a.hp;c.ki=a.ki;c.combatStamp=logical;''')
+replace('''c.formBonus=a.transformBonus;c.counter=a.empowered;''','''c.formBonus=a.transformBonus;c.formSkill=a.formSkill;c.counter=a.empowered;''')
+p.write_text(s,encoding='utf-8')
+
+p=base/'OfflineLivingWorld.cs'
+s=p.read_text(encoding='utf-8')
+replace('''dodgeAgeMs,formBonus; public bool counter;''','''dodgeAgeMs,formBonus,formSkill,formHpPercent; public bool counter;public long formHp;''')
+p.write_text(s,encoding='utf-8')
+
+p=base/'Ai20SkillCatalog.cs'
+s=p.read_text(encoding='utf-8')
+stem=lambda rows: ','.join(str(n) for row in rows for n in row)
+egg=[
+ [1,500000000,20,360000,200,200,50,84],[2,600000000,30,390000,200,200,55,85],
+ [3,700000000,40,420000,200,200,60,86],[4,800000000,50,450000,200,200,65,87],
+ [5,900000000,60,480000,200,200,70,88],[6,1000000000,70,510000,200,200,75,89],
+ [7,1100000000,80,540000,200,200,80,90]]
+regen=[
+ [1,60000,0,55000,0,0,4,56],[2,120000,0,50000,0,0,5,57],[3,360000,0,45000,0,0,6,58],
+ [4,1000000,0,40000,0,0,7,59],[5,3200000,0,35000,0,0,8,60],[6,10000000,0,30000,0,0,9,61],
+ [7,30000000,0,25000,0,0,10,62]]
+bind=[
+ [1,10000000,5000,15000,150,150,5,149],[2,25000000,10000,20000,150,150,10,150],
+ [3,50000000,15000,25000,150,150,15,151],[4,125000000,20000,30000,150,150,20,152],
+ [5,625000000,25000,35000,150,150,25,153],[6,3125000000,30000,40000,150,150,30,154],
+ [7,15625000000,32000,45000,150,150,35,155]]
+replace('new Entry(1,17,',f'new Entry(1,12,"Đẻ trứng",1,new long[]{{{stem(egg)}}}),\nnew Entry(1,17,')
+replace('new Entry(2,13,"Biến hình",', f'new Entry(2,8,"Tái tạo năng lượng",0,new long[]{{{stem(regen)}}}),\nnew Entry(2,13,"Biến khỉ",')
+replace('new Entry(2,27,', f'new Entry(2,23,"Trói",0,new long[]{{{stem(bind)}}}),\nnew Entry(2,27,')
+p.write_text(s,encoding='utf-8')
+NRO_R40_FACTION_CORE
+
+python3 - <<'NRO_R40_FACTION_ADAPTERS'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def adjust(file,*pairs):
+ p=D/(file+'.cs')
+ raw=p.read_bytes()
+ lf=raw.decode('utf8').replace('\r\n','\n')
+ for old,new in pairs:
+  n=lf.count(old)
+  if n!=1:raise ValueError(f'{file}: {n} instances of {old[:115]!r}')
+  lf=lf.replace(old,new,1)
+ p.write_bytes(lf.replace('\n','\r\n' if b'\r\n' in raw else '\n').encode('utf8'))
+
+adjust('NroCupRules',
+('if(unit==null||rival==null||unit.stunUntil>now||unit.hp<=0||dir==0)return;',
+ 'if(unit==null||rival==null||unit.stunUntil>now||unit.hp<=0||dir==0||Ai20Combat.ChannelLocked(unit,now))return;'),
+('if(casting||self.stunUntil>now)return 0;',
+ 'if(casting||self.stunUntil>now||Ai20Combat.ChannelLocked(self,now))return 0;'),
+('''            int range=knownRange>0?knownRange:M.Max(22,self.range);''',
+ '''            var primary=Ai20Combat.PrimaryAttack(self);
+            int range=primary!=null?primary.dx:knownRange>0?knownRange:M.Max(22,self.range);'''),
+('static int Windup(Ai20Skill sk)','static int Windup(Ai20Fighter fighter,Ai20Skill sk)'),
+('if(Ai20Combat.Support(sk.id))return 240;',
+ '''            if(Ai20Combat.UsesFreeKi(fighter)&&sk.id==13)return 2000;
+            if(Ai20Combat.Support(fighter,sk.id))return 240;'''.strip()),
+('''?160:Windup(sk));''','''?160:Windup(a,sk));'''),
+('''            if(s!=null&&s.running&&clock<RankedWarmupMs(m))return;
+            var n=clock/CombatStepMs;''',
+ '''            if(s!=null&&s.running&&clock<RankedWarmupMs(m))return;
+            Ai20Combat.TickChannel(a,b,clock);Ai20Combat.TickChannel(b,a,clock);
+            var n=clock/CombatStepMs;'''),
+('''!Ai20Combat.Support(m.pendingRight)&&''','''!Ai20Combat.Support(b,m.pendingRight)&&'''),
+('''!Ai20Combat.Support(m.pendingLeft)&&''','''!Ai20Combat.Support(a,m.pendingLeft)&&'''),
+('''                Player.x=px;Player.y=py;Rival.x=rx;Rival.y=ry;''',
+ '''                if(!Ai20Combat.BoundByFaction(Player,Clock)){Player.x=px;Player.y=py;}
+                if(!Ai20Combat.BoundByFaction(Rival,Clock)&&!Ai20Combat.ChannelLocked(Rival,Clock))
+                {Rival.x=rx;Rival.y=ry;}'''),
+('''                    int t=match.combatAt+=CombatStepMs,n=t/CombatStepMs;
+                    uint ra=''', '''                    int t=match.combatAt+=CombatStepMs,n=t/CombatStepMs;
+                    Ai20Combat.TickChannel(Player,Rival,t);Ai20Combat.TickChannel(Rival,Player,t);
+                    uint ra='''),
+('''if(match.pendingLeft>=0&&!Ai20Combat.Support(match.pendingLeft))''','''if(match.pendingLeft>=0&&!Ai20Combat.Support(Player,match.pendingLeft))'''))
+
+adjust('OfflineLivingDuel',
+('''            bout.Sample(local.cx,local.cy,avatar.cx,avatar.cy);
+            if(countdown>0||step<=0)return;''',
+ '''            HoldFactionBoundPlayer();
+            bout.Sample(local.cx,local.cy,avatar.cx,avatar.cy);
+            if(countdown>0||step<=0)return;'''),
+('''            bout.StepWorld(step);
+            if(bout.Player.lastCastAt!=a)''',
+ '''            bout.StepWorld(step);
+            HoldFactionBoundPlayer();
+            if(bout.Player.lastCastAt!=a)'''),
+('''        static void Impact(Ai20Fighter f,Char target){''',
+ '''        private void HoldFactionBoundPlayer()
+        {
+            var f=bout.Player;
+            if(!Ai20Combat.BoundByFaction(f,bout.Clock))return;
+            local.currentMovePoint=null;local.endMovePointCommand=null;
+            local.vMovePoints?.removeAllElements();local.cvx=local.cvy=0;
+            local.cx=local.cxSend=local.cxFocus=local.xSd=f.x;
+            local.cy=local.cySend=local.cyFocus=local.ySd=f.y;
+        }
+
+        static void Impact(Ai20Fighter f,Char target){'''),
+('''else if(!Ai20Combat.Support(f.lastSkill)&&f.lastSkill!=6)''',
+ '''else if(!Ai20Combat.Support(f,f.lastSkill)&&f.lastSkill!=6&&f.lastSkill!=23)'''))
+
+adjust('Ai20Expeditions',
+('''                var a=coldFrames[i];Maxima(c,out a.maxHp,out a.maxKi,out a.damage,out a.armor,out a.crit);
+                a.hp=M.Min(c.hp,a.maxHp);a.ki=M.Min(c.ki,a.maxKi);a.x=0;a.y=0;''',
+ '''                var a=coldFrames[i];Maxima(c,out long baseHp,out a.maxKi,out a.damage,out a.armor,out a.crit);
+                Ai20Combat.RefreshMaxHp(a,baseHp,ms);
+                a.hp=Ai20Combat.SavedCombatHp(c,a);a.ki=M.Min(c.ki,a.maxKi);a.x=0;a.y=0;'''),
+('''                    uint roll=Next(c);int chosen=Ai20Combat.Decide(a,enemy,now,roll);''',
+ '''                    Ai20Combat.TickChannel(a,enemy,now);
+                    uint roll=Next(c);int chosen=Ai20Combat.Decide(a,enemy,now,roll);'''),
+('''                        Ai20Combat.Receive(a,M.Max(1,hit-a.armor),now);''',
+ '''                        if(Ai20Combat.Receive(a,M.Max(1,hit-a.armor),now)>0)
+                            Ai20Combat.InterruptChannel(a,enemy,now);'''),
+('''                foeHp=enemy.hp;Ai20Combat.Store(c,a,end,tick+seconds*Second);''',
+ '''                // The simulation enemy record is shared; never carry a bind/recovery
+                // channel to a different camp, phase, or dungeon party member.
+                Ai20Combat.InterruptChannel(a,enemy,end);
+                foeHp=enemy.hp;Ai20Combat.Store(c,a,end,tick+seconds*Second);'''))
+
+adjust('LivingWorldActors',
+('''            f.maxHp=global::System.Math.Max(1,hp);f.maxKi=global::System.Math.Max(0,ki);''',
+ '''            Ai20Combat.RefreshMaxHp(f,hp,Ms(now));f.maxKi=global::System.Math.Max(0,ki);'''),
+('''            Ai20Skill best=null;long top=long.MinValue;
+            var skills=f.skills;''',
+ '''            var primary=Ai20Combat.PrimaryAttack(f);
+            if(primary!=null)return primary;
+            Ai20Skill best=null;long top=long.MinValue;
+            var skills=f.skills;'''),
+('''                    u.plannedSkill=selected;u.attacking=true;u.hitAt=now+.24f;''',
+ '''                    u.plannedSkill=selected;u.attacking=true;u.hitAt=now+(selected==13&&Ai20Combat.UsesFreeKi(f)?2f:.24f);'''),
+('''mob.hp<=0||!Ai20Combat.Support(id)&&!StrikeClear(ch.cx,ch.cy,mob)''',
+ '''mob.hp<=0||!Ai20Combat.Support(f,id)&&!StrikeClear(ch.cx,ch.cy,mob)'''),
+('''            int sleep=(int)global::System.Math.Max(0,global::System.Math.Min(15000,u.enemy.stunUntil-ms));''',
+ '''            int sleep=id==6?(int)global::System.Math.Max(0,global::System.Math.Min(15000,u.enemy.stunUntil-ms)):0;
+            if(id==23&&Ai20Combat.ChannelLocked(f,ms)&&!LocalTraining.BindFromLiving(ch.charID,mob,ch.cx,ch.cy))
+                Ai20Combat.InterruptChannel(f,u.enemy,ms);'''),
+('''        private static void Release(Unit u)
+        {
+            if(u.target!=null)''',
+ '''        internal static bool KeepsFactionBind(int owner,Mob target,float now)
+        {
+            for(int i=0;i<units.Count;i++)
+            {
+                var u=units[i];
+                if(u.sprite.charID!=owner||u.target!=target||u.cup||u.spar!=null||u.native==null)continue;
+                return u.native.hp>0&&u.native.lastSkill==23&&Ai20Combat.ChannelLocked(u.native,Ms(now))&&
+                    !OfflineAiInteraction.IsHeld(u.profile.Id);
+            }
+            return false;
+        }
+        private static void Release(Unit u)
+        {
+            if(u.native!=null&&u.native.lastSkill==23)
+                Ai20Combat.InterruptChannel(u.native,u.enemy,Ms(LocalTraining.Focus.Clock));
+            if(u.target!=null)'''),
+('''                if(OfflineAiInteraction.IsHeld(u.profile.Id))continue;
+                if(u.moving){''',
+ '''                if(f.channelSkill>=0 || f.formSkill==13)
+                {
+                    if(f.channelSkill>=0&&(OfflineAiInteraction.IsHeld(u.profile.Id)||
+                       f.channelSkill==23&&(u.target==null||u.target.hp<=0)))
+                        Ai20Combat.InterruptChannel(f,u.enemy,ms);
+                    long hp=f.hp,ki=f.ki,max=f.maxHp;
+                    Ai20Combat.TickChannel(f,u.enemy,ms);
+                    if(f.hp!=hp||f.ki!=ki||f.maxHp!=max)
+                    {SyncBody(u);OfflineLivingWorld.World?.StoreActor(u.profile.Id,f,ms);}
+                    if(Ai20Combat.ChannelLocked(f,ms))continue;
+                }
+                if(OfflineAiInteraction.IsHeld(u.profile.Id))continue;
+                if(u.moving){'''),
+('''            if(f.hp<old){
+                OfflineAiInteraction.ReleaseHold''',
+ '''            if(f.hp<old){
+                Ai20Combat.InterruptChannel(f,u.enemy,Ms(now));
+                OfflineAiInteraction.ReleaseHold'''))
+
+adjust('LocalTraining',
+('''        internal static void ReleaseLivingTarget(int actorId, Mob mob) =>''',
+ '''        internal static bool BindFromLiving(int actorId,Mob mob,int x,int y) =>
+            CanLivingWorldFight&&actors!=null&&actors.BindFromLiving(actorId,mob,x,y);
+
+        internal static void ReleaseLivingTarget(int actorId, Mob mob) =>'''))
+
+adjust('LocalWorldActors',
+('''            internal float sleepUntil, nextSpecial, warningUntil, warningDuration;''',
+ '''            internal float sleepUntil, nextSpecial, warningUntil, warningDuration;
+            internal int factionBinder; // Runtime map-local actor ID, not saved as persistent sleep.'''),
+('''        internal bool KeepsLivingMobDefeated(Mob mob)''',
+ '''        private static bool IsFactionBound(Actor actor,float now)
+        {
+            if(actor.factionBinder==0)return false;
+            if(LivingWorldActors.KeepsFactionBind(actor.factionBinder,actor.mob,now))return true;
+            actor.factionBinder=0;return false;
+        }
+
+        internal bool BindFromLiving(int owner,Mob mob,int x,int y)
+        {
+            if(!LivingId(owner)||mob==null||!Contains(mob)||mob.hp<=0)return false;
+            Actor actor=actors[mob.mobId];float now=LocalTraining.Focus.Clock;
+            if(!HasLivingLease(actor,owner,now)||!LivingEligible(actor,owner,mob.isBoss,now)
+               ||global::System.Math.Abs((long)mob.x-x)>150||global::System.Math.Abs((long)mob.y-y)>150
+               ||IsFactionBound(actor,now))return false;
+            SetLivingLease(actor,owner,now);
+            actor.factionBinder=owner;actor.warningUntil=0f;StopAttack(mob);
+            return true;
+        }
+
+        internal bool KeepsLivingMobDefeated(Mob mob)'''),
+('''            actor.sleepUntil = actor.warningUntil = 0f;
+            actor.target = null;''', '''            actor.sleepUntil = actor.warningUntil = 0f;
+            actor.factionBinder=0;
+            actor.target = null;'''),
+('''return LocalTraining.Focus.Clock < actor.sleepUntil || actor.warningUntil != 0f;''','''return LocalTraining.Focus.Clock < actor.sleepUntil || actor.warningUntil != 0f ||
+                IsFactionBound(actor,LocalTraining.Focus.Clock);'''),
+('''actor.target == null || now < actor.sleepUntil
+                || (actor.normalBossSkill''',
+ '''actor.target == null || now < actor.sleepUntil || IsFactionBound(actor,now)
+                || (actor.normalBossSkill'''),
+('''if (mob.blindEff || mob.isFreez || now < actor.sleepUntil || actor.warningUntil > 0f) return;''',
+ '''if (mob.blindEff || mob.isFreez || now < actor.sleepUntil || IsFactionBound(actor,now) || actor.warningUntil > 0f) return;'''),
+('''                if (now < actor.sleepUntil) continue;''',
+ '''                if (now < actor.sleepUntil || IsFactionBound(actor,now)) continue;'''))
+adjust('NroRingWorld',
+('''            int elapsed=s.liveMs-s.boutStartMs;
+            int x=Clamp(f.stunUntil>elapsed?f.x:p.cx''',
+ '''            int elapsed=s.liveMs-s.boutStartMs;
+            if(Ai20Combat.BoundByFaction(f,elapsed))
+            {
+                p.currentMovePoint=null;p.endMovePointCommand=null;p.vMovePoints?.removeAllElements();
+                p.cvx=p.cvy=0;
+            }
+            int x=Clamp(f.stunUntil>elapsed?f.x:p.cx'''),
+('''if(Ai20Combat.Support(sk.id))SoundMn.gI().gong();''','''if(Ai20Combat.Support(f,sk.id)||sk.id==23)SoundMn.gI().gong();'''))
+adjust('LivingWorldActors',
+('''            if(f.stunUntil>t||f.hp<=0){ch.cf=17;return;}''',
+ '''            if(f.stunUntil>t||f.hp<=0||Ai20Combat.ChannelLocked(f,t))
+            {if(Ai20Combat.ChannelLocked(f,t)||Ai20Combat.BoundByFaction(f,t))u.moving=false;ch.cf=17;return;}'''))
+adjust('NroCupRules',
+('''            if(source.hp<=0||target.hp<=0)return;
+            if(Ai20Combat.TryCast(source,target,skill,clock,entropy,out _)){''',
+ '''            if(source.hp<=0||target.hp<=0)return;
+            int preparation=left?m.pendingRight:m.pendingLeft;
+            // The original Trói rejects targets charging Spirit Bomb, Special
+            // Beam Cannon or Self Destruction; an ordinary wind-up is bindable.
+            if(skill==23&&Ai20Combat.UsesFreeKi(source)&&
+                (preparation==10||preparation==11||preparation==14))return;
+            if(Ai20Combat.TryCast(source,target,skill,clock,entropy,out _)){'''))
+adjust('LocalWorldActors',
+('''            if(!HasLivingLease(actor,owner,now)||!LivingEligible(actor,owner,mob.isBoss,now)
+               ||global::System.Math.Abs((long)mob.x-x)>150''',
+ '''            if(!HasLivingLease(actor,owner,now)||!LivingEligible(actor,owner,mob.isBoss,now)
+               ||actor.boss?.key=="FU"
+               ||global::System.Math.Abs((long)mob.x-x)>150'''))
+NRO_R40_FACTION_ADAPTERS
+
+python3 - <<'NRO_R40_FACTION_VFX'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def change(file,pairs):
+ p=D/(file+'.cs');s=p.read_bytes();t=s.decode('utf-8-sig').replace('\r\n','\n')
+ for a,b in pairs:
+  if t.count(a)!=1: raise RuntimeError(file+' unexpected anchor '+repr(a[:120]))
+  t=t.replace(a,b,1)
+ p.write_bytes((b'\xef\xbb\xbf' if s.startswith(b'\xef\xbb\xbf') else b'')+(t.replace('\n','\r\n') if b'\r\n' in s else t).encode())
+
+code='''using UnityEngine;
+using M=System.Math;
+
+namespace Game1
+{
+    // Existing NR_part/NR_skill/NR_dart/NR_effect data. Presentation only;
+    // none of these draw methods creates an actor, applies damage or changes a timer.
+    internal static class NroFactionVisual
+    {
+        private static readonly int[] MonkeyHeads={192,195,196,199,197,200,198};
+        private static readonly int[] AtomicDarts={-2,-2,-2,-2,-2,-2,-2};
+        internal static int PaintSlot(Ai20Skill skill)
+        {
+            if(skill==null)return -1;
+            return skill.id==17&&skill.sprite>=107&&skill.sprite<=113?skill.sprite-44:skill.sprite;
+        }
+        internal static int FrameStep(Ai20Skill skill,int elapsed) =>
+            M.Max(0,elapsed)*(skill?.id==17?4:1);
+
+        // NR_part type is head=0/body=1/leg=2; CharInfo pose rows are head/leg/body.
+        private static int PoseLayer(int type)=>type==0?0:type==1?2:1;
+
+        private static PartImage Layer(int part,int kind,int frame)
+        {
+            var db=GameScr.parts; var poses=Char.CharInfo;
+            if(db==null||poses==null||poses.Length==0||(uint)part>=(uint)db.Length||
+                (uint)frame>=(uint)poses.Length||db[part]?.type!=kind)return null;
+            var offset=poses[frame][PoseLayer(kind)];
+            var images=db[part].pi;
+            return images==null||(uint)offset[0]>=(uint)images.Length?null:images[offset[0]];
+        }
+        internal static int MonkeyHead(Ai20Fighter f,long now)
+        {
+            if(f==null||f.hp<=0||f.formSkill!=13||f.transformUntil<=now)return -1;
+            int i=M.Max(1,M.Min(7,f.Skill(13)?.level??7))-1;
+            int head=MonkeyHeads[i];
+            return Layer(head,0,0)!=null&&Layer(194,2,0)!=null&&Layer(193,1,0)!=null?head:-1;
+        }
+        private static void DrawPart(mGraphics g,int part,int kind,int frame,int x,int y,int dir)
+        {
+            var v=Layer(part,kind,frame);
+            if(v==null){frame=0;v=Layer(part,kind,frame);}
+            if(v==null)return;
+            var pose=Char.CharInfo[frame][PoseLayer(kind)];
+            SmallImage.drawSmallImage(g,v.id,x+(pose[1]+v.dx)*dir,y-pose[2]+v.dy,dir<0?2:0,dir<0?24:0);
+        }
+        internal static void MonkeyBody(mGraphics g,int head,int frame,int x,int y,int dir)
+        {
+            dir=dir<0?-1:1;
+            DrawPart(g,head,0,frame,x,y,dir);
+            DrawPart(g,194,2,frame,x,y,dir);
+            DrawPart(g,193,1,frame,x,y,dir);
+        }
+
+        private static void NativeEffect(mGraphics g,int id,int step,int x,int y,int dir)
+        {
+            var all=GameScr.efs; int i=id-1;
+            if(all==null||(uint)i>=(uint)all.Length)return;
+            var frames=all[i]?.arrEfInfo;
+            if(frames==null||frames.Length==0)return;
+            var f=frames[M.Max(0,step)%frames.Length];if(f==null||f.idImg<=0)return;
+            SmallImage.drawSmallImage(g,f.idImg,x+dir*f.dx,y+f.dy,dir<0?2:0,mGraphics.HCENTER|mGraphics.VCENTER);
+        }
+        internal static void Windup(mGraphics g,int id,int age,int x,int y,int dir)
+        {
+            if(id==8)NativeEffect(g,1,age/70,x,y+6,dir);
+            else if(id==13)NativeEffect(g,114,age/82,x,y-20,dir);
+            else if(id==17)NativeEffect(g,147,age/55,x+18*dir,y-13,dir);
+        }
+        internal static void PaintChannel(mGraphics g,Ai20Fighter f,long now,int x,int feet,
+            int tx,int ty,bool targetHeld)
+        {
+            if(f==null||f.hp<=0||f.channelSkill<0||f.channelUntil<=now)return;
+            int phase=(int)(now%400L);
+            if(f.channelSkill==8)
+            {
+                // Native Tái tạo aura follows the actual regen channel; no new effect object per frame.
+                NativeEffect(g,1,phase/100,x,feet+6,1);
+            }
+            else if(f.channelSkill==23 && targetHeld)
+                Tether(g,x,feet-17,tx,ty,phase,100);
+        }
+        internal static void Tether(mGraphics g,int sx,int sy,int tx,int ty,int phase,int percent)
+        {
+            percent=M.Max(0,M.Min(100,percent));
+            int ex=sx+(tx-sx)*percent/100,ey=sy+(ty-sy)*percent/100;
+            int x1=sx+(ex-sx)/3,y1=sy+(ey-sy)/3+(phase/75%3-1)*3;
+            int x2=sx+(ex-sx)*2/3,y2=sy+(ey-sy)*2/3-(phase/75%3-1)*3;
+            g.setColor(0xa26921);
+            g.drawLine(sx,sy-1,x1,y1-1);g.drawLine(x1,y1-1,x2,y2-1);g.drawLine(x2,y2-1,ex,ey-1);
+            g.setColor(0xf8de60);
+            g.drawLine(sx,sy,x1,y1);g.drawLine(x1,y1,x2,y2);g.drawLine(x2,y2,ex,ey);
+            if(percent!=100)return;
+            g.setColor(0xfff3a1);
+            for(int i=0;i<3;i++)g.drawLine(tx-10,ty-8+i*7,tx+9,ty-5+i*7);
+        }
+
+        private static DartInfo AtomicDart(Ai20Skill skill)
+        {
+            var casts=GameScr.sks;var darts=GameScr.darts;int slot=skill?.sprite??-1,k=slot-35;
+            if(casts==null||darts==null||(uint)k>=AtomicDarts.Length||(uint)slot>=casts.Length)return null;
+            int ix=AtomicDarts[k];
+            if(ix==-2)
+            {
+                ix=-1;
+                var frames=casts[slot]?.skillStand;
+                if(frames!=null)for(int p=0;p<frames.Length;p++)
+                {
+                    int arrow=frames[p]?.arrowId??0;
+                    if(arrow>=100&&arrow-100<darts.Length){ix=arrow-100;break;}
+                }
+                AtomicDarts[k]=ix;
+            }
+            return (uint)ix<(uint)darts.Length?darts[ix]:null;
+        }
+        private static void PaintDartPart(mGraphics g,short[][] frames,int step,int dir,int x,int y,int flip)
+        {
+            if(frames==null||frames.Length==0)return;
+            var row=frames[step%frames.Length];if(row==null||(uint)dir>=row.Length)return;
+            int id=row[dir];if(id>0)SmallImage.drawSmallImage(g,id,x,y,flip,mGraphics.HCENTER|mGraphics.VCENTER);
+        }
+        internal static bool Atomic(mGraphics g,Ai20Skill skill,int sx,int sy,int tx,int ty,int remaining)
+        {
+            var d=AtomicDart(skill);
+            if(d==null||d.headBorder==null||d.headBorder.Length==0)return false;
+            int age=M.Max(0,M.Min(195,195-remaining));
+            int x=sx+(tx-sx)*age/195,y=sy+(ty-sy)*age/195;
+            int dir=MonsterDart.findDirIndexFromAngle(360-Res.angle(tx-sx,ty-sy));
+            int frame=MonsterDart.FRAME[dir],flip=MonsterDart.TRANSFORM[dir];
+            int n=M.Min(3,d.tailBorder?.Length??0);
+            for(int i=n-1;i>=0;i--)
+            {
+                int t=M.Max(0,age-(i+1)*32), px=sx+(tx-sx)*t/195,py=sy+(ty-sy)*t/195;
+                int edge=d.tailBorder[i];
+                if(edge>0)SmallImage.drawSmallImage(g,edge,px,py,0,mGraphics.HCENTER|mGraphics.VCENTER);
+                if(d.tail!=null&&i<d.tail.Length&&d.tail[i]>0)
+                    SmallImage.drawSmallImage(g,d.tail[i],px,py,0,mGraphics.HCENTER|mGraphics.VCENTER);
+            }
+            PaintDartPart(g,d.headBorder,age/44,frame,x,y,flip);
+            PaintDartPart(g,d.head,age/44,frame,x,y,flip);
+            return true;
+        }
+        internal static void Combo(mGraphics g,int x,int y,int dir,int age)
+        {
+            // Reuse three native Loạt đấm trail rows, not a cloned sword/projectile.
+            int i=M.Max(0,age)/55;
+            NativeEffect(g,i%2==0?148:149,i,x+(22+i%3*6)*dir,y+(i%3-1)*5,dir);
+            NativeEffect(g,147,i,x+(36+i%3*5)*dir,y+(i%3-1)*4,dir);
+        }
+    }
+}
+'''
+p=D/'NroFactionVisual.cs'
+if p.exists():raise ValueError('existing faction art file')
+p.write_text(code,encoding='utf-8')
+p.with_suffix('.cs.meta').write_text('fileFormatVersion: 2\nguid: e631168f31524402876e5a3d1a98b443\n',encoding='utf-8')
+change('LivingWorldActors',[
+('''                fit.Read(head,body,leg,NroAiBodyFit.NeckShift(headRow,coatRow,0));
+                float size=bodyScale=.90f*Mathf.Clamp(NroAiBodyFit.PlayerBodyHeight()/fit.height,.65f,2.75f);''','''                var fighter=unit?.spar??unit?.native;
+                long nowMs=unit==null?0:VisualClock(unit);
+                int ape=NroFactionVisual.MonkeyHead(fighter,nowMs);
+                if(ape>=0)fit.Read(ape,193,194,0);
+                else fit.Read(head,body,leg,NroAiBodyFit.NeckShift(headRow,coatRow,0));
+                float size=bodyScale=(ape>=0?1.54f:.90f)*Mathf.Clamp(NroAiBodyFit.PlayerBodyHeight()/fit.height,.50f,2.75f);
+                int pose=RenderFactionPose(unit,fighter,nowMs,cf);'''),
+('''                    paintCharBody(g,cx,cy,cdir,cf,true);
+                } finally {GUI.matrix=matrix;}''','''                    if(ape>=0)NroFactionVisual.MonkeyBody(g,ape,pose,cx,cy,cdir);
+                    else paintCharBody(g,cx,cy,cdir,pose,true);
+                } finally {GUI.matrix=matrix;}'''),
+('''            if(skill==null||GameScr.sks==null||skill.sprite<0||skill.sprite>=GameScr.sks.Length)return fallback;
+            var rows=GameScr.sks[skill.sprite]?.skillStand;
+            if(rows==null||rows.Length==0)return fallback;
+            int n=rows[global::System.Math.Min(rows.Length-1,elapsed)]?.status??fallback;''','''            int slot=NroFactionVisual.PaintSlot(skill);
+            if(GameScr.sks==null||(uint)slot>=GameScr.sks.Length)return fallback;
+            var rows=GameScr.sks[slot]?.skillStand;
+            if(rows==null||rows.Length==0)return fallback;
+            int n=rows[global::System.Math.Min(rows.Length-1,NroFactionVisual.FrameStep(skill,elapsed))]?.status??fallback;'''),
+('''            var table=GameScr.efs;if(table==null||id<0||id>=table.Length)return;
+            var frames=table[id]?.arrEfInfo;if(frames==null||frames.Length==0)return;''','''            var table=GameScr.efs;int at=id-1;
+            if(table==null||(uint)at>=table.Length)return;
+            var frames=table[at]?.arrEfInfo;if(frames==null||frames.Length==0)return;'''),
+('''        private static void PaintStrike(mGraphics g,Unit u)
+        {
+            var f=u.spar??u.native;if(f==null)return;
+            long now=u.spar!=null?u.poseMs:u.cup?global::System.Math.Max(0,(NroCup.Current?.liveMs??0)-(NroCup.Current?.boutStartMs??0)):Ms(LocalTraining.Focus.Clock);
+            PaintNativeFx(g,u.sprite,f,now);
+        }''','''        private static long VisualClock(Unit u) =>
+            u.spar!=null?u.poseMs:u.cup?
+                global::System.Math.Max(0,(NroCup.Current?.liveMs??0)-(NroCup.Current?.boutStartMs??0)):Ms(LocalTraining.Focus.Clock);
+        private static int RenderFactionPose(Unit u,Ai20Fighter f,long clock,int fallback)
+        {
+            if(u==null||f==null||f.hp<=0)return fallback;
+            if(f.boundUntil>clock)return 17;
+            if(f.channelUntil>clock&&(f.channelSkill==8||f.channelSkill==23))
+                return f.channelSkill==8?17:20;
+            if(!u.cup&&u.spar==null)
+            {
+                if(u.attacking&&u.plannedSkill==17)
+                    return SkillFrame(f.Skill(17),Mathf.Clamp((int)((LocalTraining.Focus.Clock-u.hitAt+.24f)*18),0,6),fallback);
+                long age=clock-f.lastCastAt;
+                if(f.lastSkill==17&&age>=0&&age<370)return SkillFrame(f.Skill(17),(int)(age/64),fallback);
+            }
+            return fallback;
+        }
+        private static void PaintStrike(mGraphics g,Unit u)
+        {
+            var f=u.spar??u.native;if(f==null)return;
+            long now=VisualClock(u);
+            var a=u.sprite;Mob mob=u.target;
+            if(!u.cup&&!OfflineLivingDuel.Owns(u.profile.Id))
+            {
+                int bx=mob?.x??a.cx, by=mob!=null?mob.y-17:a.cy-17;
+                bool linked=mob!=null&&mob.hp>0&&u.enemy!=null&&u.enemy.boundUntil>now;
+                if(u.spar!=null&&f.channelSkill==23&&f.channelUntil>now&&
+                    OfflineLivingWorld.World?.SparPose(u.profile.Id,out _,out int foe,out _,out _)==true)
+                {
+                    for(int j=0;j<units.Count;j++)
+                    {
+                        var v=units[j];
+                        if(v.sprite.charID!=foe||v.spar==null)continue;
+                        bx=v.sprite.cx;by=v.sprite.cy-18;linked=v.spar.boundUntil>now&&v.spar.hp>0;break;
+                    }
+                }
+                if(u.attacking&&mob!=null&&mob.hp>0)
+                {
+                    int msLeft=Mathf.Max(0,(int)((u.hitAt-LocalTraining.Focus.Clock)*1000f));
+                    int id=u.plannedSkill,age=Mathf.Max(0,(id==13?2000:240)-msLeft);
+                    if(id==5&&msLeft<=195)NroFactionVisual.Atomic(g,f.Skill(id),a.cx+a.cdir*14,a.cy-18,bx,by,msLeft);
+                    else if(id==23)NroFactionVisual.Tether(g,a.cx+a.cdir*6,a.cy-18,bx,by,age,Mathf.Clamp(age*90/240,0,90));
+                    else if(id==17)NroFactionVisual.Combo(g,a.cx,a.cy-18,a.cdir,age);
+                    else NroFactionVisual.Windup(g,id,age,a.cx,a.cy,a.cdir);
+                }
+                NroFactionVisual.PaintChannel(g,f,now,a.cx,a.cy,bx,by,linked);
+            }
+            PaintNativeFx(g,a,f,now);
+        }'''),
+('''            if(skill==null||GameScr.sks==null||skill.sprite<0||skill.sprite>=GameScr.sks.Length)return;
+            var frames=GameScr.sks[skill.sprite]?.skillStand;if(frames==null||frames.Length==0)return;
+            int i=global::System.Math.Min(frames.Length-1,(int)(age/68));''','''            int slot=NroFactionVisual.PaintSlot(skill);
+            if(GameScr.sks==null||(uint)slot>=GameScr.sks.Length)return;
+            var frames=GameScr.sks[slot]?.skillStand;if(frames==null||frames.Length==0)return;
+            if(f.lastSkill==17&&age<340)NroFactionVisual.Combo(g,ch.cx,ch.cy-18,ch.cdir,(int)age);
+            int i=global::System.Math.Min(frames.Length-1,NroFactionVisual.FrameStep(skill,(int)(age/68)));''')
+])
+change('NroRingVfx',[
+('''                (id == 6 && dst.stunUntil > clock && dst.shieldUntil <= clock && dst.invulnerableUntil <= clock);''','''                (id == 6 && dst.stunUntil > clock && dst.shieldUntil <= clock && dst.invulnerableUntil <= clock) ||
+                (id == 23 && dst.boundUntil>clock && src.channelSkill==23 && src.channelUntil>clock);'''),
+('''                PaintPending(g, m.right, m.left, m.pendingRight, m.rightCue, m.rightImpact, now, false);
+            }''','''                PaintPending(g, m.right, m.left, m.pendingRight, m.rightCue, m.rightImpact, now, false);
+                PaintFactionChannels(g,m,now,false);
+            }'''),
+('''                        PaintPending(g, m.right, m.left, m.pendingRight, m.rightCue, m.rightImpact, now, true);
+                    }''','''                        PaintPending(g, m.right, m.left, m.pendingRight, m.rightCue, m.rightImpact, now, true);
+                        PaintFactionChannels(g,m,now,true);
+                    }'''),
+('''        private static void PaintPending(mGraphics g, Ai20Fighter a, Ai20Fighter b, int id,''','''        private static void PaintFactionChannels(mGraphics g,NroCup.Match m,int clock,bool ranked)
+        {
+            var a=m.left;var b=m.right;
+            if(a==null||b==null||a.hp<=0||b.hp<=0||
+                a.channelUntil<=clock&&b.channelUntil<=clock)return;
+            int ax=a.x,ay=a.y,bx=b.x,by=b.y;
+            if(ranked&&(!LivingWorldActors.TryVisualFeet(a.id,out ax,out ay)||
+                        !LivingWorldActors.TryVisualFeet(b.id,out bx,out by)))return;
+            NroFactionVisual.PaintChannel(g,a,clock,ax,ay,bx,by-17,b.boundUntil>clock);
+            NroFactionVisual.PaintChannel(g,b,clock,bx,by,ax,ay-17,a.boundUntil>clock);
+        }
+
+        private static void PaintPending(mGraphics g, Ai20Fighter a, Ai20Fighter b, int id,'''),
+('''            if ((beam || orb) && remaining <= 195)
+            {''','''            int age=now-cue;
+            if (id==5 && remaining<=195 && NroFactionVisual.Atomic(g,sk,startX,dy,ex,ey,remaining)) { }
+            else if(id==23)NroFactionVisual.Tether(g,startX,dy,ex,ey,age,M.Min(96,age*96/M.Max(1,impact-cue)));
+            else if(id==17)NroFactionVisual.Combo(g,sx,dy,dir,age);
+            else if(id==8||id==13)NroFactionVisual.Windup(g,id,age,sx,dy+21,dir);
+            else if ((beam || orb) && remaining <= 195)
+            {''')
+])
+NRO_R40_FACTION_VFX
+
+python3 - <<'NRO_R40_EGG'
+from pathlib import Path
+g=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def edit(n,*pairs):
+ p=g/n;raw=p.read_bytes();s=raw.decode("utf8").replace("\r\n","\n")
+ for a,b in pairs:
+  if s.count(a)!=1: raise ValueError(n+": expected unique anchor "+repr(a[:150]))
+  s=s.replace(a,b,1)
+ p.write_bytes(s.replace("\n","\r\n" if b"\r\n" in raw else "\n").encode("utf8"))
+
+p=g/"Ai20Egg.cs"
+if p.exists():raise ValueError("Unexpected existing Ai20Egg")
+p.write_text('''using System;
+using M=System.Math;
+
+namespace Game1
+{
+    [Serializable] internal sealed class Ai20EggState
+    {
+        public long laid,hatch,expires,stamp,strikeAt=-1,damage,hp,maxHp,lastLanded;
+        public int x,y,face=1,strikeX,strikeY;
+        [NonSerialized] internal long labelFor=-1;
+        [NonSerialized] internal string label;
+    }
+
+    // Native rank 7 summon is mob template 50. This bounded offline pet is
+    // owned by its fighter, not a fourth AI player, boss, or global map mob.
+    internal static class Ai20Egg
+    {
+        internal const int Skill=12, Template=50, HatchMs=1000, LifeMs=240000;
+        internal static bool Active(Ai20Fighter a,long now)
+        {
+            var e=a?.egg;
+            return e!=null && a.hp>0 && e.laid>=0 && e.laid<=now &&
+                e.laid<=long.MaxValue-LifeMs && e.expires==e.laid+LifeMs && now<e.expires &&
+                e.hatch==e.laid+HatchMs && e.damage>0 && e.hp>0 && e.hp<=e.maxHp;
+        }
+        internal static bool CanBegin(Ai20Fighter a,Ai20Skill sk,long at)=>
+            a!=null && a.hp>0 && a.maxHp>0 && sk!=null && sk.id==Skill && sk.level==7 &&
+            at>=0 && at<=long.MaxValue-LifeMs && !Active(a,at);
+        internal static bool Begin(Ai20Fighter a,Ai20Skill sk,long at)
+        {
+            if(!CanBegin(a,sk,at))return false;
+            int dir=a.direction<0?-1:1;
+            long hp=M.Max(1L,NroSafeStats.PercentOf(a.maxHp,90));
+            a.egg=new Ai20EggState {
+                laid=at,hatch=at+HatchMs,expires=at+LifeMs,stamp=at,
+                x=a.x+dir*22,y=a.y-4,face=dir,hp=hp,maxHp=hp,
+                // MobMe recalculates rank-7 as 90%; the generic skill table's
+                // damage=80 is not the damage or HP of the spawned creature.
+                damage=Ai20Combat.Damage(a.damage,90,at<a.transformUntil?a.transformBonus:0,
+                    a.damageCharm,false,false,0)
+            };
+            return true;
+        }
+
+        static int Approach(int from,int to,int step)
+        {
+            long delta=(long)to-from;
+            return from+(int)M.Max(-step,M.Min(step,delta));
+        }
+        internal static void Follow(Ai20Fighter a,long now)
+        {
+            if(!Active(a,now))
+            {if(a?.egg!=null && (a.hp<=0 || now>=a.egg.expires))a.egg=null;return;}
+            var e=a.egg;
+            if(now<=e.stamp || now<e.hatch)return;
+            int stride=(int)M.Max(1,M.Min(38,(now-e.stamp)/8));
+            e.stamp=now;
+            int dir=a.direction<0?-1:1;
+            e.x=Approach(e.x,a.x-dir*30,stride);e.y=Approach(e.y,a.y-60,stride);
+            if(e.strikeAt<e.hatch || now-e.strikeAt>=350)e.face=dir;
+        }
+
+        // The original MobMe has no independent attack timer. An owned,
+        // normal attack branch calls the pet once after resolving the owner's
+        // attempted attack. The native melee/projectile whitelist excludes
+        // support, cinematic, and synthetic combat actions. Both PvE and PvP
+        // require remaining victim HP strictly greater than the pet damage.
+        internal static bool Eligible(int id)=>id==0||id==1||id==2||id==3||id==4||id==5||id==17;
+        internal static long OnOwnerCast(Ai20Fighter a,int id,long victimHp,int x,int y,long at)
+        {
+            if(!Eligible(id) || !Active(a,at))return 0;
+            var e=a.egg;
+            if(at<e.hatch || at<=e.strikeAt || victimHp<=e.damage)return 0;
+            e.face=x>=e.x?1:-1;e.strikeAt=at;e.strikeX=x;e.strikeY=y;e.lastLanded=0;
+            return e.damage;
+        }
+        internal static void OnOwnerCast(Ai20Fighter a,Ai20Fighter b,int id,long at)
+        {
+            if(b==null)return;
+            long amount=OnOwnerCast(a,id,b.hp,b.x,b.y,at);
+            if(amount>0)a.egg.lastLanded=Ai20Combat.Receive(b,amount,at);
+        }
+
+        internal static void Paint(mGraphics g,Char owner,Ai20Fighter f,long now)
+        {
+            if(!Active(f,now) || owner==null)return;
+            var e=f.egg;
+            // Solo projections can use different logical origins. Anchor the
+            // same pet state to its own rendered fighter without a GameObject.
+            int x=owner.cx+(int)M.Max(-220,M.Min(220,(long)e.x-f.x));
+            int y=owner.cy+(int)M.Max(-128,M.Min(30,(long)e.y-f.y));
+            if(now<e.hatch)
+            {
+                int lift=(int)((e.hatch-now)/170)%3;
+                EggShell(g,x,y-lift,now-e.laid);
+                return;
+            }
+            long age=now-e.strikeAt;
+            bool strike=e.strikeAt>=e.hatch && age>=0 && age<350;
+            var data=LocalWorldActors.AiEggSprite();
+            if(data?.img!=null && data.frame!=null && data.frame.Length>0)
+            {
+                // Stock floating mobs use frames 1–3 to fly, frames 7–9 for projectile attacks.
+                int frame=strike?7+(int)(age/110)%3:1+(int)((now-e.hatch)/100)%3;
+                data.paintFrame(g,M.Min(data.frame.Length-1,frame),x,y,e.face<0?1:0,4);
+            }
+            if(now-e.hatch<230)
+            {
+                int ghost=6+(int)((now-e.hatch)/18);
+                g.setColor(0xfff3b9,.85f);
+                g.drawLine(x-ghost,y-5,x-ghost-4,y-10);
+                g.drawLine(x+ghost,y+5,x+ghost+4,y-3);
+                g.fillRect(x-2,y-ghost,3,3);
+            }
+            if(!strike)return;
+            int tx=owner.cx+(int)M.Max(-220,M.Min(220,(long)e.strikeX-f.x));
+            int ty=owner.cy+(int)M.Max(-130,M.Min(132,(long)e.strikeY-f.y))-20;
+            int step=(int)M.Min(220,age);
+            int px=x+(tx-x)*step/220,py=y+(ty-y)*step/220;
+            g.setColor(0x83f2ff,.7f);g.fillRect(px-4,py-3,9,7);
+            g.setColor(0xf5ffff);g.fillRect(px-2,py-1,5,3);
+            if(e.lastLanded>0 && age>=150)
+            {
+                if(e.labelFor!=e.lastLanded){e.labelFor=e.lastLanded;e.label="-"+NinjaUtil.getMoneys(e.lastLanded);}
+                mFont.tahoma_7b_yellow.drawString(g,e.label,tx,ty-10-(int)((age-150)/15),mFont.CENTER);
+            }
+        }
+        private static void EggShell(mGraphics g,int x,int y,long age)
+        {
+            g.setColor(0x56425c);g.fillRect(x-10,y-16,20,14);g.fillRect(x-7,y-20,14,20);
+            g.setColor(0xffe5a3);g.fillRect(x-6,y-18,12,16);g.fillRect(x-8,y-13,16,9);
+            g.setColor(0xfffaf0);g.fillRect(x-5,y-16,4,7);
+            if(age>=580){g.setColor(0x946f70);g.drawLine(x+6,y-16,x+1,y-10);g.drawLine(x+1,y-10,x+4,y-7);g.drawLine(x+4,y-7,x-2,y-4);}
+        }
+    }
+}
+''',encoding="utf8")
+p.with_suffix(".cs.meta").write_text("fileFormatVersion: 2\nguid: c80bb100f69244aea2a1adacdba24ea2\n",encoding="utf8")
+
+edit("Ai20Combat.cs",
+('''        public bool empowered,critical; public int rememberedX,rememberedY;''','''        public bool empowered,critical; public int rememberedX,rememberedY;
+        public Ai20EggState egg;'''),
+('''            a.ki-=Cost(a,s);s.readyAt=now+M.Max(1,s.cooldown);a.lastSkill=id;a.lastCastAt=now;a.lastDamage=0;a.critical=false;''','''            bool summon=id==Ai20Egg.Skill&&UsesFreeKi(a);
+            if(summon&&!Ai20Egg.CanBegin(a,s,now))return false;
+            a.ki-=Cost(a,s);s.readyAt=now+M.Max(1,s.cooldown);a.lastSkill=id;a.lastCastAt=now;a.lastDamage=0;a.critical=false;
+            if(summon)return Ai20Egg.Begin(a,s,now);'''),
+('''                    if(a.primarySkill==17&&s.id==12)n=250;''','''                    if(a.primarySkill==17&&s.id==12){if(Ai20Egg.Active(a,now))continue;n=250;}'''))
+edit("NroCupRules.cs",
+('''                NroRingVfx.Record(s,m,source,target,skill,clock);''','''                NroRingVfx.Record(s,m,source,target,skill,clock);
+                Ai20Egg.OnOwnerCast(source,target,skill,clock);'''),
+('''            else{Impact(s,m,false,clock,human);Impact(s,m,true,clock,human);}''','''            else{Impact(s,m,false,clock,human);Impact(s,m,true,clock,human);}
+            Ai20Egg.Follow(a,clock);Ai20Egg.Follow(b,clock);'''),
+('''                    else{Impact(input,match,false,t,true);Impact(input,match,true,t,true);}''','''                    else{Impact(input,match,false,t,true);Impact(input,match,true,t,true);}
+                    Ai20Egg.Follow(Player,t);Ai20Egg.Follow(Rival,t);'''))
+edit("Ai20Expeditions.cs",
+('''                    if(chosen>=0)Ai20Combat.TryCast(a,enemy,chosen,now,Next(c),out _);''','''                    if(chosen>=0&&Ai20Combat.TryCast(a,enemy,chosen,now,Next(c),out _))
+                        Ai20Egg.OnOwnerCast(a,enemy,chosen,now); // PartyFight also uses this exact exchange.
+                    Ai20Egg.Follow(a,now);'''))
+edit("LivingWorldActors.cs",
+('''                else f.lastDamage=0;
+            }
+            ch.cf=SkillFrame(f.Skill(id),3,15);''','''                else f.lastDamage=0;
+            }
+            long petHit=Ai20Egg.OnOwnerCast(f,id,mob.hp,mob.x,mob.y,ms);
+            if(petHit>0&&LocalTraining.AttackFromLiving(ch.charID,mob,ch.cx,ch.cy,petHit,0,out long petDamage,out _))
+                f.egg.lastLanded=petDamage;
+            ch.cf=SkillFrame(f.Skill(id),3,15);'''),
+('''                if(OfflineAiInteraction.IsHeld(u.profile.Id))continue;
+                if(u.moving){''','''                if(OfflineAiInteraction.IsHeld(u.profile.Id))continue;
+                if(f.egg!=null){
+                    f.x=u.sprite.cx;f.y=u.sprite.cy;f.direction=u.sprite.cdir;Ai20Egg.Follow(f,ms);
+                }
+                if(u.moving){'''),
+(egg_paint:='            PaintNativeFx(g,a,f,now);' if '            PaintNativeFx(g,a,f,now);' in (g/'LivingWorldActors.cs').read_text(encoding='utf-8') else '            PaintNativeFx(g,u.sprite,f,now);',
+ egg_paint+'\n            Ai20Egg.Paint(g,u.sprite,f,now);'))
+edit("LocalWorldActors.cs",
+('''        private static void LoadMobSprite(int id)''','''        internal static EffectData AiEggSprite()
+        {
+            const int id=Ai20Egg.Template;
+            if(Mob.arrMobTemplate==null || id>=Mob.arrMobTemplate.Length || Mob.arrMobTemplate[id]==null)return null;
+            LoadMobSprite(id); // same zoom-specific sprite cache, cleaned on map change
+            return Mob.arrMobTemplate[id].data;
+        }
+
+        private static void LoadMobSprite(int id)'''))
+NRO_R40_EGG
+
+python3 - <<'NRO_R40_FACTION_OUTFITS'
+"""Apply the bot cosmetic roster; no assets, saves, or game logic modified."""
+import re
+import sys
+from pathlib import Path
+
+# Stable Citizen roster order; bot, costume label, item, head, body, leg, icon, asset pack.
+ROSTER = [
+  [
+    "LongDz",
+    "Gogeta SSJ4",
+    2142,
+    1434,
+    1435,
+    1436,
+    14047,
+    "Teamobi 2026"
+  ],
+  [
+    "BéNa",
+    "Frieren",
+    2123,
+    1384,
+    1385,
+    1386,
+    12987,
+    "Teamobi 2026"
+  ],
+  [
+    "HắcĐế",
+    "Black Goku SSJ White",
+    904,
+    906,
+    880,
+    881,
+    8248,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "Minh2k5",
+    "Tanjiro",
+    1087,
+    1119,
+    1120,
+    1121,
+    10216,
+    "Teamobi 2026"
+  ],
+  [
+    "KuTí",
+    "Goku thời trang",
+    938,
+    956,
+    957,
+    958,
+    8662,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "ĐạiGia",
+    "Cooler vàng",
+    878,
+    709,
+    710,
+    711,
+    6587,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "VôDanh",
+    "Mighty Mask",
+    906,
+    907,
+    908,
+    909,
+    8251,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "AnhBa",
+    "Siêu Thần Trái Đất",
+    905,
+    910,
+    911,
+    912,
+    8283,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "SóiĐêm",
+    "Bergamo",
+    732,
+    751,
+    752,
+    753,
+    6949,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "MèoÚ",
+    "Đôrêmon",
+    806,
+    790,
+    791,
+    792,
+    7189,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "ThiênĐế",
+    "Nhật Thần",
+    1270,
+    1291,
+    1292,
+    1293,
+    11531,
+    "Teamobi 2026"
+  ],
+  [
+    "GàCon",
+    "Arale",
+    914,
+    922,
+    923,
+    924,
+    8411,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "KiếmMa",
+    "Yachirobe Xa Lánh",
+    1269,
+    1288,
+    1289,
+    1290,
+    11494,
+    "Teamobi 2026"
+  ],
+  [
+    "BấtBại",
+    "Cumber",
+    2045,
+    1387,
+    1388,
+    1389,
+    11379,
+    "Teamobi 2026"
+  ],
+  [
+    "TiểuLong",
+    "Số 7 Goku",
+    968,
+    1029,
+    1047,
+    1048,
+    9383,
+    "Teamobi 2026"
+  ],
+  [
+    "LinhNhi",
+    "Mị Nương",
+    860,
+    841,
+    842,
+    843,
+    9631,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "TửThần",
+    "Brook",
+    621,
+    591,
+    592,
+    593,
+    5526,
+    "Teamobi 2026"
+  ],
+  [
+    "PhếVật",
+    "Nobita",
+    862,
+    844,
+    845,
+    846,
+    7744,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "LãoĐại",
+    "Zamasu Tối Thượng",
+    1276,
+    838,
+    839,
+    840,
+    14015,
+    "Hồi Sinh Ngọc Rồng"
+  ],
+  [
+    "APhong",
+    "Píc",
+    633,
+    237,
+    238,
+    239,
+    1348,
+    "Teamobi 2026"
+  ]
+]
+
+path = (Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()) / "Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs"
+raw = path.read_bytes()
+src = raw.decode("utf-8").replace("\r\n", "\n")
+citizens = re.findall(r'new Citizen\("([^"]+)"', src)
+if citizens != [line[0] for line in ROSTER]:
+    raise ValueError("Unexpected Citizen roster/order; use matching stable bot indices")
+if len(ROSTER) != 20 or len(set(tuple(row[3:6]) for row in ROSTER)) != 20:
+    raise ValueError("Expected twenty distinct costume triples")
+if "private static readonly int[,] CuratedAiCostumeParts" in src:
+    assert src.count("private static readonly int[,] CuratedAiCostumeParts") == 1
+    assert src.count("head=CuratedAiCostumeParts[c.index,0];") == 1
+    print("Bot costume mapping already applied.")
+    sys.exit(0)
+
+build = "            private Profile Build(CitizenSave c)\n"
+account = "                if(account!=null)account.AiParts(c,out head,out body,out leg);\n"
+if src.count(build) != 1 or src.count(account) != 1:
+    raise ValueError("Expected unique bot profile/appearance anchors")
+
+ddl = (
+    "            // Read-only native head/body/leg remap for visual profiles only.\n"
+    "            // Equipped gear, saved stats and stable bot IDs remain independent.\n"
+    "            private static readonly int[,] CuratedAiCostumeParts={\n"
+    + "".join(f"                {{{head},{body},{leg}}}, // {bot} — {label}\n" for bot,label,_,head,body,leg,_,_ in ROSTER)
+    + "            };\n\n"
+)
+override = (
+    "                if((uint)c.index<(uint)CuratedAiCostumeParts.GetLength(0))\n"
+    "                {\n"
+    "                    head=CuratedAiCostumeParts[c.index,0];\n"
+    "                    body=CuratedAiCostumeParts[c.index,1];\n"
+    "                    leg=CuratedAiCostumeParts[c.index,2];\n"
+    "                }\n"
+)
+out = src.replace(build, ddl + build, 1).replace(account, account + override, 1)
+assert out.replace(ddl, "", 1).replace(override, "", 1) == src
+path.write_bytes(out.replace("\n", "\r\n" if b"\r\n" in raw else "\n").encode("utf-8"))
+print("Applied twenty native costumes to bot profile display only.")
+NRO_R40_FACTION_OUTFITS
