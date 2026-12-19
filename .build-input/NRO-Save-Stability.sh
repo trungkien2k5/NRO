@@ -33693,3 +33693,460 @@ for f,value in ((p,source),(meta,"fileFormatVersion: 2\nguid: 56eb21b9bd4a4c2eb5
     if not f.exists():f.write_text(value,encoding="utf-8")
 
 NRO_R43_AURA
+
+# R44: Ranked arena bots keep attacking and pursue within legal melee range.
+
+python3 - <<'NRO_R44_STRIKE'
+"""Ranked bot attacks reuse the native combat resolver; synthetic punch stays out of the deck."""
+from pathlib import Path
+
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+p=g/'Ai20Combat.cs'
+raw=p.read_bytes()
+newline=b'\r\n' if b'\r\n' in raw else b'\n'
+s=raw.decode('utf-8').replace('\r\n','\n')
+
+def edit(a,b):
+    global s
+    if s.count(b)==1: return
+    if s.count(a)!=1: raise RuntimeError(f'Ai20Combat.cs: anchor count {s.count(a)}: {a[:130]!r}')
+    s=s.replace(a,b,1)
+
+edit('        public int lastSkill=-1,style,comboStrike;',
+'''        public int lastSkill=-1,style,comboStrike;
+        // A ranked bout saves this beside the fighter, not in the learnt deck or world economy.
+        public long rankedBasicReadyAt;''')
+edit('internal static string SkillName(int id){for(int i=0;',
+     'internal static string SkillName(int id){if(id==RankedBasicId)return "Đấm thường";for(int i=0;')
+edit('''        internal static bool Ready(Ai20Fighter a,Ai20Skill sk,long now)=>a!=null&&sk!=null&&a.hp>0&&''',
+     '''        internal static bool Ready(Ai20Fighter a,Ai20Skill sk,long now)=>a!=null&&sk!=null&&sk.id!=RankedBasicId&&a.hp>0&&''')
+edit('''        static bool AvailableCombo(Ai20Fighter a,Ai20Fighter b,int id,long now)
+        {
+            var sk=a.Skill(id);
+            return Ready(a,sk,now)&&Reach(a,b,sk);
+        }''',
+'''        static bool AvailableCombo(Ai20Fighter a,Ai20Fighter b,int id,long now,bool rankedBot=false)
+        {
+            var sk=BoutSkill(a,id,rankedBot);
+            return rankedBot ? ReadyRanked(a,sk,now)&&ReachRanked(a,b,sk) : Ready(a,sk,now)&&Reach(a,b,sk);
+        }''')
+edit('''        static int FactionCombo(Ai20Fighter a,Ai20Fighter b,long now,bool boss,bool rush)''',
+'''        static int FactionCombo(Ai20Fighter a,Ai20Fighter b,long now,bool boss,bool rush,bool rankedBot)''')
+for id in (4,5,8,12,13,17,19):
+    expression='AvailableCombo(a,b,%d,now)'%id
+    # Only ranked faction combo calls; other field combo checks stay with their legacy reach.
+    start=s.index('        static int FactionCombo(')
+    end=s.index('        static int ChooseAction(',start)
+    old=s[start:end]
+    new=old.replace(expression,'AvailableCombo(a,b,%d,now,rankedBot)'%id)
+    s=s[:start]+new+s[end:]
+edit('''        static int ChooseAction(Ai20Fighter a,Ai20Fighter b,long now,uint roll,bool combo,bool boss,bool rush)
+        {
+            NormalizeBotKit(a,now);
+            if(a?.skills==null||b==null||b.hp<=0||a.hp<=0||now<a.decisionAt||now<a.stunUntil||ChannelLocked(a,now))return -1;
+            a.decisionAt=now+Reaction(a.tier,roll);
+            if(roll%100u<(uint)(12-M.Max(0,M.Min(4,a.tier))*2))return -1;
+            if(combo&&(a.primarySkill==5||a.primarySkill==17))return FactionCombo(a,b,now,boss,rush);
+            int best=-1,score=-10000;
+            for(int i=0;i<a.skills.Length;i++){var s=a.skills[i];if(!Ready(a,s,now)||!Reach(a,b,s))continue;''',
+'''        static int ChooseAction(Ai20Fighter a,Ai20Fighter b,long now,uint roll,bool combo,bool boss,bool rush,bool rankedBot=false)
+        {
+            NormalizeBotKit(a,now);
+            if(a?.skills==null||b==null||b.hp<=0||a.hp<=0||now<a.decisionAt||now<a.stunUntil||ChannelLocked(a,now))return -1;
+            if(!rankedBot)
+            {
+                a.decisionAt=now+Reaction(a.tier,roll);
+                if(roll%100u<(uint)(12-M.Max(0,M.Min(4,a.tier))*2))return -1;
+            }
+            if(combo&&(a.primarySkill==5||a.primarySkill==17))
+            {
+                int id=FactionCombo(a,b,now,boss,rush,rankedBot);
+                return rankedBot?FinishRankedChoice(a,b,id,now,roll):id;
+            }
+            int best=-1,score=-10000;
+            for(int i=0;i<a.skills.Length;i++)
+            {
+                var s=a.skills[i];
+                if(!Ready(a,s,now)||!(rankedBot?ReachRanked(a,b,s):Reach(a,b,s)))continue;''')
+edit('''                if(n>score){score=n;best=s.id;}}
+            return best;
+        }''',
+'''                if(n>score){score=n;best=s.id;}}
+            return rankedBot?FinishRankedChoice(a,b,best,now,roll):best;
+        }''')
+edit('''        internal static bool TryCast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+            => Cast(a,b,id,now,roll,false,out dealt);
+        internal static bool TryCastAlliedCritical(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+            => Cast(a,b,id,now,roll,true,out dealt);
+
+        static bool Cast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,bool alliedCritical,out long dealt)
+        {
+            NormalizeBotKit(a,now);
+            dealt=0;var s=a?.Skill(id);if(!Ready(a,s,now)||b==null||b.hp<=0||!Reach(a,b,s))return false;''',
+'''        internal static bool TryCast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+            => Cast(a,b,id,now,roll,false,false,out dealt);
+        internal static bool TryCastAlliedCritical(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+            => Cast(a,b,id,now,roll,true,false,out dealt);
+
+        static bool Cast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,bool alliedCritical,bool rankedBot,out long dealt)
+        {
+            dealt=0;
+            if(rankedBot&&(!UsesFreeKi(a)||ReferenceEquals(a,b)))return false;
+            NormalizeBotKit(a,now);
+            var s=BoutSkill(a,id,rankedBot);
+            if(b==null||b.hp<=0||
+                !(rankedBot?ReadyRanked(a,s,now)&&ReachRanked(a,b,s):Ready(a,s,now)&&Reach(a,b,s)))return false;''')
+edit('''            a.ki-=Cost(a,s);s.readyAt=now+M.Max(1,s.cooldown);a.lastSkill=id;a.lastCastAt=now;a.lastDamage=0;a.critical=false;''',
+'''            if(rankedBot&&id==RankedBasicId)
+                a.rankedBasicReadyAt=now+RankedBasicCooldownMs;
+            else
+            {
+                a.ki-=Cost(a,s);
+                s.readyAt=now+M.Max(1,s.cooldown);
+            }
+            a.lastSkill=id;a.lastCastAt=now;a.lastDamage=0;a.critical=false;''')
+
+marker='// This virtual strike exists only inside ranked bot bouts.'
+code='''using System;
+using M=System.Math;
+
+namespace Game1
+{
+    internal static partial class Ai20Combat
+    {
+        '''+marker+'''
+        internal const int RankedBasicId=256;
+        internal const int RankedBasicCooldownMs=450;
+        static readonly Ai20Skill RankedFist=new Ai20Skill
+        {
+            id=RankedBasicId,level=1,damage=100,dx=42,dy=36,sprite=6,cooldown=RankedBasicCooldownMs
+        };
+
+        internal static Ai20Skill BoutSkill(Ai20Fighter a,int id,bool rankedBot)
+        {
+            if(id==RankedBasicId)return rankedBot&&UsesFreeKi(a)?RankedFist:null;
+            return a?.Skill(id);
+        }
+
+        internal static Ai20Skill RankedBasic(Ai20Fighter a)=>BoutSkill(a,RankedBasicId,true);
+
+        // Preserve the original skill and its one mutable cooldown field.
+        // Only the ranked bot reach readout widens. Never reduce future data.
+        static int ExtendRankedReach(int native,int added,int cap)=>
+            native>=cap?native:M.Min(cap,M.Max(0,native)+added);
+        internal static int RankedDx(Ai20Skill sk)=>sk==null?0:sk.id==4?ExtendRankedReach(sk.dx,12,272):
+            sk.id==17?ExtendRankedReach(sk.dx,12,84):sk.dx;
+        internal static int RankedDy(Ai20Skill sk)=>sk==null?0:sk.id==4?ExtendRankedReach(sk.dy,8,244):
+            sk.id==17?ExtendRankedReach(sk.dy,8,84):sk.dy;
+
+        internal static bool ReadyRanked(Ai20Fighter a,Ai20Skill sk,long now)
+        {
+            if(!UsesFreeKi(a)||sk==null)return false;
+            if(sk.id!=RankedBasicId)return Ready(a,sk,now);
+            return ReferenceEquals(sk,RankedFist)&&a.hp>0&&now>=a.stunUntil&&
+                !ChannelLocked(a,now)&&now>=a.rankedBasicReadyAt;
+        }
+
+        internal static bool ReachRanked(Ai20Fighter a,Ai20Fighter b,Ai20Skill sk)=>
+            UsesFreeKi(a)&&b!=null&&sk!=null&&
+            (Support(a,sk.id)||StrokeReach(sk.id,RankedDx(sk),RankedDy(sk),
+                M.Abs((long)a.x-b.x),M.Abs((long)a.y-b.y)));
+
+        static int FinishRankedChoice(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll)
+        {
+            if(id<0)
+            {
+                var fist=RankedBasic(a);
+                if(!ReadyRanked(a,fist,now)||!ReachRanked(a,b,fist))return -1;
+                id=RankedBasicId;
+            }
+            // Preserve real reaction time between actions. Don't impose another
+            // delay if the fighter is just walking into range or waiting for cooldown.
+            a.decisionAt=now+Reaction(a.tier,roll);
+            return id;
+        }
+
+        internal static int DecideRankedCombo(Ai20Fighter a,Ai20Fighter b,long now,uint roll)=>
+            UsesFreeKi(a)&&b!=null&&!ReferenceEquals(a,b)?ChooseAction(a,b,now,roll,true,false,false,true):-1;
+
+        internal static bool TryCastRanked(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)=>
+            Cast(a,b,id,now,roll,false,true,out dealt);
+    }
+}
+'''
+helper=g/'Ai20RankedStrike.cs'
+meta=helper.with_suffix('.cs.meta')
+meta_text='fileFormatVersion: 2\nguid: 287efb74607d4e718a8867e11e0bc94c\n'
+if helper.exists() and marker not in helper.read_text(encoding='utf-8'):
+    raise RuntimeError('Do not overwrite unrelated helper.')
+if meta.exists() and meta.read_text(encoding='utf-8')!=meta_text:
+    raise RuntimeError('Do not overwrite unrelated Unity GUID.')
+out=s.encode('utf-8').replace(b'\n',newline)
+if out!=raw:p.write_bytes(out)
+helper.write_text(code,encoding='utf-8')
+meta.write_text(meta_text,encoding='utf-8')
+
+NRO_R44_STRIKE
+
+python3 - <<'NRO_R44_SCHEDULER'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1]) if len(sys.argv)>1 else Path('.')
+path=root/'Assets/Scripts/Assembly-CSharp/Game1/NroCupRules.cs'
+raw=path.read_bytes()
+nl=b'\r\n' if b'\r\n' in raw else b'\n'
+s=raw.decode('utf8').replace('\r\n','\n')
+orig=s
+def edit(a,b):
+ global s
+ if s.count(b)==1:return
+ if s.count(a)!=1:raise RuntimeError((path.name,s.count(a),a[:190]))
+ s=s.replace(a,b,1)
+
+edit('''        static int Windup(Ai20Fighter fighter,Ai20Skill sk)''',
+ '''        // This branch is the real ranked ring (both projected/offscreen). The
+        // null state used by AI social bouts and the idle practice state don't
+        // receive these range, decision or basic-attack rules.
+        static bool RankedBout(State s)=>s!=null&&s.running&&(s.boutKind==1||s.boutKind==2&&s.active);
+
+        static bool RankedPreferredStroke(Ai20Fighter f,int id)
+        {
+            if(f.primarySkill==5)return id==4||id==5;
+            if(f.primarySkill==17)return id==17;
+            return !Ai20Combat.Support(f,id);
+        }
+
+        static int RankedApproach(Ai20Fighter self,Ai20Fighter enemy,int now,bool casting)
+        {
+            if(casting||self.stunUntil>now||Ai20Combat.ChannelLocked(self,now))return 0;
+            int delta=enemy.x-self.x;
+            var punch=Ai20Combat.RankedBasic(self);
+            if(punch==null)return 0;
+            // No standoff orbit or backpedalling. In arm's reach, wait only
+            // for the next legal cue. Behind an enemy shield, close to punch
+            // instead of waiting motionless at a spell's range.
+            int horizontal=M.Abs(delta),vertical=M.Abs(enemy.y-self.y);
+            if(horizontal<=Ai20Combat.RankedDx(punch)&&vertical<=Ai20Combat.RankedDy(punch))return 0;
+            if(enemy.shieldUntil<=now&&self.skills!=null)
+            {
+                for(int i=0;i<self.skills.Length;i++)
+                {
+                    var sk=self.skills[i];
+                    if(sk==null||!RankedPreferredStroke(self,sk.id)||sk.id==6&&enemy.stunUntil>now||
+                       !Ai20Combat.ReadyRanked(self,sk,now))continue;
+                    if(Ai20Combat.ReachRanked(self,enemy,sk))return 0;
+                }
+            }
+            // An airborne rival can be followed underneath; never fake a
+            // jump or cross the existing 20 px collision spacing.
+            return horizontal>20?M.Sign(delta):0;
+        }
+
+        static int Windup(Ai20Fighter fighter,Ai20Skill sk)''')
+edit('''        static void WindUp(Match m,bool left,int skill,int clock,uint roll)
+        {
+            var a=left?m.left:m.right;
+            var sk=NativeSkill(a,skill);
+            if(!Ai20Combat.Ready(a,sk,clock))return;''',
+ '''        static void WindUp(Match m,bool left,int skill,int clock,uint roll,bool rankedBot=false)
+        {
+            var a=left?m.left:m.right;
+            var sk=rankedBot?Ai20Combat.BoutSkill(a,skill,true):NativeSkill(a,skill);
+            if(rankedBot?!Ai20Combat.ReadyRanked(a,sk,clock):!Ai20Combat.Ready(a,sk,clock))return;''')
+edit('''            int impact=clock+(left&&a.id==PlayerId&&sk.id==9?160:Windup(a,sk));''',
+ '''            int impact=clock+(rankedBot&&sk.id==Ai20Combat.RankedBasicId?320:
+                left&&a.id==PlayerId&&sk.id==9?160:Windup(a,sk));''')
+edit('''            if(Ai20Combat.TryCast(source,target,skill,clock,entropy,out _)){''',
+ '''            bool rankedBot=RankedBout(s)&&(!left||!human);
+            bool applied=rankedBot?Ai20Combat.TryCastRanked(source,target,skill,clock,entropy,out _):
+                Ai20Combat.TryCast(source,target,skill,clock,entropy,out _);
+            if(applied){''')
+edit('''            int leftMove=human?(m.moveUntil>=clock?m.moveAxis:0):Tactic(a,b,clock,m.pendingLeft>=0);
+            Footwork(a,b,leftMove,10,clock);Footwork(b,a,Tactic(b,a,clock,m.pendingRight>=0),9,clock);''',
+ '''            bool rankedCombat=RankedBout(s);
+            int leftMove=human?(m.moveUntil>=clock?m.moveAxis:0):
+                rankedCombat?RankedApproach(a,b,clock,m.pendingLeft>=0):Tactic(a,b,clock,m.pendingLeft>=0);
+            Footwork(a,b,leftMove,10,clock);
+            int rightMove=rankedCombat?RankedApproach(b,a,clock,m.pendingRight>=0):Tactic(b,a,clock,m.pendingRight>=0);
+            Footwork(b,a,rightMove,9,clock);''')
+edit('''            if(m.pendingRight<0)WindUp(m,false,Ai20Combat.DecideCombo(b,a,clock,rb),clock,rb);
+            if(m.pendingLeft<0){
+                int sa=human?m.skillIntent:Ai20Combat.DecideCombo(a,b,clock,ra);
+                if(sa>=0)WindUp(m,true,sa,clock,ra);''',
+ '''            if(m.pendingRight<0)
+            {
+                int sb=rankedCombat?Ai20Combat.DecideRankedCombo(b,a,clock,rb):Ai20Combat.DecideCombo(b,a,clock,rb);
+                WindUp(m,false,sb,clock,rb,rankedCombat);
+            }
+            if(m.pendingLeft<0){
+                int sa=human?m.skillIntent:rankedCombat?Ai20Combat.DecideRankedCombo(a,b,clock,ra):
+                    Ai20Combat.DecideCombo(a,b,clock,ra);
+                if(sa>=0)WindUp(m,true,sa,clock,ra,rankedCombat&&!human);''')
+if s!=orig:path.write_bytes(s.encode('utf8').replace(b'\n',nl))
+
+
+NRO_R44_SCHEDULER
+
+python3 - <<'NRO_R44_VFX'
+from pathlib import Path
+base=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(name,*pairs):
+ f=base/(name+'.cs'); raw=f.read_bytes(); source=raw.decode('utf-8-sig').replace('\r\n','\n'); s=source
+ for a,b in pairs:
+  if s.count(b)==1:continue
+  marker='        // These are the bot-only close strikes whose authoritative ranked receipt'
+  if name=='NroRingVfx' and a.startswith('        internal static void Record(') and marker in s:
+   if s.count(marker)!=1 or s.count(a)!=1:raise RuntimeError('duplicate ranked animation block')
+   start=s.index(marker);end=s.index(a,start)+len(a)
+   s=s[:start]+b+s[end:];continue
+  hitmarker='            bool rankedMelee=ranked&&OwnsRankedStrike(src,id);'
+  if name=='NroRingVfx' and a=='            var recipient = self ? src : dst;' and hitmarker in s:
+   if s.count(hitmarker)!=1 or s.count(a)!=1:raise RuntimeError('duplicate ranked impact block')
+   start=s.index(hitmarker);end=s.index(a,start)+len(a)
+   s=s[:start]+b+s[end:];continue
+  if s.count(a)!=1:raise RuntimeError((name,a[:100],s.count(a)))
+  s=s.replace(a,b,1)
+ if s!=source:f.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+s.replace('\n','\r\n' if b'\r\n' in raw else '\n').encode())
+edit('NroRingVfx',
+('''            internal bool landed, critical;''','''            internal bool landed, critical, rankedMelee, blocked;
+            internal int nativeImpact;'''),
+('''        internal static void Record(NroCup.State s, NroCup.Match match,''','''        // These are the bot-only close strikes whose authoritative ranked receipt
+        // also owns recovery, text and hit sparks. No paid/practice/PvE switch.
+        internal static bool OwnsRankedStrike(Ai20Fighter f,int id)=>
+            Ai20Combat.UsesFreeKi(f)&&(id==Ai20Combat.RankedBasicId||id==4||id==17);
+
+        private static SkillPaint RankedAsset(Ai20Fighter f,int id)
+        {
+            var all=GameScr.sks;
+            int slot=id==Ai20Combat.RankedBasicId?6:NroFactionVisual.PaintSlot(f?.Skill(id));
+            return all!=null&&(uint)slot<(uint)all.Length?all[slot]:null;
+        }
+
+        private static SkillInfoPaint[] RankedRows(Ai20Fighter f,int id)
+        {
+            var a=RankedAsset(f,id);
+            return f!=null&&f.y>8?a?.skillfly??a?.skillStand:a?.skillStand??a?.skillfly;
+        }
+
+        internal static int RankedStrikePose(Ai20Fighter f,int id,int step,bool winding,int fallback)
+        {
+            if(!OwnsRankedStrike(f,id))return LivingWorldActors.SkillFrame(f?.Skill(id),step,fallback);
+            var rows=RankedRows(f,id);
+            if(rows==null||rows.Length==0)return winding?13:14;
+            int release=M.Max(1,rows.Length*3/5);
+            // A basic strike uses one fist cycle from the native template, not its multi-hit loop.
+            int ix=id==Ai20Combat.RankedBasicId?M.Min(rows.Length-1,winding?M.Max(0,M.Min(1,step)):step<=1?2:0):
+                winding?M.Min(release-1,M.Max(0,step)*release/3):M.Min(rows.Length-1,release+M.Max(0,step)*2);
+            int pose=rows[ix]?.status??fallback;
+            return (uint)pose<33?pose:fallback;
+        }
+
+        private static bool NativeStrikeFrame(mGraphics g,int id,int step,int x,int y,int dir,bool loop)
+        {
+            var table=GameScr.efs; int i=id-1;
+            if(table==null||(uint)i>=(uint)table.Length)return false;
+            var frames=table[i]?.arrEfInfo;
+            if(frames==null||frames.Length==0)return false;
+            if(step<0||!loop&&step>=frames.Length)return true;
+            var p=frames[step%frames.Length];
+            if(p!=null&&p.idImg>0)
+                SmallImage.drawSmallImage(g,p.idImg,x+p.dx*dir,y+p.dy,dir<0?2:0,mGraphics.HCENTER|mGraphics.VCENTER);
+            return true;
+        }
+
+        internal static void PaintRankedRecovery(mGraphics g,Char actor,Ai20Fighter f,long now)
+        {
+            long ms=now-f.lastCastAt;int id=f.lastSkill;
+            if(ms<0||ms>=145)return;
+            var rows=RankedRows(f,id); if(rows==null||rows.Length==0)return;
+            int idx=M.Min(rows.Length-1,id==Ai20Combat.RankedBasicId?(ms<80?2:0):M.Max(0,rows.Length*3/5+(int)ms/64));
+            var row=rows[idx];int dir=actor.cdir<0?-1:1;
+            if(row!=null&&row.effS0Id>0)
+                NativeStrikeFrame(g,row.effS0Id,(int)ms/40,
+                    actor.cx+dir*M.Max(-12,M.Min(StrikeReach(f,id),row.e0dx)),actor.cy+row.e0dy,dir,false);
+        }
+
+        private static int StrikeReach(Ai20Fighter f,int id)
+        {
+            var sk=Ai20Combat.BoutSkill(f,id,true);
+            return sk!=null?Ai20Combat.RankedDx(sk):0;
+        }
+
+        private static void PaintRankedContact(mGraphics g,Ai20Skill sk,int sx,int sy,int tx,int ty,int dir,int age,int total)
+        {
+            // Both hands follow the current interpolation of the real fighters. A rival
+            // fleeing the attack cannot make an out-of-range fist appear to reach them.
+            int tail=M.Max(1,total/3),swing=M.Max(0,age-(total-tail));
+            if(swing<=0)return;
+            int reach=M.Max(0,M.Min(Ai20Combat.RankedDx(sk),M.Abs(tx-sx)));
+            int handX=sx+dir*(M.Min(9,reach)+(reach-M.Min(9,reach))*M.Min(tail,swing)/tail);
+            int maxDy=M.Max(0,Ai20Combat.RankedDy(sk)),offY=M.Max(-maxDy,M.Min(maxDy,ty-sy));
+            int handY=sy+offY*M.Min(tail,swing)/tail;
+            if(sk.id==17)
+            {
+                int frame=swing/28;
+                if(!NativeStrikeFrame(g,(frame&1)==0?148:149,frame,handX,handY,dir,true))
+                    NativeStrikeFrame(g,147,frame,handX,handY,dir,true);
+            }
+            int edge=M.Min(sk.id==Ai20Combat.RankedBasicId?7:13,M.Abs(handX-sx));
+            if(edge==0)return;
+            g.setColor(sk.id==4?0xf5c68b:0xffedd3);
+            for(int i=0;i<(sk.id==Ai20Combat.RankedBasicId?2:3);i++)
+                g.drawLine(handX-dir*(edge-i),handY-3+i*4,handX-dir*i,handY-5+i*4);
+        }
+
+        internal static void Record(NroCup.State s, NroCup.Match match,'''),
+('''            var recipient = self ? src : dst;''','''            bool rankedMelee=ranked&&OwnsRankedStrike(src,id);
+            bool blocked=rankedMelee&&src.lastDamage<=0&&dst.shieldUntil>clock;
+            int hitX=dst.x,hitY=Y(dst,ranked);
+            if(rankedMelee)
+            {
+                if(LivingWorldActors.TryVisualFeet(dst.id,out int vx,out int vy)){hitX=vx;hitY=vy-21;}
+                // Off-camera simulation remains authoritative but has no on-screen punch feedback.
+                const int pad=27;
+                if(hitX<GameScr.cmx-pad||hitX>GameScr.cmx+GameScr.gW+pad||
+                   hitY<GameScr.cmy-pad||hitY>GameScr.cmy+GameScr.gH+pad)return;
+                if(src.lastDamage>0)
+                {
+                    NroRingWorld.ImpactFx(src,hitX,hitY+21);
+                    // The synthetic normal strike is deliberately absent from the actor's deck.
+                    if(id==Ai20Combat.RankedBasicId)SoundMn.gI().charPunch(false,.09f);
+                }
+                else if(blocked)GameScr.startFlyText("Chặn",hitX,hitY-9,0,-1,mFont.MISS);
+                else return; // Miss: show the swing, never attach a hit spark or a damage number.
+            }
+            var recipient = self ? src : dst;'''),
+('''                map = TileMap.mapID, id = id, x = recipient.x, y = Y(recipient, ranked),
+                dir = dst.x < src.x ? -1 : 1, born = Time.realtimeSinceStartup,
+                landed = hit, critical = src.critical''','''                map = TileMap.mapID, id = id, x = rankedMelee?hitX:recipient.x, y = rankedMelee?hitY:Y(recipient, ranked),
+                dir = dst.x < src.x ? -1 : 1, born = Time.realtimeSinceStartup,
+                landed = rankedMelee?src.lastDamage>0:hit, critical = src.critical, rankedMelee=rankedMelee,
+                blocked=blocked,nativeImpact=rankedMelee?(RankedAsset(src,id)?.effectHappenOnMob??80):0'''),
+('''                int color = f.landed ? Palette(f.id) : 0x85adc5;''','''                if(f.rankedMelee)
+                {
+                    if(f.blocked)
+                    {
+                        int r=6+t/23;
+                        Diamond(g,f.x,f.y,r,0x79c9fd);
+                        if(t<135)Diamond(g,f.x,f.y,r+3,0xc4efff);
+                    }
+                    else if(f.landed&&!NativeStrikeFrame(g,f.nativeImpact,t/42,f.x,f.y,1,false))
+                        Diamond(g,f.x,f.y,5+t/24,f.critical?0xffd564:0xffeed0);
+                    continue;
+                }
+                int color = f.landed ? Palette(f.id) : 0x85adc5;'''),
+('''            var sk = a.Skill(id);''','''            var sk = ranked?Ai20Combat.BoutSkill(a,id,true):a.Skill(id);'''),
+('''            int age=now-cue;
+            if (id==5 && remaining<=195''','''            int age=now-cue;
+            if(ranked&&OwnsRankedStrike(a,id))PaintRankedContact(g,sk,sx,dy,ex,ey,dir,age,M.Max(1,impact-cue));
+            else if (id==5 && remaining<=195'''))
+edit('LivingWorldActors',
+('''                    NroRingWorld.ImpactFx(f,Mathf.Clamp(pose.TargetX,NroCupGround.Left(map),NroCupGround.Right(map)),NroCupGround.Top(map,pose.TargetX)-pose.TargetY);''','''                    if(!NroRingVfx.OwnsRankedStrike(f,f.lastSkill))
+                        NroRingWorld.ImpactFx(f,Mathf.Clamp(pose.TargetX,NroCupGround.Left(map),NroCupGround.Right(map)),NroCupGround.Top(map,pose.TargetX)-pose.TargetY);'''),
+('''                    SkillFrame(f?.Skill(skill),pose.FrameStep,pose.Pose==1?7:15);''','''                    NroRingVfx.RankedStrikePose(f,skill,pose.FrameStep,pose.Pose==1,pose.Pose==1?7:15);'''),
+('''            PaintNativeFx(g,a,f,now);
+            Ai20Egg.Paint(g,u.sprite,f,now);''','''            if(u.cup&&NroRingVfx.OwnsRankedStrike(f,f.lastSkill))NroRingVfx.PaintRankedRecovery(g,a,f,now);
+            else PaintNativeFx(g,a,f,now);
+            Ai20Egg.Paint(g,u.sprite,f,now);'''))
+
+NRO_R44_VFX
