@@ -31418,3 +31418,314 @@ assert out.replace(ddl, "", 1).replace(override, "", 1) == src
 path.write_bytes(out.replace("\n", "\r\n" if b"\r\n" in raw else "\n").encode("utf-8"))
 print("Applied twenty native costumes to bot profile display only.")
 NRO_R40_FACTION_OUTFITS
+
+# R41: Native faction combos and invite-scoped control/critical hits on real dungeon bosses.
+python3 - <<'NRO_R41_FACTION_COMBO'
+from pathlib import Path
+import sys
+base=Path(sys.argv[1])/'Assets/Scripts/Assembly-CSharp/Game1' if len(sys.argv)>1 else Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(file,*pairs):
+ p=base/(file+'.cs'); raw=p.read_bytes(); s=raw.decode('utf8').replace('\r\n','\n')
+ for old,new in pairs:
+  if new in s: continue
+  if s.count(old)!=1: raise RuntimeError((file,s.count(old),old[:200]))
+  s=s.replace(old,new,1)
+ p.write_bytes(s.replace('\n','\r\n' if b'\r\n' in raw else '\n').encode('utf8'))
+edit('Ai20Combat',
+('''            a.factionKitVersion=1;''','''            a.factionKitVersion=2;'''),
+('''a.factionKitVersion==1||!UsesFreeKi(a)''','''a.factionKitVersion>=2||!UsesFreeKi(a)'''),
+('''if(c.planet==0){a.factionKitVersion=1;return;}''','''if(c.planet==0){a.factionKitVersion=2;return;}'''),
+('        public int lastSkill=-1,style;', '        public int lastSkill=-1,style,comboStrike;'),
+('''            int level=-1;
+            for(int j=0;j+7<e.levels.Length;j+=8)if(e.levels[j+1]<=c.power)level=j;return level;}''',
+ '''            int level=-1;
+            for(int j=0;j+7<e.levels.Length;j+=8)if(e.levels[j+1]<=c.power)level=j;
+            // The bot combo needs a real shield and an actual Galick; give only the
+            // native first level as a fallback below their usual unlock threshold.
+            if(level<0&&(c.planet!=0&&e.id==19||c.planet==2&&e.id==4))return 0;
+            return level;}'''),
+('''        internal static int Decide(Ai20Fighter a,Ai20Fighter b,long now,uint roll)
+        {
+            NormalizeBotKit(a,now);''',
+ '''        internal static int Decide(Ai20Fighter a,Ai20Fighter b,long now,uint roll)
+            =>ChooseAction(a,b,now,roll,false,false,false);
+        internal static int DecideCombo(Ai20Fighter a,Ai20Fighter b,long now,uint roll,bool boss=false,bool rush=false)
+            =>ChooseAction(a,b,now,roll,true,boss,rush);
+
+        static bool AvailableCombo(Ai20Fighter a,Ai20Fighter b,int id,long now)
+        {
+            var sk=a.Skill(id);
+            return Ready(a,sk,now)&&Reach(a,b,sk);
+        }
+
+        internal static Ai20Skill ComboChase(Ai20Fighter a,long now,bool boss,bool rush)
+        {
+            if(a?.primarySkill==17)return a.Skill(17);
+            if(a?.primarySkill!=5)return null;
+            if(rush)return a.Skill(4);
+            var bind=a.Skill(23);
+            if(boss&&Ready(a,bind,now))return bind;
+            if(a.comboStrike==5)return a.Skill(4);
+            return a.Skill(5);
+        }
+
+        static int FactionCombo(Ai20Fighter a,Ai20Fighter b,long now,bool boss,bool rush)
+        {
+            if(a.primarySkill==5&&rush)
+                return b.shieldUntil<=now&&AvailableCombo(a,b,4,now)?4:-1;
+            // A field boss kept for the actual invited group has its own opener:
+            // walk into Trói range, not into a distant Antomic-only loop.
+            if(a.primarySkill==5&&boss&&b.stunUntil<=now&&b.shieldUntil<=now&&
+               b.invulnerableUntil<=now&&Ready(a,a.Skill(23),now))
+                return AvailableCombo(a,b,23,now)?23:-1;
+            if(a.shieldUntil<=now&&AvailableCombo(a,b,19,now))return 19;
+            if(a.primarySkill==17){
+                if(!Ai20Egg.Active(a,now)&&AvailableCombo(a,b,12,now))return 12;
+                return b.shieldUntil<=now&&AvailableCombo(a,b,17,now)?17:-1;
+            }
+            if(a.transformUntil<=now&&AvailableCombo(a,b,13,now))return 13;
+            if(a.hp<a.maxHp*.40&&AvailableCombo(a,b,8,now))return 8;
+            if(b.shieldUntil>now)return -1;
+            if(a.comboStrike==5&&AvailableCombo(a,b,4,now))return 4;
+            if(AvailableCombo(a,b,5,now))return 5;
+            return AvailableCombo(a,b,4,now)?4:-1;
+        }
+
+        static int ChooseAction(Ai20Fighter a,Ai20Fighter b,long now,uint roll,bool combo,bool boss,bool rush)
+        {
+            NormalizeBotKit(a,now);'''),
+('''            if(roll%100u<(uint)(12-M.Max(0,M.Min(4,a.tier))*2))return -1;
+            int best=-1,score=-10000;''',
+ '''            if(roll%100u<(uint)(12-M.Max(0,M.Min(4,a.tier))*2))return -1;
+            if(combo&&(a.primarySkill==5||a.primarySkill==17))return FactionCombo(a,b,now,boss,rush);
+            int best=-1,score=-10000;'''),
+('''        internal static bool TryCast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+        {
+            NormalizeBotKit(a,now);''',
+ '''        internal static bool TryCast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+            => Cast(a,b,id,now,roll,false,out dealt);
+        internal static bool TryCastAlliedCritical(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)
+            => Cast(a,b,id,now,roll,true,out dealt);
+
+        static bool Cast(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,bool alliedCritical,out long dealt)
+        {
+            NormalizeBotKit(a,now);'''),
+('''            int pct=id==20?500:s.damage;a.critical=MonkeyActive(a,now)||roll%100u<(uint)M.Max(0,M.Min(100,a.crit));''',
+ '''            if(a.primarySkill==5&&(id==4||id==5))a.comboStrike=id;
+            int pct=id==20?500:s.damage;a.critical=alliedCritical||MonkeyActive(a,now)||roll%100u<(uint)M.Max(0,M.Min(100,a.crit));'''))
+edit('NroCupRules',
+ ('var primary=Ai20Combat.PrimaryAttack(self);','var primary=Ai20Combat.ComboChase(self,now,false,false)??Ai20Combat.PrimaryAttack(self);'),
+ ('if(distance<optimal-40&&(self.tier>1||self.hp<self.maxHp/4))return -direction;',
+  'if(self.primarySkill!=5&&distance<optimal-40&&(self.tier>1||self.hp<self.maxHp/4))return -direction;'),
+ ('Ai20Combat.Decide(b,a,clock,rb)','Ai20Combat.DecideCombo(b,a,clock,rb)'),
+ ('human?m.skillIntent:Ai20Combat.Decide(a,b,clock,ra)','human?m.skillIntent:Ai20Combat.DecideCombo(a,b,clock,ra)'),
+ ('Ai20Combat.Decide(Rival,Player,t,rb)','Ai20Combat.DecideCombo(Rival,Player,t,rb)'))
+
+edit('LivingWorldActors',
+('''        private sealed class Unit
+        {''',
+ '''        private sealed class Unit
+        {
+            public Mob factionRushTarget;'''),
+('''        private static void Release(Unit u)
+        {
+            if(u.native!=null&&u.native.lastSkill==23)''',
+ '''        // Called only for a registered current dungeon boss. Match both real
+        // avatars and the active channel, not persistent names or old mob IDs.
+        internal static bool AlliedFactionBindStrike(int binderActorId,Char attacker,Mob target,float now)
+        {
+            if(!LocalTraining.InDungeon||attacker==null||attacker.cHP<=0||target==null||!target.isBoss||target.hp<=0||
+               attacker.charID==binderActorId||!CanShareDungeon(binderActorId)||
+               !KeepsFactionBind(binderActorId,target,now))return false;
+            bool invitedBinder=false;
+            for(int i=0;i<units.Count;i++){
+                var u=units[i];
+                if(u.sprite.charID==binderActorId&&u.native?.primarySkill==5){invitedBinder=true;break;}
+            }
+            if(!invitedBinder)return false;
+            if(ReferenceEquals(attacker,Char.myCharz())||LocalTraining.IsOwnFactionDisciple(attacker))return true;
+            return CanShareDungeon(attacker.charID)&&TryGetAvatar(attacker.charID,out var avatar)&&ReferenceEquals(avatar,attacker);
+        }
+
+        private static void Release(Unit u)
+        {
+            u.factionRushTarget=null;
+            if(u.native!=null&&u.native.lastSkill==23)'''),
+('''            bool companion=LocalTraining.InDungeon?OfflineAiSocial.IsPlayerDungeonParty(u.profile.Id):OfflineAiSocial.IsPlayerParty(u.profile.Id);''',
+ '''            bool dungeonParty=LocalTraining.InDungeon&&CanShareDungeon(ch.charID);
+            bool companion=LocalTraining.InDungeon?dungeonParty:OfflineAiSocial.IsPlayerParty(u.profile.Id);
+            bool hasRush=dungeonParty&&u.factionRushTarget!=null&&u.factionRushTarget.hp>0;'''),
+('''                if(companion&&(dx>112||dy>64)||wantsTalk&&dx<=170&&dy<=100&&LocalTraining.CanOpenSaveOverlay()){''',
+ '''                if(companion&&!hasRush&&(dx>112||dy>64)||wantsTalk&&dx<=170&&dy<=100&&LocalTraining.CanOpenSaveOverlay()){'''),
+('''            if(sight){
+                int selected=Ai20Combat.Decide(f,u.enemy,ms,OfflineLivingWorld.Session.Next(c));''',
+ '''            bool rush=hasRush&&ReferenceEquals(found,u.factionRushTarget);
+            bool bind=dungeonParty&&found.isBoss&&!LocalTraining.FactionBossHasActiveBind(found);
+            if(sight){
+                uint roll=OfflineLivingWorld.Session.Next(c);
+                int selected=dungeonParty?Ai20Combat.DecideCombo(f,u.enemy,ms,roll,bind,rush):
+                    Ai20Combat.Decide(f,u.enemy,ms,roll);'''),
+('''            var chase=Pursuit(f,verticalGap,ms);''',
+ '''            var chase=(dungeonParty?Ai20Combat.ComboChase(f,ms,bind,rush):null)??Pursuit(f,verticalGap,ms);'''),
+('''            if(!Ai20Combat.TryCast(f,u.enemy,id,ms,OfflineLivingWorld.Session.Next(c),out long estimate)){ch.cf=0;return;}''',
+ '''            uint roll=OfflineLivingWorld.Session.Next(c);
+            long estimate;
+            bool bossCritical=LocalTraining.FactionBoundBossCritical(mob,ch);
+            bool hit=bossCritical?Ai20Combat.TryCastAlliedCritical(f,u.enemy,id,ms,roll,out estimate):
+                Ai20Combat.TryCast(f,u.enemy,id,ms,roll,out estimate);
+            if(!hit){ch.cf=0;return;}
+            if(id==4&&ReferenceEquals(u.factionRushTarget,mob))u.factionRushTarget=null;'''),
+('''            if(id==23&&Ai20Combat.ChannelLocked(f,ms)&&!LocalTraining.BindFromLiving(ch.charID,mob,ch.cx,ch.cy))
+                Ai20Combat.InterruptChannel(f,u.enemy,ms);''',
+ '''            if(id==23&&Ai20Combat.ChannelLocked(f,ms)){
+                if(!LocalTraining.BindFromLiving(ch.charID,mob,ch.cx,ch.cy))Ai20Combat.InterruptChannel(f,u.enemy,ms);
+                else if(mob.isBoss&&CanShareDungeon(ch.charID))u.factionRushTarget=mob;
+            }'''))
+
+edit('LivingWorldActors',
+('''                return u.native.hp>0&&u.native.lastSkill==23&&Ai20Combat.ChannelLocked(u.native,Ms(now))&&
+                    !OfflineAiInteraction.IsHeld(u.profile.Id);''',
+ '''                long ms=Ms(now);
+                return u.native.hp>0&&u.native.channelSkill==23&&u.native.lastSkill==23&&u.native.stunUntil<=ms&&
+                    !u.native.channelInterrupted&&Ai20Combat.ChannelLocked(u.native,ms)&&!OfflineAiInteraction.IsHeld(u.profile.Id);'''),
+('''            if(SeekDrop(u,now))return;
+            if(now<u.readyAt||ms<f.stunUntil)return;''',
+ '''            if(!hasRush&&SeekDrop(u,now))return;
+            if(now<u.readyAt||ms<f.stunUntil)return;'''),
+('''            Mob found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,boss,aid??(u.target!=null&&u.target.isBoss==boss?u.target:null),u.skip);''',
+ '''            Mob preferred=hasRush?u.factionRushTarget:aid??(u.target!=null&&u.target.isBoss==boss?u.target:null);
+            Mob found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,boss,preferred,u.skip);'''),
+('''            PaintNativeFx(g,a,f,now);
+            Ai20Egg.Paint(g,u.sprite,f,now);''',
+ '''            if(f.hp>0&&(f.primarySkill==5||f.primarySkill==17)&&f.shieldUntil>now)
+                LocalShieldVisual.Paint(a.cx+g.getTranslateX(),a.cy+g.getTranslateY(),mGraphics.zoomLevel,(f.shieldUntil-now)*.001f);
+            PaintNativeFx(g,a,f,now);
+            Ai20Egg.Paint(g,u.sprite,f,now);'''))
+
+edit('LivingWorldActors',
+('''                else f.lastDamage=0;
+            }
+            long petHit=Ai20Egg.OnOwnerCast''',
+ '''                else f.lastDamage=0;
+                if(bossCritical&&f.critical&&f.lastDamage>0)
+                    GameScr.startFlyText("-"+NroCombatLabels.Dotted(f.lastDamage),mob.x,mob.y-mob.h,0,-2,mFont.FATAL);
+            }
+            long petHit=Ai20Egg.OnOwnerCast'''))
+
+
+NRO_R41_FACTION_COMBO
+
+python3 - <<'NRO_R41_PARTY_BOSS'
+"""R41: Invite-scoped native boss binder and standard critical strike hooks."""
+from pathlib import Path
+
+root=Path("Assets/Scripts/Assembly-CSharp/Game1")
+
+def update(name,*edits):
+    p=root/(name+".cs")
+    raw=p.read_bytes()
+    newline=b"\r\n" if b"\r\n" in raw else b"\n"
+    data=raw.decode("utf-8").replace("\r\n","\n")
+    for before,after in edits:
+        if data.count(after)==1: continue
+        if data.count(before)!=1:raise ValueError(f"{name} expected one anchor; got {data.count(before)}: {before[:95]!r}")
+        data=data.replace(before,after,1)
+    out=data.encode("utf-8").replace(b"\n",newline)
+    if raw!=out:p.write_bytes(out)
+
+update("LocalWorldActors",
+('''            if(LivingWorldActors.KeepsFactionBind(actor.factionBinder,actor.mob,now))return true;
+            actor.factionBinder=0;return false;
+        }
+
+        internal bool BindFromLiving''','''            if((!LocalTraining.InDungeon||LivingWorldActors.CanShareDungeon(actor.factionBinder))
+                &&LivingWorldActors.KeepsFactionBind(actor.factionBinder,actor.mob,now))return true;
+            actor.factionBinder=0;return false;
+        }
+
+        internal bool FactionBossHasActiveBind(Mob mob)
+        {
+            if(mob==null||!mob.isBoss||mob.hp<=0||!Contains(mob))return false;
+            Actor actor=actors[mob.mobId];
+            return actor!=drill&&actor.boss?.key!="FU"&&IsFactionBound(actor,LocalTraining.Focus.Clock);
+        }
+
+        internal bool FactionBoundBossCritical(Mob mob,Char attacker)
+        {
+            if(dungeonStage==null||attacker==null||!FactionBossHasActiveBind(mob))return false;
+            Actor actor=actors[mob.mobId];
+            return LivingWorldActors.AlliedFactionBindStrike(actor.factionBinder,attacker,mob,LocalTraining.Focus.Clock);
+        }
+
+        internal bool BindFromLiving'''),
+('''            actor.factionBinder=owner;actor.warningUntil=0f;StopAttack(mob);
+            return true;
+        }
+
+        internal bool KeepsLivingMobDefeated''','''            actor.factionBinder=owner;actor.warningUntil=0f;StopAttack(mob);
+            // An invited binder is a genuine combatant. Retain the current
+            // threat; otherwise wake the boss against the caster once control ends.
+            if(dungeonStage!=null&&mob.isBoss&&(!actor.engaged||actor.target==null||actor.target.cHP<=0)
+                &&LivingWorldActors.AlliedFactionBindStrike(owner,Char.myCharz(),mob,now)
+                &&LivingWorldActors.TryGetAvatar(owner,out Char caster)&&caster.cHP>0)
+            {
+                actor.engaged=true;actor.target=caster;actor.nextSpecial=now+1.2f;
+            }
+            return true;
+        }
+
+        internal bool KeepsLivingMobDefeated'''))
+
+update("LocalTraining",
+('''        internal static void ReleaseLivingTarget(int actorId, Mob mob) =>''','''        internal static bool FactionBossHasActiveBind(Mob mob) =>
+            playing && actors?.FactionBossHasActiveBind(mob)==true;
+
+        internal static bool FactionBoundBossCritical(Mob mob, Char attacker) =>
+            playing && InDungeon && actors?.FactionBoundBossCritical(mob,attacker)==true;
+
+        internal static bool IsOwnFactionDisciple(Char attacker) =>
+            attacker!=null && disciple?.IsDisciple(attacker)==true;
+
+        internal static void ReleaseLivingTarget(int actorId, Mob mob) =>'''))
+
+update("LocalTraining",
+('''            if (!playing || damage <= 0) return damage;
+            if (target.me && (NroRingWorld.Captures||actors!=null && actors.Practicing)) return 0;''',
+ '''            if (!playing || damage <= 0) return damage;
+            // A delayed native hit cannot leak from a still-held boss.
+            if (bossSource!=null && InDungeon && FactionBossHasActiveBind(bossSource)) return 0;
+            if (target.me && (NroRingWorld.Captures||actors!=null && actors.Practicing)) return 0;'''),
+('''            bool critical = imperialCritical;
+            long damage = imperialHit ?? CalculateLocalDamage(attacker, skill, out critical);''',
+ '''            long damage = ResolveFactionStrikeDamage(target,skill,attacker,imperialHit,imperialCritical,
+                teleportSwordHit,out bool critical);'''),
+('''            if (teleportSwordHit) ShowTeleportSwordDamage(target, damage, imperialCritical);
+            else if (imperialHit.HasValue) ShowImperialDamage(target, damage, imperialCritical);''',
+ '''            if (teleportSwordHit) ShowTeleportSwordDamage(target, damage, critical);
+            else if (imperialHit.HasValue) ShowImperialDamage(target, damage, critical);'''),
+('''        private static long CalculateLocalDamage(Char attacker, Skill skill, out bool critical)
+        {
+            if (attacker.me) economy.RefreshShopBoostStats();
+            critical = attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0,100) < attacker.cCriticalFull;''',
+ '''        private static long ResolveFactionStrikeDamage(Mob target, Skill skill, Char attacker,
+            long? specialDamage, bool specialCritical, bool teleportSwordHit, out bool critical)
+        {
+            bool forcedCritical = FactionBoundBossCritical(target,attacker);
+            if (!specialDamage.HasValue)
+                return CalculateLocalDamage(attacker,skill,forcedCritical,out critical);
+            critical = specialCritical;
+            // Both cinematics pass already-resolved damage. Never re-multiply
+            // an existing critical, and keep each skill's established multiplier.
+            if (!forcedCritical || critical || specialDamage.Value <= 0L) return specialDamage.Value;
+            critical = true;
+            decimal factor = teleportSwordHit ? 200m :
+                200m + (attacker.me ? economy.CriticalBonus : attacker.hongDisciple ? 100 : 0);
+            return (long)NroSafeStats.ScaleDamage(specialDamage.Value,factor);
+        }
+
+        private static long CalculateLocalDamage(Char attacker, Skill skill, bool forcedCritical, out bool critical)
+        {
+            if (attacker.me) economy.RefreshShopBoostStats();
+            critical = forcedCritical || (attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0,100) < attacker.cCriticalFull);'''))
+
+NRO_R41_PARTY_BOSS
