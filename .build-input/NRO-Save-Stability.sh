@@ -26259,3 +26259,477 @@ edit(Path("Assets/Resources/BundledGameData/offline_equipment_loot.json"),[
  ('"worldChance":2,"dungeonChance":5','"chancePerThousand":5'),
  ('"worldChance":5,"dungeonChance":5','"chancePerThousand":3')])
 NRO_LOOT_36
+
+python3 - <<'NRO_BOSS_FLOOR_36B'
+from pathlib import Path
+
+path = Path('Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs')
+src = path.read_text()
+
+def replace(old, new):
+    global src
+    actual = src.count(old)
+    if actual != 1:
+        raise RuntimeError(f'anchor occurs {actual} times: {old[:150]}')
+    src = src.replace(old, new, 1)
+
+replace('''        private readonly OfflineDungeons.StageState dungeonStage;
+''','''        private readonly OfflineDungeons.StageState dungeonStage;
+        private bool suppressedRequiredBoss;
+
+        private void RecordFilteredBoss()
+        {
+            suppressedRequiredBoss = true;
+            if (dungeonStage == null || dungeonStage.filteredBossRoster) return;
+            dungeonStage.filteredBossRoster = true;
+            LocalTraining.MarkDungeonDirty();
+        }
+''')
+replace('''            (actors.Exists(IsRequired) || dungeonStage.route == 8 && dungeonStage.map == 139);''','''            (actors.Exists(IsRequired) || suppressedRequiredBoss ||
+                dungeonStage.cleared && dungeonStage.filteredBossRoster || dungeonStage.route == 8 && dungeonStage.map == 139);''')
+replace('''                if (saved == null || saved.maxHp <= 0L || IsRemovedBoss(saved.key)) continue;
+                int index = Array.FindIndex(Definitions.bosses, boss => boss.key == saved.key);
+                if (index < 0) continue;
+                Actor actor = CreateBoss(Definitions.bosses[index], index, actors.Count, new Vector2Int(saved.x, saved.y));
+                actor.mob.maxHp = saved.maxHp;
+                actor.damage = saved.damage;
+                actor.rootBoss = saved.root;
+                actor.reinforced = saved.reinforced;
+                RestoreHP(actor, saved.hp);
+                if (actor.mob.hp == 0 && saved.next != null && !IsRemovedBoss(saved.next) &&
+                    Array.Exists(Definitions.bosses, boss => boss.key == saved.next))
+                {
+                    actor.nextPhase = saved.next;
+                    actor.respawnAt = LocalTraining.Focus.Clock + 2f;
+                }
+                Add(actor);
+                restored = true;''','''                if (saved == null || saved.maxHp <= 0L || IsRemovedBoss(saved.key)) continue;
+                int level = LocalTraining.DungeonLevel;
+                int index = Array.FindIndex(Definitions.bosses, boss => boss.key == saved.key);
+                if (index < 0) continue;
+                var definition = Definitions.bosses[index];
+                // An already spawned clone uses the full HP in its snapshot, not the
+                // player's new equipment or the boss's remaining life at the save point.
+                long fullHp = definition.copyPlayer ? saved.maxHp : BossFullHp(definition, level, PlayerMaximum);
+                bool suppressed = !BossHpAllowed(fullHp);
+                if (suppressed)
+                {
+                    restored = true;
+                    RecordFilteredBoss();
+                    // Skip removed phases without issuing any kill/drop. If an old
+                    // snapshot had another retained phase in its chain, carry it on.
+                    index = saved.next != null ? FindAllowedBoss(saved.next, level, PlayerMaximum)
+                        : FindNextAllowedPhase(saved.key, level, PlayerMaximum);
+                    if (index < 0) continue;
+                    definition = Definitions.bosses[index];
+                    if (actors.Exists(a => a.boss?.key == definition.key &&
+                        a.spawnX == saved.x && a.spawnY == saved.y)) continue;
+                }
+                Actor actor = CreateBoss(definition, index, actors.Count, new Vector2Int(saved.x, saved.y));
+                if (!suppressed)
+                {
+                    if (BossHpAllowed(saved.maxHp)) actor.mob.maxHp = saved.maxHp;
+                    actor.damage = saved.damage;
+                    actor.rootBoss = saved.root;
+                    actor.reinforced = saved.reinforced;
+                    RestoreHP(actor, saved.hp);
+                    int next = actor.mob.hp == 0 && saved.next != null
+                        ? FindAllowedBoss(saved.next, level, PlayerMaximum) : -1;
+                    if (next >= 0)
+                    {
+                        actor.nextPhase = Definitions.bosses[next].key;
+                        actor.respawnAt = LocalTraining.Focus.Clock + 2f;
+                    }
+                }
+                Add(actor);
+                restored = true;''')
+replace('''        private static bool IsRemovedBoss(string key) => key == "BROLY" || key == "SUPER_BROLY"
+            || key == "SUPER_BROLY_RED" || key == "BROLYKHOINGUYEN"
+            || key == "SUPERBOJACK" || key == "THODAICA";
+''','''        internal static bool IsRemovedBoss(string key) => key == "BROLY" || key == "SUPER_BROLY"
+            || key == "SUPER_BROLY_RED" || key == "BROLYKHOINGUYEN"
+            || key == "SUPERBOJACK" || key == "THODAICA";
+
+        internal static bool BossHpAllowed(long fullHp) => fullHp >= 100000L;
+
+        private static long PlayerMaximum => Char.myCharz()?.cHPFull ?? 0L;
+
+        internal static long BossFullHp(LocalWorldCatalog.BossDefinition boss, int level, long playerMaxHp)
+        {
+            if (boss == null) return 0L;
+            long hp = boss.copyPlayer ? global::System.Math.Max(250L, playerMaxHp) : boss.hp;
+            return level != 110 ? hp : hp > long.MaxValue / 110L ? long.MaxValue : hp * 110L;
+        }
+
+        internal static bool BossAllowed(LocalWorldCatalog.BossDefinition boss, int level, long playerMaxHp) =>
+            boss != null && !IsRemovedBoss(boss.key) && BossHpAllowed(BossFullHp(boss, level, playerMaxHp));
+
+        internal static bool IsNativeBoss(int id, int map) =>
+            id == 70 || id == 71 || id == 72 || id == 77 || id == 83 && map == 165;
+
+        internal static long NativeMobFullHp(LocalWorldCatalog.Spawn spawn, int dungeon, int level)
+        {
+            long hp = global::System.Math.Max(1L, spawn.hp);
+            int id = spawn.typeId;
+            if (level != 110 || id == 0 || id == 82) return hp;
+            int rank = global::System.Math.Max(1, spawn.level);
+            if (dungeon == 2)
+            {
+                hp = level * 9472L * rank * 2 + level * 4263L * id;
+                if (id == 71 || id == 72) hp *= 18;
+                if (rank == 9) hp *= 10;
+            }
+            else if (dungeon == 3)
+            {
+                hp *= level;
+                if (rank == 10) hp *= 10;
+            }
+            return hp;
+        }
+''')
+replace('''                if (boss.dungeon == 0 && !IsRemovedBoss(boss.key) && boss.hp > 0
+                    && Array.IndexOf(boss.maps, mapId) >= 0 && !AppearsWithParent(boss.key, mapId))
+                    order.Add(i);''','''                // Keep the original slot index so every existing save points at
+                // the same wounded boss or cooldown. Skip filtered slots at use.
+                if (boss.dungeon == 0 && !IsRemovedBoss(boss.key) && boss.hp > 0
+                    && Array.IndexOf(boss.maps, mapId) >= 0 && !AppearsWithParent(boss.key, mapId, 0, 0, 0L, true))
+                    order.Add(i);''')
+replace('''                bossQueueState.cursor++;
+                bossQueueState.hp = -1;''','''                bossQueueState.cursor = NextAllowedQueueSlot(bossQueueState.cursor + 1);
+                bossQueueState.hp = -1;''')
+replace('''        private void TickBossQueue()
+        {
+            if (BossDefeatCheckpointPending) return;
+            FlushBossQueueDamage();
+            if (bossQueueState == null || bossQueue.Length == 0 || queuedBoss?.mob.hp > 0) return;
+            if (bossQueueState.cursor >= bossQueue.Length)
+            {
+                if (DateTime.UtcNow.Ticks < bossQueueState.coolUntil) return;
+                bossQueueState = new BossQueueState();
+                WriteBossQueue(true);
+            }
+
+            int index = bossQueue[bossQueueState.cursor];''','''        private int NextAllowedQueueSlot(int start)
+        {
+            int at = start;
+            while (at < bossQueue.Length && !BossAllowed(Definitions.bosses[bossQueue[at]], 0, PlayerMaximum))
+                at++;
+            return at;
+        }
+
+        private void TickBossQueue()
+        {
+            if (BossDefeatCheckpointPending) return;
+            FlushBossQueueDamage();
+            if (bossQueueState == null || bossQueue.Length == 0 || queuedBoss?.mob.hp > 0) return;
+            int first = NextAllowedQueueSlot(0);
+            if (first == bossQueue.Length) return;
+            int slotToSpawn = NextAllowedQueueSlot(bossQueueState.cursor);
+            if (slotToSpawn != bossQueueState.cursor)
+            {
+                bossQueueState.cursor = slotToSpawn;
+                bossQueueState.hp = -1; // Do not carry a removed opponent's wounds over.
+                if (slotToSpawn == bossQueue.Length && bossQueueState.coolUntil == 0)
+                    bossQueueState.coolUntil = DateTime.UtcNow.AddMinutes(30).Ticks;
+                WriteBossQueue(false);
+            }
+            if (bossQueueState.cursor >= bossQueue.Length)
+            {
+                if (DateTime.UtcNow.Ticks < bossQueueState.coolUntil) return;
+                bossQueueState = new BossQueueState { cursor = first };
+                WriteBossQueue(true);
+            }
+
+            int index = bossQueue[bossQueueState.cursor];''')
+replace('''                if (!IsRemovedBoss(boss.key) && (boss.dungeon == 0 || boss.dungeon == LocalTraining.DungeonId)
+                    && Array.IndexOf(boss.maps, map.id) >= 0 && !AppearsWithParent(boss.key, map.id))
+                {
+                    int column = 56 + (bossPosition * 133 + 84) % global::System.Math.Max(48, TileMap.pxw - 112);''','''                int dungeon = LocalTraining.DungeonId, level = LocalTraining.DungeonLevel;
+                long playerMaximum = PlayerMaximum;
+                if (!IsRemovedBoss(boss.key) && (boss.dungeon == 0 || boss.dungeon == dungeon)
+                    && Array.IndexOf(boss.maps, map.id) >= 0
+                    && !AppearsWithParent(boss.key, map.id, dungeon, level, playerMaximum))
+                {
+                    // A cleared stage which suppressed its clone stays cleared if
+                    // the player later equips more maximum HP during the same run.
+                    if (!BossAllowed(boss, level, playerMaximum) || boss.copyPlayer &&
+                        dungeonStage?.cleared == true && dungeonStage.filteredBossRoster)
+                    {
+                        RecordFilteredBoss();
+                        continue;
+                    }
+                    int column = 56 + (bossPosition * 133 + 84) % global::System.Math.Max(48, TileMap.pxw - 112);''')
+replace('''            int id = spawn.typeId;
+            Vector2Int point = spawn.y == 0
+                ? LocalTraining.FindGround(spawn.x, 0)
+                : new Vector2Int(spawn.x, spawn.y);
+            LoadMobSprite(id);
+            LocalWorldCatalog.MobDefinition definition = Definitions.mobs[id];
+            long hp = global::System.Math.Max(1L, spawn.hp);
+            long damage = global::System.Math.Max(1L, hp * definition.attackPercent / 100);
+            int dungeonLevel = LocalTraining.DungeonLevel;
+            int rank = global::System.Math.Max(1, spawn.level);''','''            int id = spawn.typeId;
+            int dungeonLevel = LocalTraining.DungeonLevel;
+            int dungeon = LocalTraining.DungeonId;
+            bool isBoss = IsNativeBoss(id, TileMap.mapID);
+            long hp = NativeMobFullHp(spawn, dungeon, dungeonLevel);
+            if (isBoss && !BossHpAllowed(hp))
+            {
+                RecordFilteredBoss();
+                return;
+            }
+            Vector2Int point = spawn.y == 0
+                ? LocalTraining.FindGround(spawn.x, 0)
+                : new Vector2Int(spawn.x, spawn.y);
+            LoadMobSprite(id);
+            LocalWorldCatalog.MobDefinition definition = Definitions.mobs[id];
+            long damage = global::System.Math.Max(1L,
+                global::System.Math.Max(1L, spawn.hp) * definition.attackPercent / 100);
+            int rank = global::System.Math.Max(1, spawn.level);''')
+replace('''                if (LocalTraining.DungeonId == 2)
+                {
+                    damage = dungeonLevel * 1250L * rank * 4;
+                    hp = dungeonLevel * 9472L * rank * 2 + dungeonLevel * 4263L * id;
+                    if (id == 71 || id == 72) hp *= 18;
+                    elite = rank == 9;
+                }
+                else if (LocalTraining.DungeonId == 3)
+                {
+                    damage *= dungeonLevel;
+                    hp *= dungeonLevel;
+                    elite = rank == 10;
+                }
+                if (elite) hp *= 10;
+            }
+            bool fixedSprite = Array.IndexOf(Definitions.specialMobs, id) >= 0;
+            bool isBoss = id == 70 || id == 71 || id == 72 || id == 77 || id == 83 && TileMap.mapID == 165;''','''                if (dungeon == 2)
+                {
+                    damage = dungeonLevel * 1250L * rank * 4;
+                    elite = rank == 9;
+                }
+                else if (dungeon == 3)
+                {
+                    damage *= dungeonLevel;
+                    elite = rank == 10;
+                }
+            }
+            bool fixedSprite = Array.IndexOf(Definitions.specialMobs, id) >= 0;''')
+replace('''        internal static bool Ai20BossEligible(LocalWorldCatalog.BossDefinition b,int map,int dungeon)=>
+            b!=null&&b.hp>0&&!IsRemovedBoss(b.key)&&(b.dungeon==0||b.dungeon==dungeon)&&
+            b.maps!=null&&Array.IndexOf(b.maps,map)>=0&&!AppearsWithParent(b.key,map);
+
+        private static bool AppearsWithParent(string key, int mapId)
+        {
+            foreach (var rule in LocalTraining.BossRules)
+            {
+                if (Array.IndexOf(rule.children, key) < 0) continue;
+                var parent = Array.Find(Definitions.bosses, candidate => candidate.key == rule.boss);
+                if (parent != null && Array.IndexOf(parent.maps, mapId) >= 0) return true;
+            }
+            return false;
+        }''','''        internal static bool Ai20BossEligible(LocalWorldCatalog.BossDefinition b, int map, int dungeon,
+            int level = 0, long playerMaxHp = 0L) =>
+            BossAllowed(b, level, playerMaxHp) && (b.dungeon == 0 || b.dungeon == dungeon) &&
+            b.maps != null && Array.IndexOf(b.maps, map) >= 0 &&
+            !AppearsWithParent(b.key, map, dungeon, level, playerMaxHp);
+
+        private static bool AppearsWithParent(string key, int map, int dungeon, int level, long playerMaxHp,
+            bool legacy = false, int depth = 0)
+        {
+            if (depth >= Definitions.bosses.Length) return false;
+            foreach (var rule in LocalTraining.BossRules)
+            {
+                if (Array.IndexOf(rule.children, key) < 0) continue;
+                var parent = Array.Find(Definitions.bosses, candidate => candidate.key == rule.boss);
+                if (parent?.maps == null || Array.IndexOf(parent.maps, map) < 0) continue;
+                if (legacy) return true;
+                if (parent.dungeon != 0 && parent.dungeon != dungeon) continue;
+                if (BossAllowed(parent, level, playerMaxHp) || rule.afterDefeat &&
+                    AppearsWithParent(parent.key, map, dungeon, level, playerMaxHp, false, depth + 1))
+                    return true;
+            }
+            return false;
+        }
+
+        private static int FindAllowedBoss(string key, int level, long playerMaxHp, int depth = 0)
+        {
+            if (depth >= Definitions.bosses.Length || string.IsNullOrEmpty(key)) return -1;
+            int at = Array.FindIndex(Definitions.bosses, boss => boss.key == key);
+            if (at >= 0 && BossAllowed(Definitions.bosses[at], level, playerMaxHp)) return at;
+            return FindNextAllowedPhase(key, level, playerMaxHp, depth + 1);
+        }
+
+        private static int FindNextAllowedPhase(string key, int level, long playerMaxHp, int depth = 0)
+        {
+            var phase = Array.Find(LocalTraining.BossRules, rule => rule.afterDefeat && rule.boss == key);
+            if (phase == null) return -1;
+            foreach (string child in phase.children)
+            {
+                int at = FindAllowedBoss(child, level, playerMaxHp, depth);
+                if (at >= 0) return at;
+            }
+            return -1;
+        }''')
+replace('''        {
+            if (boss.copyPlayer)
+            {
+                Char p = Char.myCharz();''','''        {
+            int level = LocalTraining.DungeonLevel;
+            long hp = BossFullHp(boss, level, PlayerMaximum);
+            if (boss.copyPlayer)
+            {
+                Char p = Char.myCharz();''')
+replace('''            int level = LocalTraining.DungeonLevel;
+            long hp = level == 110 ? boss.hp * level : boss.hp;
+            long damage = level == 110 ? boss.damage * level : boss.damage;''','''            long damage = level == 110 ? boss.damage * level : boss.damage;''')
+replace('''                string key = summon.children[i];
+                int bossIndex = Array.FindIndex(Definitions.bosses, boss => boss.key == key);
+                if (bossIndex < 0 || IsRemovedBoss(key)) continue;''','''                int bossIndex = FindAllowedBoss(summon.children[i], LocalTraining.DungeonLevel, PlayerMaximum);
+                if (bossIndex < 0) continue;
+                string key = Definitions.bosses[bossIndex].key;''')
+replace('''            var phase = actor.boss == null ? null : Array.Find(LocalTraining.BossRules, rule => rule.afterDefeat && rule.boss == actor.boss.key);
+            if (phase != null && phase.children.Length > 0 && !IsRemovedBoss(phase.children[0]) &&
+                Array.Exists(Definitions.bosses, boss => boss.key == phase.children[0]))
+            {
+                actor.nextPhase = phase.children[0];''','''            int next = actor.boss == null ? -1 : FindNextAllowedPhase(actor.boss.key, LocalTraining.DungeonLevel, PlayerMaximum);
+            if (next >= 0)
+            {
+                actor.nextPhase = Definitions.bosses[next].key;''')
+replace('''                        int index = Array.FindIndex(Definitions.bosses, boss => boss.key == actor.nextPhase && !IsRemovedBoss(boss.key));''','''                        int index = FindAllowedBoss(actor.nextPhase, LocalTraining.DungeonLevel, PlayerMaximum);''')
+replace("""if (native.mob.isBoss && native.boss == null && native.mob.templateId == boss.template
+                            && native.spawnX == boss.x && native.spawnY == boss.y)""",
+        """if (native.mob.isBoss && native.boss == null && BossHpAllowed(boss.maxHp)
+                            && native.mob.templateId == boss.template && native.spawnX == boss.x && native.spawnY == boss.y)""")
+replace("""int index = Array.FindIndex(Definitions.bosses, item => item.key == boss.key && !IsRemovedBoss(item.key));
+                if (index < 0) continue;""",
+        """int index = Array.FindIndex(Definitions.bosses, item => item.key == boss.key && BossAllowed(item, 0, PlayerMaximum));
+                if (index < 0 || !BossHpAllowed(boss.maxHp)) continue;""")
+path.write_text(src)
+dungeon = path.with_name('OfflineDungeons.cs')
+s = dungeon.read_text()
+assert s.count('            public bool cleared;') == 1
+dungeon.write_text(s.replace('            public bool cleared;', '            public bool cleared, filteredBossRoster;'))
+NRO_BOSS_FLOOR_36B
+
+python3 - <<'NRO_BOSS_QUESTS_36B'
+from pathlib import Path
+g=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def edit(p, pairs):
+ with p.open("r",encoding="utf-8",newline="") as f:s=f.read()
+ nl="\r\n" if "\r\n" in s else "\n"
+ for a,b in pairs:
+  a,b=a.replace("\n",nl),b.replace("\n",nl)
+  if s.count(a)!=1:raise ValueError(str(p)+" anchor: "+a[:95])
+  s=s.replace(a,b,1)
+ with p.open("w",encoding="utf-8",newline="") as f:f.write(s)
+edit(g/"OfflineCampaign.cs",[
+('''                progress.step = Mathf.Clamp(progress.step, 0, Quest.steps.Length - 1);
+                progress.count = Mathf.Clamp(progress.count, 0, Step.count - 1);''','''                progress.step = Mathf.Clamp(progress.step, 0, Quest.steps.Length - 1);
+                AdvancePastRemovedBosses();
+                if (Step != null) progress.count = Mathf.Clamp(progress.count, 0, Step.count - 1);'''),
+('''        internal void Save() => NroSaveCopy.SetGameString(saveKey, JsonUtility.ToJson(progress));''','''        private bool RemovedBossObjective(OfflineAdventureData.Step step)
+        {
+            if (step?.kind != "b" || step.bosses == null || step.bosses.Length == 0) return false;
+            foreach (string key in step.bosses)
+            {
+                var boss = Array.Find(LocalWorldCatalog.Entities.bosses, candidate => candidate.key == key);
+                // A dynamic copy can become eligible by raising maximum HP. Historical
+                // explicit bans and bad catalog references are not part of this migration.
+                if (boss == null || boss.copyPlayer || LocalWorldActors.IsRemovedBoss(boss.key)) return false;
+                if (boss.dungeon == 0 && LocalWorldActors.BossAllowed(boss, 0, player.cHPFull)) return false;
+                if (data.dungeons == null || boss.maps == null) continue;
+                foreach (var route in data.dungeons)
+                    if (route != null && (boss.dungeon == 0 || boss.dungeon == route.id) &&
+                        route.maps != null && boss.maps.Any(route.maps.Contains) &&
+                        LocalWorldActors.BossAllowed(boss, route.level, player.cHPFull)) return false;
+            }
+            return true;
+        }
+
+        private void SkipRemovedBossStepsInQuest()
+        {
+            while (Quest != null && progress.step < Quest.steps.Length && RemovedBossObjective(Step))
+            {
+                progress.step++;
+                progress.count = 0;
+            }
+        }
+
+        private void AdvancePastRemovedBosses()
+        {
+            // The save stores numeric quest and step indices. Do not compact the JSON catalog,
+            // stage a defeat, or pay a quest crossed solely by migrating a save.
+            while (Quest != null)
+            {
+                SkipRemovedBossStepsInQuest();
+                if (progress.step < Quest.steps.Length) return;
+                progress.quest++;
+                progress.step = 0;
+                progress.count = 0;
+                SkipSocialQuests();
+            }
+        }
+
+        internal void Save() => NroSaveCopy.SetGameString(saveKey, JsonUtility.ToJson(progress));'''),
+('''            var names = quest.steps.Select(entry => entry.name).ToArray();''','''            var names = quest.steps.Select(entry => RemovedBossObjective(entry) ? entry.name + " (bỏ qua)" : entry.name).ToArray();'''),
+('''                progress.step++;
+                if (progress.step >= Quest.steps.Length)''','''                progress.step++;
+                SkipRemovedBossStepsInQuest();
+                if (progress.step >= Quest.steps.Length)'''),
+('''                    SkipSocialQuests();
+                    long previousPower''','''                    SkipSocialQuests();
+                    AdvancePastRemovedBosses();
+                    long previousPower''')])
+edit(g/"NroAchievementCatalog.cs",[
+('''"boss_vua_quy_satan", "Màn cuối của Quỷ vương", "Hạ Vua Quỷ Sa tăng.", "Săn boss", 1L, "boss-kill", "VUA_QUY_SATAN", false''','''"boss_vua_quy_satan", "Phá thế Lang Nha", "Hạ Yamcha tại Đại hội võ thuật.", "Săn boss", 1L, "boss-kill", "YAMCHA", false'''),
+('''"Hạ Nhân bản Gohan.", "Săn boss", 1L, "boss-kill", "POTAUFEU_CLONE"''','''"Hạ Nhân bản Gohan ở Potaufeu. Cần chỉ số HP tối đa từ 100.000.", "Săn boss", 1L, "boss-kill", "POTAUFEU_CLONE"''')])
+edit(Path("Assets/Resources/BundledGameData/offline_adventure.json"),[
+(r'Học võ với Thần Mèo\r\nXuống rừng Karin tiêu diệt Tàu Pảy Pảy\r\nđem ngọc về cho ông Gôhan',
+ r'Gặp Bò Mộng rồi báo cáo với ông Gôhan.'),
+(r'Vào doanh trại Độc Nhãn tìm diệt\r\nTrung Úy Trắng\r\nThưởng 5 Tr sức mạnh',
+ r'Báo cáo với Quy Lão.\r\nThưởng 5 Tr sức mạnh')])
+NRO_BOSS_QUESTS_36B
+
+python3 - <<'NRO_BOSS_SIM_36B'
+from pathlib import Path
+G=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(fn,pairs):
+ p=G/(fn+'.cs');s=p.read_text()
+ for a,b in pairs:
+  if s.count(a)!=1:raise ValueError(fn+' anchor '+a[:60])
+  s=s.replace(a,b)
+ p.write_text(s)
+edit('Ai20Hunts',[
+ ('if(!LocalWorldActors.Ai20BossEligible(b,c.map,0))continue;','if(!LocalWorldActors.Ai20BossEligible(b,c.map,0,0,challenger.maxHp))continue;'),
+ ('long max=b.copyPlayer?challenger.maxHp:b.hp;', 'long max=LocalWorldActors.BossFullHp(b,0,challenger.maxHp);')])
+edit('Ai20Schedule',[
+ ('Ordinary(m.mobs[i]?.typeId??-1)','Ordinary(m.mobs[i]?.typeId??-1,m.id)'),
+ ('static bool Ordinary(int t)=>t>0&&t!=82&&t!=70&&t!=71&&t!=72&&t!=77;','static bool Ordinary(int t,int map)=>t>0&&t!=82&&!LocalWorldActors.IsNativeBoss(t,map);'),
+ ('if(v>=0&&v<256)bossMaps[v]=true;', 'if(v>=0&&v<256&&LocalWorldActors.Ai20BossEligible(boss,v,0,0,long.MaxValue))bossMaps[v]=true;')])
+edit('Ai20Expeditions',[
+ ('!Ordinary(s.typeId)||s.hp','!Ordinary(s.typeId,c.map)||s.hp'),
+ ('''                    template=s.typeId;health=M.Max(1,s.hp);damage=M.Max(1,NroSafeStats.PercentOf(health,LocalWorldCatalog.Entities.mobs[template].attackPercent));
+                    int level=route.level,r=M.Max(1,s.level);if(level==110){if(route.id==2){damage=level*1250L*r*4;health=level*9472L*r*2+level*4263L*template;if(template==71||template==72)health*=18;if(r==9)health*=10;}
+                        if(route.id==3){damage=NroSafeStats.Multiply(damage,level);health=NroSafeStats.Multiply(health,level);if(r==10)health=NroSafeStats.Multiply(health,10L);}}
+                    boss=template==70||template==71||template==72||template==77||template==83&&c.map==165;break;}''',
+ '''                    boss=LocalWorldActors.IsNativeBoss(s.typeId,c.map);
+                    health=LocalWorldActors.NativeMobFullHp(s,route.id,route.level);
+                    if(boss&&!LocalWorldActors.BossHpAllowed(health)){baseSlot++;continue;}
+                    template=s.typeId;damage=M.Max(1,NroSafeStats.PercentOf(M.Max(1,s.hp),LocalWorldCatalog.Entities.mobs[template].attackPercent));
+                    int level=route.level,r=M.Max(1,s.level);
+                    if(level==110){if(route.id==2)damage=level*1250L*r*4;else if(route.id==3)damage=NroSafeStats.Multiply(damage,level);}
+                    break;}'''),
+ ('''                        template=LocalWorldCatalog.Entities.mobs.Length+j;boss=true;
+                        var p=ColdActor(c,tick);health=b.copyPlayer?M.Max(250,p.maxHp):M.Max(1,b.hp);damage=b.copyPlayer?M.Max(1,p.damage):M.Max(1,b.damage);
+                        if(route.level==110){health=NroSafeStats.Multiply(health,110);damage=NroSafeStats.Multiply(damage,110);}break;}}
+                c.dungeonSlot=baseSlot;''',
+ '''                        var p=b.copyPlayer?ColdActor(c,tick):null;
+                        if(!LocalWorldActors.BossAllowed(b,route.level,p?.maxHp??0)){baseSlot++;continue;}
+                        template=LocalWorldCatalog.Entities.mobs.Length+j;boss=true;
+                        health=LocalWorldActors.BossFullHp(b,route.level,p?.maxHp??0);
+                        damage=b.copyPlayer?M.Max(1,p.damage):M.Max(1,b.damage);
+                        if(route.level==110)damage=NroSafeStats.Multiply(damage,110);break;}}
+                // A persisted partial HP belongs to that exact old slot; never transfer it to the next fighter.
+                if(c.dungeonSlot!=baseSlot){c.dungeonEnemyHp=0;Dirty();}
+                c.dungeonSlot=baseSlot;''')])
+NRO_BOSS_SIM_36B
