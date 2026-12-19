@@ -29625,3 +29625,586 @@ plus('''            if (slot<0 && Carries(perpetualCard)) slot=Array.IndexOf(pla
             var card=player.arrItemBag[slot];''')
 p.write_bytes(s.encode('utf8').replace(b'\n',nl))
 NRO_R38_FREE_TRAINING
+
+python3 - <<'NRO_R39_ROSTER_VISIT'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def add(file,anchor,insert):
+    p=g/file
+    s=p.read_bytes()
+    a=anchor.encode()
+    assert s.count(a)==1,file
+    p.write_bytes(s.replace(a,insert.encode()+a,1))
+add('LivingWorldActors.cs','        internal static void FaceForInteraction(Char ch)', '''        internal static bool TryRosterContact(Char target,int actorId,out OfflineLivingWorld.Profile profile)
+        {
+            profile=null;
+            if (!(target is VisualActor actor) || actor.charID!=actorId || actorId>=0 ||
+                map!=TileMap.mapID || actor.unit==null || !units.Contains(actor.unit) ||
+                !GameScr.vCharInMap.contains(actor) || actor.cHP<=0 || actor.isDie || actor.isHide) return false;
+            var unit=actor.unit;
+            return !unit.cup && unit.spar==null && !unit.departed && unit.travelAt<=0 &&
+                unit.native!=null && unit.native.hp>0 && unit.profile!=null &&
+                OfflineLivingWorld.TryGetProfile(actor,out profile) && profile!=null && !profile.IsPlayer &&
+                profile.ActorId==actorId && profile.Id==unit.profile.Id && profile.MapId==map &&
+                OfflineLivingWorld.World?.ReadState(profile.Id)?.map==map &&
+                OfflineLivingWorld.World?.SparPose(profile.Id,out _,out _,out _,out _)!=true;
+        }
+
+''')
+add('LocalTraining.cs','        private static bool TrainTargetLine(int x, int y, int targetY)', '''        // Same map and safe ground only. This is not a dodge and cannot skip a round.
+        internal static void OpenRosterAi(Char target,int actorId)
+        {
+            if (!IsPlaying || !Ai20StageVisible(TileMap.mapID) || !MenuReady() ||
+                GameCanvas.menu==null || OfflineAiInteraction.HasModal()) return;
+            if (NroRingWorld.Captures || InDungeon || actors?.Practicing==true)
+            {
+                OfflineEconomy.Message("Không thể dịch chuyển tới AI trong trận đấu hoặc phó bản.");
+                return;
+            }
+            var player=Char.myCharz();
+            if (player==null || player.cHP<=0 || player.isDie || player.isTeleport || player.isFlyUp ||
+                player.isMount || player.isStartMount || player.isEndMount || player.isLockMove ||
+                player.isFreez || player.sleepEff || player.stone || player.isMabuHold || player.isMafuba ||
+                IsDodging(player) || FocusActive || !CanOpenSaveOverlay() ||
+                !TileMap.tileTypeAt(player.cx,player.cy+2,2))
+            {
+                OfflineEconomy.Message("Hãy đứng trên mặt đất và kết thúc giao chiến trước khi dịch chuyển.");
+                return;
+            }
+            if (!LivingWorldActors.TryRosterContact(target,actorId,out var profile))
+            {
+                OfflineEconomy.Message("Người chơi AI đang bận hoặc đã rời map.");
+                return;
+            }
+            if (!TryRosterLanding(player,target,out var point))
+            {
+                OfflineEconomy.Message("Không có chỗ đứng an toàn cạnh "+profile.Name+".");
+                return;
+            }
+            // Visual-only blink; no dodge cooldown, reward or i-frame changes.
+            ResetTrainingAction();
+            dodge.BlinkForTraining(player,point,target.cx<point.x?-1:1);
+            lastTrainMap=TileMap.mapID;lastTrainGround=point;
+            player.mobFocus=null;player.charFocus=null;player.itemFocus=null;player.deFocusNPC();
+            GameScr.gI().FrameRosterVisit(player,target);
+            OfflineAiInteraction.Show(new OfflineAiInteraction.Target(target,profile.Id),false);
+        }
+
+        private static bool TryRosterLanding(Char player,Char target,out Vector2Int point)
+        {
+            point=default;
+            int scoreBest=int.MaxValue,tile=TileMap.size;
+            int targetCol=target.cx/tile,targetRow=(target.cy+tile/2)/tile;
+            int room=global::System.Math.Max(28,(player.chw+target.chw)/2+6);
+            for(int col=targetCol-3;col<=targetCol+3;col++)
+            {
+                int x=col*tile+tile/2,dx=Mathf.Abs(x-target.cx);
+                if(dx<room || dx>72)continue;
+                for(int row=targetRow-1;row<=targetRow+1;row++)
+                {
+                    int y=row*tile,dy=Mathf.Abs(y-target.cy);
+                    if(dy>24 || !TrainFooting(x,row) ||
+                        !RosterPathClear(x,y,target) || !RosterSpaceClear(x,y,target)) continue;
+                    int score=dy*4+Mathf.Abs(dx-global::System.Math.Max(36,room))+
+                        ((x<target.cx)!=(player.cx<target.cx) ? 3:0);
+                    if(score>=scoreBest)continue;
+                    scoreBest=score;point=new Vector2Int(x,y);
+                }
+            }
+            return scoreBest<int.MaxValue;
+        }
+
+        private static bool RosterPathClear(int x,int y,Char target)
+        {
+            int lo=global::System.Math.Min(x,target.cx),hi=global::System.Math.Max(x,target.cx);
+            int floor=global::System.Math.Min(y,target.cy);
+            for(int q=lo+4;q<hi;q+=8)
+                if((TileMap.tileTypeAtPixel(q,floor-10)&(2|4|8|8192))!=0 ||
+                   (TileMap.tileTypeAtPixel(q,floor-24)&(2|4|8|8192))!=0) return false;
+            return true;
+        }
+
+        private static bool RosterSpaceClear(int x,int y,Char target)
+        {
+            for(int i=0;i<GameScr.vCharInMap.size();i++)
+                if(GameScr.vCharInMap.elementAt(i) is Char c && c!=target && !c.me && !c.isHide &&
+                    Mathf.Abs(x-c.cx)<24 && Mathf.Abs(y-c.cy)<28) return false;
+            for(int i=0;i<GameScr.vNpc.size();i++)
+                if(GameScr.vNpc.elementAt(i) is Npc n && !n.isHide &&
+                    Mathf.Abs(x-n.cx)<24 && Mathf.Abs(y-n.cy)<28) return false;
+            for(int i=0;i<GameScr.vMob.size();i++)
+                if(GameScr.vMob.elementAt(i) is Mob m && !m.isDie && m.hp>0 &&
+                    Mathf.Abs(x-m.x)<24 && Mathf.Abs(y-m.y)<28) return false;
+            return true;
+        }
+
+''')
+add('GameScr.cs','\t\tprivate static void updateCamera()', '''        internal void FrameRosterVisit(Char player,Char target)
+        {
+            int right=Mathf.Max(0,cmxLim);
+            cmx=cmtoX=Mathf.Clamp((player.cx+target.cx)/2-gW2,Mathf.Min(24,right),right);
+            cmy=cmtoY=Mathf.Clamp(player.cy-gH23,0,Mathf.Max(0,cmyLim));
+            cmvx=cmvy=cmdx=cmdy=0;
+            player.cmtoChar=true;
+            auto=0;clickMoving=clickMovingRed=false;
+            isPointerDowning=isChangingCameraMode=false;
+            isWaitingDoubleClick=false;lastSingleClick=0;
+            GameCanvas.clearKeyHold();GameCanvas.clearKeyPressed();
+            updateCamera();
+        }
+
+''')
+NRO_R39_ROSTER_VISIT
+
+python3 - <<'NRO_R39_HIDE_AI_MENU'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1/OfflineAiInteraction.cs')
+raw=p.read_bytes()
+s=raw.decode('utf-8').replace('\r\n','\n')
+lines=(
+'''                Add(options,"Xem thông tin",()=>Inspect(target,false));
+                Add(options,"Xem trang bị",()=>Inspect(target,true));
+''',
+'''                Add(options,"Giao dịch",()=>ShowTrade(target,0));
+                bool tracking=OfflineAiSocial.IsFollowing(p.Id);
+                Add(options,tracking?"Ngừng theo dõi":"Theo dõi",()=>Request(target,tracking?"unfollow":"follow",tracking?"ngừng theo dõi":"theo dõi"));
+                bool blocked=OfflineAiSocial.IsBlocked(p.Id);
+                Add(options,blocked?"Bỏ chặn tin nhắn":"Chặn tin nhắn",
+                    ()=>Request(target,blocked?"unblock":"block",blocked?"bỏ chặn tin nhắn":"chặn tin nhắn"));
+''')
+show_at=s.index('        internal static void Show(Target target,bool extra)')
+show_end=s.index('        private static void Add(',show_at)
+show=s[show_at:show_end]
+for block in lines:
+    if show.count(block)!=1:raise ValueError('Unexpected AI menu anchor: '+block[:80])
+    show=show.replace(block,'',1)
+p.write_bytes((s[:show_at]+show+s[show_end:]).replace('\n','\r\n' if b'\r\n' in raw else '\n').encode('utf-8'))
+NRO_R39_HIDE_AI_MENU
+
+python3 - <<'NRO_R39_ROSTER_HUD'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def change(name,pairs):
+    p=D/(name+'.cs');raw=p.read_bytes()
+    src=raw.decode('utf-8-sig').replace('\r\n','\n')
+    for a,b in pairs:
+        if src.count(a)!=1:raise ValueError(f'{name}: {src.count(a)} occurrences of {a[:70]!r}')
+        src=src.replace(a,b,1)
+    p.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+
+        (src.replace('\n','\r\n') if b'\r\n' in raw else src).encode('utf-8'))
+change('ModFunc',[('''			if (!showCharsInMap)
+			{
+				return;
+			}
+			int num6 = num4 - 12;''','''            if(LocalTraining.IsPlaying)
+            {
+                OfflineRosterHud.Paint(g, num4 - 12, showCharsInMap);
+                return;
+            }
+			if (!showCharsInMap)
+			{
+				return;
+			}
+			int num6 = num4 - 12;''')])
+change('GameScr',[
+ ('''		public override void updateKey()
+		{
+            if (LocalTraining.Flying''','''		public override void updateKey()
+		{
+            if(OfflineRosterHud.ReadPointer())return;
+            if (LocalTraining.Flying'''),
+ ('''			if (ModFunc.GI().showCharsInMap)
+			{
+				MyVector charsInMap''','''			if (!LocalTraining.IsPlaying && ModFunc.GI().showCharsInMap)
+			{
+				MyVector charsInMap''')])
+change('GameCanvas',[
+ ('''			pxLast = x;
+			pyLast = y;
+			px = x;
+			py = y;
+		}
+
+		public void pointerReleased''','''			pxLast = x;
+			pyLast = y;
+			px = x;
+			py = y;
+            OfflineRosterHud.BeginPointer(x,y);
+		}
+
+		public void pointerReleased''')])
+src='''using System;
+using UnityEngine;
+
+namespace Game1
+{
+    // Same logical canvas coordinates used by native input. List visibility,
+    // hit regions and exact targets come from one fixed-size rendered snapshot.
+    internal static class OfflineRosterHud
+    {
+        private const int Cap=3;
+        private struct Cell
+        {
+            internal Char actor;
+            internal int id,gender;
+            internal long hp,maxHp;
+            internal string name,text;
+            internal RectInt hit;
+        }
+        private static readonly Cell[] visible=new Cell[Cap];
+        private static int count,map=-1,canvasW,canvasH,zoom;
+        private static RectInt header;
+        private static bool expanded=true;
+        private static float drawnAt=float.NegativeInfinity;
+        private static int lastTotal=-1;
+        private static string headerText;
+        private static Char pressActor;
+        private static int pressId,pressMap,pressW,pressH,pressZoom,pressX,pressY;
+        private static bool reserved,pressHeader;
+        private static float pressedAt;
+
+        internal static int SafeRosterEdge(int width,int spriteZoom,float rightPhysical)
+        {
+            int right=rightPhysical>0?global::System.Math.Min(width,Mathf.FloorToInt(rightPhysical/global::System.Math.Max(1,spriteZoom))):width;
+            return global::System.Math.Max(8,right-4);
+        }
+        internal static int RowHeight(int h) => Mathf.Clamp(Mathf.RoundToInt(h*.082f),17,22);
+        internal static int FitRows(int viewH,int top,int bottom) =>
+            global::System.Math.Min(RowHeight(viewH), global::System.Math.Max(14,(bottom-top-Cap)/(Cap+1)));
+
+        private static bool CanPaint(bool setting) =>
+            setting && LocalTraining.IsPlaying && LocalTraining.WorldReady && !Char.ischangingMap &&
+            GameCanvas.currentScreen==GameScr.instance && !GameScr.isPaintOther && !LocalTraining.Flying &&
+            !LocalTraining.WaitingForRevive && GameCanvas.panel?.isShow!=true && GameCanvas.menu?.showMenu!=true &&
+            GameCanvas.currentDialog==null && ChatPopup.currChatPopup==null && ChatPopup.serverChatPopUp==null &&
+            !ModFunc.isEditButton && !ModFunc.isShowFilterList && !ModFunc.isShowMenuChat &&
+            !NroPortableSaveMenu.BlocksGameplay && !ChatTextField.gI().isShow && !NewBagUI.GI().isShow &&
+            GameScr.instance!=null && !GameScr.instance.isPaintPopup() && !InfoDlg.isLock;
+        private static bool Fresh() =>
+            CanPaint(ModFunc.GI().showCharsInMap) && map==TileMap.mapID &&
+            canvasW==GameCanvas.w && canvasH==GameCanvas.h && zoom==mGraphics.zoomLevel &&
+            Time.unscaledTime-drawnAt<=.24f;
+
+        private static bool RowActor(Char actor,Char self) =>
+            actor!=null && actor!=self && actor.cHP>0 && !actor.isPet && !actor.isMiniPet &&
+            !string.IsNullOrEmpty(actor.cName) && LivingWorldActors.IsActor(actor);
+
+        internal static void Paint(mGraphics g,int top,bool setting)
+        {
+            count=0;
+            if(!CanPaint(setting)){drawnAt=float.NegativeInfinity;return;}
+            canvasW=GameCanvas.w;canvasH=GameCanvas.h;zoom=mGraphics.zoomLevel;map=TileMap.mapID;
+            drawnAt=Time.unscaledTime;
+            var area=Screen.safeArea;
+            int dx=g.getTranslateX(),dy=g.getTranslateY();
+            int right=SafeRosterEdge(canvasW,zoom,area.xMax)-dx;
+            int headY=global::System.Math.Max(2,top);
+            int end=global::System.Math.Min(canvasH-8,GameScr.yHP>0?GameScr.yHP-20:canvasH-32);
+            int height=FitRows(canvasH,headY,end);
+            var white=mFont.tahoma_7_white;
+            int total=GameScr.vCharInMap.size();
+            if(total!=lastTotal){lastTotal=total;headerText="Số người : "+total;}
+            int headerWidth=global::System.Math.Max(62,white.getWidthExactOf(headerText)+19);
+            header=new RectInt(right-headerWidth+dx,headY+dy,headerWidth,height);
+            g.FillRect(right-headerWidth,headY,headerWidth,height,0,.68f);
+            g.drawRegion(Mob.imgHP,0,18,9,6,expanded?4:0,right-headerWidth+8,headY+height/2,mGraphics.VCENTER|mGraphics.HCENTER);
+            white.drawString(g,headerText,right-4,headY+(height-white.getHeight())/2,mFont.RIGHT);
+            if(!expanded)return;
+
+            var me=Char.myCharz();
+            int y=headY+height+1;
+            int maxWidth=global::System.Math.Max(80,global::System.Math.Min(right-4,canvasW*11/20));
+            for(int i=0;i<total && count<Cap && y+height<=end;i++)
+            {
+                var actor=GameScr.vCharInMap.elementAt(i) as Char;
+                if(!RowActor(actor,me))continue;
+                ref Cell cell=ref visible[count];
+                if(cell.actor!=actor||cell.id!=actor.charID||cell.name!=actor.cName||cell.hp!=actor.cHP||
+                   cell.maxHp!=actor.cHPFull||cell.gender!=actor.cgender)
+                {
+                    cell.actor=actor;cell.id=actor.charID;cell.name=actor.cName;cell.hp=actor.cHP;
+                    cell.maxHp=actor.cHPFull;cell.gender=actor.cgender;
+                    string race=cell.gender==0?"TĐ":cell.gender==1?"NM":"XD";
+                    cell.text=cell.name+" ["+NinjaUtil.NumberTostring2(cell.hp)+"/"+
+                        NinjaUtil.NumberTostring2(cell.maxHp)+"] - "+race;
+                }
+                var font=NroRingWorld.IsLiveOpponent(actor)?mFont.tahoma_7_red:
+                    me?.charFocus==actor?mFont.tahoma_7_yellow:white;
+                string label=cell.text;
+                if(font.getWidthExactOf(label)>maxWidth-10)label=cell.name;
+                int w=global::System.Math.Min(maxWidth,global::System.Math.Max(78,font.getWidthExactOf(label)+10));
+                int x=right-w;
+                cell.hit=new RectInt(x+dx,y+dy,w,height);
+                g.FillRect(x,y,w,height,0,.50f);
+                font.drawStringBorder(g,label,right-5,y+(height-font.getHeight())/2,mFont.RIGHT,mFont.tahoma_7_grey);
+                count++;
+                y+=height+1;
+            }
+        }
+        private static bool Contains(RectInt r,int x,int y) =>
+            x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height;
+
+        internal static void BeginPointer(int x,int y)
+        {
+            reserved=false;pressActor=null;pressHeader=false;
+            if(!Fresh())return;
+            if(Contains(header,x,y)){pressHeader=true;reserved=true;}
+            else for(int i=0;i<count;i++)
+            {
+                var row=visible[i];
+                if(!Contains(row.hit,x,y))continue;
+                reserved=true;pressActor=row.actor;pressId=row.id;break;
+            }
+            if(!reserved)return;
+            pressMap=map;pressW=canvasW;pressH=canvasH;pressZoom=zoom;
+            pressX=x;pressY=y;pressedAt=Time.unscaledTime;
+        }
+
+        internal static bool ReadPointer()
+        {
+            if(!reserved)return false;
+            if(!GameCanvas.isPointerJustRelease)
+            {
+                if(GameCanvas.isPointerDown)return true;
+                reserved=false;pressActor=null;return false;
+            }
+            bool tap=GameCanvas.isPointerClick && Time.unscaledTime-pressedAt<=.8f && Fresh() &&
+                map==pressMap && canvasW==pressW && canvasH==pressH && zoom==pressZoom &&
+                global::System.Math.Abs(GameCanvas.px-pressX)<=9 && global::System.Math.Abs(GameCanvas.py-pressY)<=9;
+            int x=GameCanvas.px,y=GameCanvas.py;
+            reserved=false;
+            // A released capture never falls through to an attack, walk, or another UI control.
+            GameCanvas.clearAllPointerEvent();
+            if(pressHeader)
+            {
+                if(tap && Contains(header,x,y))expanded=!expanded;
+                if(!expanded)count=0;
+                return true;
+            }
+            var actor=pressActor;pressActor=null;
+            if(!tap||actor==null||actor.charID!=pressId||!GameScr.vCharInMap.contains(actor)||
+               !RowActor(actor,Char.myCharz()))return true;
+            for(int i=0;i<count;i++)
+            {
+                Cell row=visible[i];
+                if(row.actor==actor && row.id==pressId && Contains(row.hit,x,y))
+                {
+                    LocalTraining.OpenRosterAi(actor,pressId);
+                    break;
+                }
+            }
+            return true;
+        }
+    }
+}
+'''
+p=D/'OfflineRosterHud.cs'
+if p.exists() or p.with_suffix('.cs.meta').exists():raise ValueError('new roster file already exists')
+p.write_text(src,encoding='utf-8')
+p.with_suffix('.cs.meta').write_text('fileFormatVersion: 2\nguid: e3a06b91afd24661ba016ec9e4681d3a\n',encoding='utf-8')
+NRO_R39_ROSTER_HUD
+
+python3 - <<'NRO_R39_PIN_TOUCH'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(n,*pairs):
+ p=g/n
+ raw=p.read_bytes()
+ s=raw.decode('utf-8').replace('\r\n','\n')
+ for a,b in pairs:
+  if s.count(a)!=1:raise ValueError(n+': expected one '+repr(a[:120])+' got '+str(s.count(a)))
+  s=s.replace(a,b,1)
+ p.write_bytes(s.replace('\n','\r\n' if b'\r\n'in raw else '\n').encode('utf-8'))
+edit('ModFunc.cs',
+('''        internal bool ReadOfflineItems()
+        {
+            if (!LocalTraining.IsPlaying''','''        private static int portalHudMap=-1,portalHudWidth,portalHudHeight;
+        private static float portalHudDrawn=float.NegativeInfinity;
+        private static int PortalButton(string key,out int dx,out int dy)
+        {
+            switch(key)
+            {
+                case "MapLeft":dx=15;dy=-20;return 0;
+                case "MapCenter":dx=-10;dy=-10;return 1;
+                case "MapRight":dx=-25;dy=20;return 2;
+                default:dx=dy=0;return -1;
+            }
+        }
+
+        private static int PortalButtonAt(int x,int y)
+        {
+            int best=-1,score=int.MaxValue;
+            foreach(var entry in buttonPositions)
+            {
+                int direction=PortalButton(entry.Key,out int ox,out int oy);
+                if(direction<0)continue;
+                int dx=x-(modKeyPosX+entry.Value.x+ox),dy=y-(modKeyPosY+entry.Value.y+oy);
+                if(dx < -15 || dx >= 15 || dy < -15 || dy >= 15)continue;
+                int distance=dx*dx+dy*dy;
+                if(distance<=score){best=direction;score=distance;}
+            }
+            return best;
+        }
+
+        private static int portalGesture=-1,gestureMap,gestureWidth,gestureHeight;
+
+        private bool PortalHudReady() =>
+            isShowButton && !isEditButton && !isShowFilterList && !isShowMenuChat &&
+            GameScr.isAnalog!=0 && !GameScr.isPaintOther && GameCanvas.currentScreen==GameScr.instance &&
+            GameCanvas.currentDialog==null && GameCanvas.menu?.showMenu!=true && GameCanvas.panel?.isShow!=true &&
+            ChatPopup.currChatPopup==null && !GameScr.gI().isPaintPopup() &&
+            !NroPortableSaveMenu.BlocksGameplay && !ChatTextField.gI().isShow && !NewBagUI.GI().isShow &&
+            portalHudMap==TileMap.mapID && portalHudWidth==GameCanvas.w && portalHudHeight==GameCanvas.h &&
+            Time.unscaledTime-portalHudDrawn<=.3f;
+
+        private bool ReadOfflinePortalButtons()
+        {
+            if (!LocalTraining.IsPlaying || !GameCanvas.isPointerDown && !GameCanvas.isPointerJustRelease)
+            {portalGesture=-1;return false;}
+            if(GameCanvas.isPointerJustDown)portalGesture=-1;
+            bool ready=PortalHudReady();
+            if(portalGesture<0 && ready)
+            {
+                portalGesture=PortalButtonAt(GameCanvas.pxFirst,GameCanvas.pyFirst);
+                gestureMap=TileMap.mapID;gestureWidth=GameCanvas.w;gestureHeight=GameCanvas.h;
+            }
+            if(!GameCanvas.isPointerJustRelease)
+            {
+                if(portalGesture<0)return false;
+                // Claim the press before native checkDrag/checkClick. Keep the
+                // underlying click flag so a slide still cancels the button.
+                GameCanvas.isPointerJustDown=false;
+                return true;
+            }
+            int started=portalGesture;
+            portalGesture=-1;
+            int ended=ready?PortalButtonAt(GameCanvas.px,GameCanvas.py):-1;
+            if(started<0 && ended<0)return false;
+            bool tap=ready && started>=0 && started==ended && GameCanvas.isPointerClick &&
+                gestureMap==TileMap.mapID && gestureWidth==GameCanvas.w && gestureHeight==GameCanvas.h;
+            // The captured gesture consumes its release even after a resize,
+            // hidden HUD, map change, cancel, or direction without an exit.
+            GameCanvas.clearAllPointerEvent();
+            if(tap)ManualXmap.LoadMap(started);
+            return true;
+        }
+
+        internal bool ReadOfflineItems(bool includePortalButtons=true)
+        {
+            if(includePortalButtons && ReadOfflinePortalButtons())return true;
+            if (!LocalTraining.IsPlaying'''),
+('''            if (ReadOfflineItems()) return;''','''            // GameScr's native key path dispatches the roster first, then gate
+            // gestures. Do not race it from the earlier ModFunc.Update tick.
+            if (ReadOfflineItems(includePortalButtons:false)) return;'''),
+('''				foreach (KeyValuePair<string, Point> buttonPosition in buttonPositions)
+				{
+					int num = modKeyPosX + buttonPosition.Value.x;''','''				foreach (KeyValuePair<string, Point> buttonPosition in buttonPositions)
+				{
+                    if(LocalTraining.IsPlaying && PortalButton(buttonPosition.Key,out _,out _)>=0)continue;
+					int num = modKeyPosX + buttonPosition.Value.x;'''),
+('''			modKeyPosX = xAnchor;
+			modKeyPosY = yAnchor;
+			InitButtonPositions();''','''			modKeyPosX = xAnchor;
+			modKeyPosY = yAnchor;
+            portalHudMap=TileMap.mapID;portalHudWidth=GameCanvas.w;portalHudHeight=GameCanvas.h;
+            portalHudDrawn=Time.unscaledTime;
+			InitButtonPositions();'''),
+('''				case "MapLeft":
+					g.drawImage(imgNextLeft, num + 15, num2 - 20, mGraphics.HCENTER | mGraphics.VCENTER);
+					if (GameCanvas.isPointerHoldIn(num + 15 - 15, num2 - 20 - 15, 30, 30))
+					{
+                            ManualXmap.GI().LoadMapLeft();
+                            g.drawImage(imgNextLeftF, num + 15, num2 - 20, mGraphics.HCENTER | mGraphics.VCENTER);
+					}
+					break;
+				case "MapCenter":
+					g.drawImage(imgNextCenter, num - 10, num2 - 10, mGraphics.HCENTER | mGraphics.VCENTER);
+					if (GameCanvas.isPointerHoldIn(num - 10 - 15, num2 - 10 - 15, 30, 30))
+					{
+                            ManualXmap.GI().LoadMapCenter();
+                            g.drawImage(imgNextCenterF, num - 10, num2 - 10, mGraphics.HCENTER | mGraphics.VCENTER);
+					}
+					break;
+				case "MapRight":
+					g.drawImage(imgNextRight, num - 25, num2 + 20, mGraphics.HCENTER | mGraphics.VCENTER);
+					if (GameCanvas.isPointerHoldIn(num - 25 - 15, num2 + 20 - 15, 30, 30))
+					{
+                            ManualXmap.GI().LoadMapRight();
+                            g.drawImage(imgNextRightF, num - 25, num2 + 20, mGraphics.HCENTER | mGraphics.VCENTER);
+					}
+					break;''','''                case "MapLeft": case "MapCenter": case "MapRight":
+                    int direction=PortalButton(key,out int dx,out int dy);
+                    int x=num+dx,y=num2+dy;
+                    bool pressed=GameCanvas.isPointerHoldIn(x-15,y-15,30,30);
+                    Image icon=direction==0?imgNextLeft:direction==1?imgNextCenter:imgNextRight;
+                    g.drawImage(icon,x,y,mGraphics.HCENTER | mGraphics.VCENTER);
+                    if(pressed)
+                    {
+                        if(!LocalTraining.IsPlaying)
+                        {
+                            if(direction==0)ManualXmap.GI().LoadMapLeft();
+                            else if(direction==1)ManualXmap.GI().LoadMapCenter();
+                            else ManualXmap.GI().LoadMapRight();
+                        }
+                        Image pressedIcon=direction==0?imgNextLeftF:direction==1?imgNextCenterF:imgNextRightF;
+                        g.drawImage(pressedIcon,x,y,mGraphics.HCENTER | mGraphics.VCENTER);
+                    }
+                    break;'''))
+edit('Mod/XMAP/ManualXmap.cs',
+('''		public static void LoadMap(int position)
+		{
+			if (IsKarinMap''','''        private static Char offlinePortalWalker;
+        private static MovePoint offlinePortalWalk;
+        private static Command offlinePortalArrival;
+        private static int offlinePortalMap=-1;
+        private static void CancelOwnedPortalWalk(Char player)
+        {
+            if(offlinePortalWalk!=null && TileMap.mapID==offlinePortalMap &&
+                ReferenceEquals(player,offlinePortalWalker) &&
+                ReferenceEquals(player.currentMovePoint,offlinePortalWalk) &&
+                ReferenceEquals(player.endMovePointCommand,offlinePortalArrival))
+            {
+                player.currentMovePoint=null;
+                player.endMovePointCommand=null;
+                player.vMovePoints.removeAllElements();
+                player.cvx=player.cvy=0;
+            }
+            offlinePortalWalker=null;offlinePortalWalk=null;offlinePortalArrival=null;offlinePortalMap=-1;
+        }
+
+        private static bool FollowOfflineDirection(int position)
+        {
+            var player=Char.myCharz();
+            if(position<0 || position>2 || player==null || player.isDie || player.cHP<=0 || player.statusMe==14 ||
+                Char.ischangingMap || !LocalTraining.WorldReady || LocalTraining.Flying || LocalTraining.WaitingForRevive ||
+                NroRingWorld.Captures || LocalTraining.ImperialCasting || LocalTraining.TeleportSwordCasting) return false;
+            Waypoint best=null;
+            int score=int.MaxValue;
+            for(int i=0;i<TileMap.vGo.size();i++)
+            {
+                if(!(TileMap.vGo.elementAt(i) is Waypoint gate))continue;
+                int direction=gate.maxX<=60?0:gate.minX>=TileMap.pxw-60?2:1;
+                if(direction!=position)continue;
+                int distance=global::System.Math.Abs(player.cx-(gate.minX+gate.maxX)/2)+
+                    global::System.Math.Abs(player.cy-(gate.minY+gate.maxY)/2);
+                if(distance<score){best=gate;score=distance;}
+            }
+            // A one-exit map is not three aliases. No matching exit also means
+            // no fallback MoveTo(half-map), artificial walking or teleport.
+            CancelOwnedPortalWalk(player);
+            if(best==null)return false;
+            MovePoint previous=player.currentMovePoint;
+            if(!LocalTraining.FollowWaypoint(best))return false;
+            if(player.currentMovePoint!=null && !ReferenceEquals(previous,player.currentMovePoint))
+            {
+                offlinePortalWalker=player;offlinePortalWalk=player.currentMovePoint;
+                offlinePortalArrival=player.endMovePointCommand;offlinePortalMap=TileMap.mapID;
+            }
+            return true;
+        }
+
+		public static void LoadMap(int position)
+		{
+            if (LocalTraining.IsPlaying){FollowOfflineDirection(position);return;}
+			if (IsKarinMap'''))
+NRO_R39_PIN_TOUCH
