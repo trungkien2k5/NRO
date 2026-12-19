@@ -31729,3 +31729,903 @@ update("LocalTraining",
             critical = forcedCritical || (attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0,100) < attacker.cCriticalFull);'''))
 
 NRO_R41_PARTY_BOSS
+
+# R42: Confirmed 10-gem open-map challenge; preserve legacy practice and the ranked tournament.
+
+python3 - <<'NRO_R42_WALLET'
+"""R42: durable single-wallet receipts for consensual offline 10-gem duels."""
+from pathlib import Path
+G=Path("Assets/Scripts/Assembly-CSharp/Game1")
+
+def edit(name, pairs):
+    p=G/name
+    raw=p.read_bytes()
+    s=raw.decode("utf-8").replace("\r\n","\n")
+    for before,after in pairs:
+        if s.count(after)==1:continue
+        if s.count(before)!=1:raise RuntimeError((name,before[:110],s.count(before)))
+        s=s.replace(before,after,1)
+    result=s.replace("\n","\r\n" if b"\r\n" in raw else "\n").encode("utf-8")
+    if result!=raw:p.write_bytes(result)
+
+edit("OfflineEconomy.cs",[
+    ("            public NroCup.State tournament;",
+     "            public NroCup.State tournament;\n            public WagerReceipt duelWager;")
+])
+edit("LocalTraining.cs",[
+    ("                NroSaveCopy.CompletePortableBoot();",
+     "                NroSaveCopy.CompletePortableBoot();\n                economy?.RecoverWager();"),
+    ("        internal static bool CombatSavePending => combatSaves.Pending;",
+     """        internal static bool CombatSavePending => combatSaves.Pending;
+        internal static bool CanSettleWager(OfflineEconomy owner) =>
+            playing && ReferenceEquals(economy,owner) && !combatSaves.InHit &&
+            !NroSaveCopy.PortableBootStaging;"""),
+])
+edit("GameScr.cs",[
+    ("            LivingWorldActors.Tick();",
+     "            LocalTraining.AchievementWallet?.TickWagerRecovery();\n            LivingWorldActors.Tick();")
+])
+
+source='''using System;
+using UnityEngine;
+
+namespace Game1
+{
+    internal sealed partial class OfflineEconomy
+    {
+        internal const int WagerStake=10, WagerPrize=18;
+        internal enum WagerResult { Win=1, Loss=2, Refund=3 }
+
+        // One owner profile, one positive escrow, one terminal receipt. Both wallets and
+        // the receipt are fields of the same existing Game1 wallet document.
+        [Serializable] private sealed class WagerReceipt
+        {
+            public int version,map,phase,result;
+            public string token,slot,bot;
+        }
+        private const string WagerSlot="Game1";
+        private const int WagerEscrowed=1,WagerPending=2,WagerClosed=3;
+        private string liveWagerToken;
+        private bool wagerMutating,wagerStorageFault;
+        private double wagerNextRetry;
+
+        private static bool AcceptsWagerResult(int x)=>x>=(int)WagerResult.Win&&x<=(int)WagerResult.Refund;
+        private OfflineLivingWorld.CitizenSave WagerPeer(string id)
+        {
+            int index=OfflineAiSocial.Index(id);
+            if(index<0 || index>=OfflineAiBonds.Human)return null;
+            var c=LivingWorld?.ReadState(id);
+            return c!=null&&c.index==index?c:null;
+        }
+        private bool ValidWager(WagerReceipt r,out OfflineLivingWorld.CitizenSave peer)
+        {
+            peer=null;
+            return r!=null&&r.version==1&&r.slot==WagerSlot&&r.map>=0
+                &&r.token?.Length==32&&Guid.TryParseExact(r.token,"N",out Guid token)&&token!=Guid.Empty
+                &&(r.phase==WagerEscrowed&&r.result==0||
+                    (r.phase==WagerPending||r.phase==WagerClosed)&&AcceptsWagerResult(r.result))
+                &&(peer=WagerPeer(r.bot))!=null;
+        }
+        private static WagerReceipt AdvanceWager(WagerReceipt r,int phase,WagerResult result)
+        {
+            return new WagerReceipt{version=r.version,token=r.token,slot=r.slot,bot=r.bot,
+                map=r.map,phase=phase,result=(int)result};
+        }
+
+        // The first failure restores both memory and the prior wallet document. When even
+        // rollback persistence fails, wait for an acknowledged rewrite of the current wallet
+        // rather than opening another duel. Old terminal callbacks never mutate funds.
+        private bool CommitWager(WagerReceipt next,OfflineLivingWorld.CitizenSave peer,int playerGems,int botGems)
+        {
+            if(wagerMutating||wallet==null||!LocalTraining.CanSettleWager(this))return false;
+            wagerMutating=true;
+            int oldPlayer=wallet.gems,oldBot=peer?.gems??0;
+            WagerReceipt old=wallet.duelWager;
+            string previous=null;
+            bool read=false;
+            try
+            {
+                previous=NroSaveCopy.GetGameString(saveKey);
+                read=true;
+                wallet.gems=playerGems;
+                if(peer!=null)peer.gems=botGems;
+                wallet.duelWager=next;
+                Save(); // Writes the existing shared wallet key: player, AI roster and receipt.
+                PlayerPrefs.Save();
+                wagerStorageFault=false;
+                try {UpdateBalance();} catch(Exception display) {Debug.LogException(display);}
+                return true;
+            }
+            catch(Exception error)
+            {
+                wallet.gems=oldPlayer;
+                if(peer!=null)peer.gems=oldBot;
+                wallet.duelWager=old;
+                if(read)
+                {
+                    try {NroSaveCopy.SetGameString(saveKey,previous);PlayerPrefs.Save();}
+                    catch(Exception restore){wagerStorageFault=true;Debug.LogException(restore);}
+                }
+                // The existing full-wallet serializer marks simulated-world
+                // progress clean when snapshotting. Reschedule ordinary work
+                // after any failed flush as well as retrying this receipt.
+                try {LocalTraining.RequestAchievementSave();}
+                catch(Exception retry) {Debug.LogException(retry);}
+                Debug.LogException(error);
+                return false;
+            }
+            finally{wagerMutating=false;}
+        }
+
+        internal bool TryBeginWager(string aiId,int mapId,out string receipt,out string error)
+        {
+            receipt=null;
+            error="Chưa thể bắt đầu kèo đấu.";
+            if(wallet==null||wagerMutating||!LocalTraining.CanCommitAchievementReward(this)
+                ||mapId<0||mapId!=TileMap.mapID)return false;
+            if(wagerStorageFault||wallet.duelWager!=null&&wallet.duelWager.phase!=WagerClosed)
+            {
+                error="Kèo trước đang chờ lưu. Chưa trừ Ngọc Xanh.";
+                return false;
+            }
+            var peer=WagerPeer(aiId);
+            if(peer==null||peer.map!=mapId||peer.hp<=0||peer.dungeonId!=0||peer.partyRoute!=0)return false;
+            if(wallet.gems<WagerStake||peer.gems<WagerStake)
+            {
+                error="Mỗi bên cần ít nhất 10 Ngọc Xanh.";
+                return false;
+            }
+            if(wallet.gems>int.MaxValue-(WagerPrize-WagerStake)||peer.gems>int.MaxValue-(WagerPrize-WagerStake))
+            {
+                error="Ví đã đầy, chưa thể nhận thưởng kèo.";
+                return false;
+            }
+            var next=new WagerReceipt{version=1,token=Guid.NewGuid().ToString("N"),slot=WagerSlot,
+                bot=aiId,map=mapId,phase=WagerEscrowed};
+            if(!CommitWager(next,peer,wallet.gems-WagerStake,peer.gems-WagerStake))
+            {
+                error="Chưa lưu được kèo. Chưa bắt đầu trận.";
+                return false;
+            }
+            liveWagerToken=receipt=next.token;
+            error=null;
+            return true;
+        }
+
+        internal bool TrySettleWager(string receipt,string aiId,WagerResult outcome,out string error)
+        {
+            error="Kèo này đã thay đổi hoặc không còn hiệu lực.";
+            if(wallet==null||wagerMutating||!AcceptsWagerResult((int)outcome)||
+                !ReferenceEquals(LocalTraining.AchievementWallet,this))return false;
+            var current=wallet.duelWager;
+            if(!ValidWager(current,out var peer)||current.token!=receipt||current.bot!=aiId)return false;
+            if(current.phase==WagerClosed)
+            {
+                if(current.result!=(int)outcome)return false;
+                error=null;
+                return true;
+            }
+            if(NroSaveCopy.PortableBootStaging||
+                current.phase==WagerPending&&current.result!=(int)outcome)return false;
+
+            // Pin the first authentic outcome even if the immediate storage attempt fails.
+            // Any later normal Save writes this pending receipt, never the payout twice.
+            bool firstDecision=current.phase==WagerEscrowed;
+            if(firstDecision)
+                wallet.duelWager=current=AdvanceWager(current,WagerPending,outcome);
+            liveWagerToken=null;
+            wagerNextRetry=Time.realtimeSinceStartupAsDouble+1;
+            error="Kết quả đã ghi nhận, tiền thưởng đang chờ lưu.";
+            if(wagerStorageFault||!LocalTraining.CanSettleWager(this))return false;
+            int p=outcome==WagerResult.Win?WagerPrize:outcome==WagerResult.Refund?WagerStake:0;
+            int b=outcome==WagerResult.Loss?WagerPrize:outcome==WagerResult.Refund?WagerStake:0;
+            if(wallet.gems<0||peer.gems<0||wallet.gems>int.MaxValue-p||peer.gems>int.MaxValue-b)
+            {
+                if(firstDecision) CommitWager(current,null,wallet.gems,0);
+                error="Kết quả đã ghi nhận; ví cần chỗ để nhận Ngọc Xanh.";
+                return false;
+            }
+            if(!CommitWager(AdvanceWager(current,WagerClosed,outcome),peer,wallet.gems+p,peer.gems+b))
+            {
+                // A transient payout failure must not turn a known winner into a
+                // restart forfeit if the result journal can still be saved.
+                if(!wagerStorageFault&&firstDecision&&ReferenceEquals(wallet.duelWager,current))
+                    CommitWager(current,null,wallet.gems,0);
+                return false;
+            }
+            error=null;
+            return true;
+        }
+
+        // A live duel is never auto-settled by polling. An imported/reloaded *open*
+        // receipt is a forfeit; a journaled decision resumes the exact decision.
+        internal void RecoverWager()
+        {
+            if(wallet==null||!LocalTraining.CanSettleWager(this)||wagerMutating)return;
+            var r=wallet.duelWager;
+            if(r!=null&&!ValidWager(r,out _))
+            {
+                // Never infer balances/payout from malformed save metadata.
+                CommitWager(null,null,wallet.gems,0);return;
+            }
+            if(wagerStorageFault)
+            {
+                if(!CommitWager(r,null,wallet.gems,0))return;
+            }
+            if(r==null||r.phase==WagerClosed||r.token==liveWagerToken)return;
+            var result=r.phase==WagerPending?(WagerResult)r.result:WagerResult.Loss;
+            TrySettleWager(r.token,r.bot,result,out _);
+        }
+        internal void TickWagerRecovery()
+        {
+            var r=wallet?.duelWager;
+            if(!wagerStorageFault&&(r==null||r.phase==WagerClosed||r.token==liveWagerToken))return;
+            double now=Time.realtimeSinceStartupAsDouble;
+            if(now<wagerNextRetry)return;
+            wagerNextRetry=now+1;
+            RecoverWager();
+        }
+    }
+}
+'''
+out=G/"OfflineWager.cs"
+meta=out.with_suffix(".cs.meta")
+metadata="fileFormatVersion: 2\nguid: bd9ff3c5454b4ecab1ebb87b695bf36c\n"
+for p,value in ((out,source),(meta,metadata)):
+    if p.exists() and p.read_text()!=value:raise RuntimeError(f"Unexpected source already in {p}")
+    if not p.exists():p.write_text(value,encoding="utf8")
+
+NRO_R42_WALLET
+
+python3 - <<'NRO_R42_COMBAT'
+"""R42: real, no-time-limit open-map PK lease; legacy practice/ranked remain unchanged."""
+from pathlib import Path
+
+root=Path("Assets/Scripts/Assembly-CSharp/Game1")
+# The update includes adjacent edits in the same methods. Detect only
+# the fully materialized result before treating a repeated invocation as a no-op.
+if all(needle in (root/(name+".cs")).read_text(encoding="utf-8") for name,needle in (
+    ("NroCupRules","internal static NativePractice OpenLive("),
+    ("LivingWorldActors","internal static Ai20Fighter SnapshotOpenDuel("),
+    ("NroRingWorld","internal static void ClearOpenDuelApproach("),
+    ("OfflineLivingDuel","internal static bool WagerActive=>"),
+    ("LocalTraining","OfflineLivingDuel.ForfeitCurrentWager();"),
+    ("Char","if (OfflineLivingDuel.WagerActive)"))):
+    raise SystemExit(0)
+
+def update(name,*edits):
+    p=root/(name+".cs")
+    raw=p.read_bytes()
+    newline=b"\r\n" if b"\r\n" in raw else b"\n"
+    data=raw.decode("utf-8").replace("\r\n","\n")
+    for before,after in edits:
+        if data.count(after)==1: continue
+        if data.count(before)!=1:raise ValueError(f"{name} expected one anchor; got {data.count(before)}: {before[:115]!r}")
+        data=data.replace(before,after,1)
+    out=data.encode("utf-8").replace(b"\n",newline)
+    if raw!=out:p.write_bytes(out)
+
+update("NroCupRules",
+('''            readonly Match match;
+            readonly State input=new State();
+            internal int Clock{get;private set;}''',
+ '''            readonly Match match;
+            readonly State input=new State();
+            readonly bool openPk;
+            internal int Clock{get;private set;}'''),
+('''            NativePractice(Ai20Fighter a,Ai20Fighter b)
+            {
+                match=new Match{a=0,b=1,left=a,right=b,seed=Mix(Hash(b.id),Environment.TickCount,75)};
+                a.x=408;a.y=0;b.x=552;b.y=0;
+            }''',
+ '''            internal static NativePractice OpenLive(string rival,Ai20Fighter current,int now)
+            {
+                if(string.IsNullOrEmpty(rival)||rival==PlayerId||current?.id!=rival||
+                    OfflineLivingWorld.World?.CanArenaFight(rival)!=true)return null;
+                var player=Ai20Combat.Load(PlayerId,now);
+                if(player?.skills==null||current.skills==null||player.hp<=0||current.hp<=0)return null;
+                return new NativePractice(player,current,true,now);
+            }
+
+            NativePractice(Ai20Fighter a,Ai20Fighter b,bool live=false,int now=0)
+            {
+                openPk=live;Clock=now;
+                match=new Match{a=0,b=1,left=a,right=b,seed=Mix(Hash(b.id),Environment.TickCount,75),combatAt=now};
+                a.x=408;a.y=0;b.x=552;b.y=0;
+            }
+
+            internal void ObserveLivePlayer(long hp,long ki)
+            {
+                if(!openPk||Finished)return;
+                Player.hp=M.Max(0L,M.Min(Player.maxHp,hp));
+                Player.ki=M.Max(0L,M.Min(Player.maxKi,ki));
+                if(Player.hp<=0||Rival.hp<=0)Verdict(match);
+            }'''),
+('''            internal void StepWorld(int ms)
+            {
+                if(Finished||ms<=0||ms>250)return;
+                Clock=M.Min(Limit,Clock+ms);''',
+ '''            internal void StepWorld(int ms)
+            {
+                if(Finished||ms<=0||ms>250)return;
+                Clock=openPk?(int)M.Min(int.MaxValue-CombatStepMs*2L,(long)Clock+ms):M.Min(Limit,Clock+ms);'''),
+('''                if(!Finished&&Clock>=Limit)Verdict(match);
+            }
+
+            internal void Step(int ms)''',
+ '''                if(!openPk&&!Finished&&Clock>=Limit)Verdict(match);
+            }
+
+            internal void Step(int ms)'''))
+
+update("LivingWorldActors",
+('''        internal static bool LeasePractice(string id,Char ch,Ai20Fighter fighter)
+        {
+            if(!(ch is VisualActor v)||v.unit==null||fighter==null)return false;
+            var u=v.unit;
+            if(u.profile?.Id!=id||u.cup||u.departed||u.travelAt>0||u.spar!=null||u.native==null||u.native.hp<=0)return false;
+            Release(u);''',
+ '''        static bool CanLeasePractice(Unit u,string id)=>u!=null&&u.profile?.Id==id&&!u.cup&&
+            !u.departed&&u.travelAt<=0&&u.spar==null&&u.native!=null&&u.native.hp>0;
+
+        internal static bool CanLeasePractice(string id,Char ch)=>
+            ch is VisualActor v&&CanLeasePractice(v.unit,id)&&map==TileMap.mapID;
+
+        internal static Ai20Fighter SnapshotOpenDuel(string id,Char ch,int now)
+        {
+            if(!CanLeasePractice(id,ch))return null;
+            var live=((VisualActor)ch).unit.native;
+            var result=OfflineLivingWorld.World?.SnapshotActor(id,now);
+            if(result==null)return null;
+            // The projected fighter owns the exact in-map vitals and deadlines;
+            // the wallet's offscreen snapshot is only used to rebuild the kit.
+            result.hp=live.hp;result.maxHp=live.maxHp;result.baseMaxHp=live.baseMaxHp;
+            result.ki=live.ki;result.maxKi=live.maxKi;result.damage=live.damage;result.armor=live.armor;
+            result.crit=live.crit;result.criticalBonus=live.criticalBonus;result.damageCharm=live.damageCharm;
+            result.shieldUntil=live.shieldUntil;result.stunUntil=live.stunUntil;
+            result.transformUntil=live.transformUntil;result.formSkill=live.formSkill;
+            result.formHpPercent=live.formHpPercent;result.transformBonus=live.transformBonus;
+            result.invulnerableUntil=live.invulnerableUntil;result.decisionAt=live.decisionAt;
+            result.dodgeReady=live.dodgeReady;result.dodgeAt=live.dodgeAt;result.empowered=live.empowered;
+            result.comboStrike=live.comboStrike;
+            foreach(var sk in result.skills)
+            {
+                var original=live.Skill(sk.id);
+                if(original!=null)sk.readyAt=original.readyAt;
+            }
+            var egg=live.egg;
+            if(Ai20Egg.Active(live,now))
+                result.egg=new Ai20EggState{laid=egg.laid,hatch=egg.hatch,expires=egg.expires,stamp=egg.stamp,
+                    strikeAt=egg.strikeAt,damage=egg.damage,hp=egg.hp,maxHp=egg.maxHp,lastLanded=egg.lastLanded,
+                    x=egg.x,y=egg.y,face=egg.face,strikeX=egg.strikeX,strikeY=egg.strikeY};
+            return result;
+        }
+
+        internal static bool LeasePractice(string id,Char ch,Ai20Fighter fighter)
+        {
+            if(!(ch is VisualActor v)||fighter==null||!CanLeasePractice(v.unit,id))return false;
+            var u=v.unit;
+            Release(u);'''),
+('''        internal static void ReleasePractice(string id,Char ch,Ai20Fighter f)
+        {''',
+ '''        internal static void ReleasePractice(string id,Char ch,Ai20Fighter f,bool openDuel=false,int clock=0)
+        {'''),
+('''            // A private bout must never store its temporary health or skill clocks.
+            u.native=OfflineLivingWorld.World?.SnapshotActor(id,Ms(LocalTraining.Focus.Clock));SyncBody(u);''',
+ '''            // Legacy practice is isolated. A committed open-map duel instead
+            // hands the actual fighter back (timers rebase onto the field clock).
+            long now=Ms(LocalTraining.Focus.Clock);
+            u.native=OfflineLivingWorld.World?.SnapshotActor(id,now);
+            if(openDuel&&u.native!=null)
+            {
+                u.native.comboStrike=f.comboStrike;
+                if(Ai20Egg.Active(f,clock))
+                {
+                    var e=f.egg;long shift=now-clock;
+                    if(e.laid+shift>=0)
+                        u.native.egg=new Ai20EggState{laid=e.laid+shift,hatch=e.hatch+shift,expires=e.expires+shift,
+                            stamp=e.stamp+shift,strikeAt=e.strikeAt<0?-1:e.strikeAt+shift,damage=e.damage,hp=e.hp,maxHp=e.maxHp,
+                            lastLanded=e.lastLanded,x=e.x,y=e.y,face=e.face,strikeX=e.strikeX,strikeY=e.strikeY};
+                }
+            }
+            SyncBody(u);'''))
+
+update("NroRingWorld",
+('''        static void Follow(Char p,Char enemy,Skill sk){''',
+ '''        internal static void ClearOpenDuelApproach(Char player,Char rival)
+        {
+            if(pursuitPractice&&ReferenceEquals(pursuitOwner,player)&&ReferenceEquals(pursuitTarget,rival))
+                ClearApproach();
+        }
+        static void Follow(Char p,Char enemy,Skill sk){'''))
+
+update("OfflineLivingDuel",
+('''        bool suspended,skipFrame;
+        string[] prepare;''',
+ '''        bool suspended,skipFrame;
+        OfflineEconomy wagerWallet;
+        string wagerReceipt;
+        bool Wagered=>wagerWallet!=null&&!string.IsNullOrEmpty(wagerReceipt);
+        string[] prepare;'''),
+('''        internal static bool TryOpen(OfflineLivingWorld.Profile p,out string message){
+            message="Đối thủ đang bận hoặc đã rời map.";''',
+ '''        internal static bool TryOpen(OfflineLivingWorld.Profile p,out string message)=>
+            Open(p,false,out message);
+
+        internal static bool TryOpenWager(OfflineLivingWorld.Profile p,out string message)=>
+            Open(p,true,out message);
+
+        static bool Open(OfflineLivingWorld.Profile p,bool wager,out string message){
+            message="Đối thủ đang bận hoặc đã rời map.";'''),
+('''            var b=NroCup.NativePractice.Open(p.Id);
+            if(b==null||!LivingWorldActors.LeasePractice(p.Id,ch,b.Rival))return false;
+            instance.opponent=p;instance.avatar=ch;instance.local=player;instance.map=TileMap.mapID;
+            instance.countdown=CountdownMs;instance.fraction=0;instance.suspended=false;instance.skipFrame=true;''',
+ '''            int now=(int)global::System.Math.Max(0L,global::System.Math.Min(int.MaxValue-2000L,
+                (long)(LocalTraining.Focus.Clock*1000d)));
+            var b=wager?NroCup.NativePractice.OpenLive(p.Id,LivingWorldActors.SnapshotOpenDuel(p.Id,ch,now),now):
+                NroCup.NativePractice.Open(p.Id);
+            if(b==null||!LivingWorldActors.CanLeasePractice(p.Id,ch))return false;
+            OfflineEconomy wallet=null;string receipt=null;
+            if(wager)
+            {
+                wallet=LocalTraining.AchievementWallet;
+                if(wallet==null)return false;
+                if(!wallet.TryBeginWager(p.Id,TileMap.mapID,out receipt,out message))return false;
+            }
+            // No input, PK flag, or resource changes happen before the two
+            // debits commit. The same main-thread lease was verified above.
+            if(!LivingWorldActors.LeasePractice(p.Id,ch,b.Rival))
+            {
+                message="Đối thủ vừa rời trận; hoàn lại tiền cược.";
+                if(wager&&!wallet.TrySettleWager(receipt,p.Id,OfflineEconomy.WagerResult.Refund,out _))
+                    message="Đối thủ vừa rời trận; tiền cược đang chờ hoàn lại.";
+                return false;
+            }
+            instance.opponent=p;instance.avatar=ch;instance.local=player;instance.map=TileMap.mapID;
+            instance.wagerWallet=wallet;instance.wagerReceipt=receipt;
+            instance.countdown=wager?0:CountdownMs;instance.fraction=0;instance.suspended=false;instance.skipFrame=!wager;'''),
+('''        void Close(bool finish){
+            if(bout==null)return;
+            var b=bout;string id=opponent.Id;
+            if(local!=null&&ReferenceEquals(local.charFocus,avatar))local.charFocus=null;
+            LivingWorldActors.ReleasePractice(id,avatar,b.Rival);
+            bout=null;opponent=null;local=null;avatar=null;
+            if(finish){''',
+ '''        internal static void ForfeitCurrentWager()
+        {
+            var d=instance;if(!Active||!d.Wagered)return;
+            d.Close(d.bout.Finished);
+        }
+
+        void Close(bool finish){
+            if(bout==null)return;
+            var b=bout;string id=opponent.Id;
+            var wallet=wagerWallet;var receipt=wagerReceipt;bool wager=Wagered;
+            if(local!=null&&ReferenceEquals(local.charFocus,avatar))local.charFocus=null;
+            if(wager)
+            {
+                NroRingWorld.ClearOpenDuelApproach(local,avatar);
+                OfflineLivingWorld.World?.StoreActor(id,b.Rival,b.Clock);
+            }
+            LivingWorldActors.ReleasePractice(id,avatar,b.Rival,wager,b.Clock);
+            bout=null;opponent=null;local=null;avatar=null;wagerWallet=null;wagerReceipt=null;
+            if(wager)
+            {
+                bool won=finish&&b.Won,draw=finish&&b.Tie;
+                var result=draw?OfflineEconomy.WagerResult.Refund:
+                    won?OfflineEconomy.WagerResult.Win:OfflineEconomy.WagerResult.Loss;
+                bool paid=wallet.TrySettleWager(receipt,id,result,out _);
+                OfflineLivingWorld.RecordDuelResult(id,won,draw);
+                OfflineEconomy.Message(!paid?"Kết quả thách đấu đang chờ lưu.":draw?"Trận hòa. Đã hoàn "+OfflineEconomy.WagerStake+" ngọc mỗi bên.":
+                    won?"Thắng thách đấu! +"+OfflineEconomy.WagerPrize+" Ngọc Xanh.":
+                    finish?"Bạn thua trận thách đấu.":"Bạn rời trận và bị xử thua.");
+                return;
+            }
+            if(finish){'''),
+('''        void OnDestroy(){if(ReferenceEquals(instance,this)){Close(false);instance=null;}}
+        void OnApplicationPause(bool paused){suspended=paused;skipFrame=true;}''',
+ '''        void OnDestroy(){if(ReferenceEquals(instance,this)){Close(Wagered&&bout.Finished);instance=null;}}
+        void OnApplicationQuit(){if(ReferenceEquals(instance,this))ForfeitCurrentWager();}
+        void OnApplicationPause(bool paused){suspended=paused;skipFrame=true;}
+
+        void ApplyLiveVitals(bool didCast)
+        {
+            if(!Wagered)return;
+            var f=bout.Player;
+            local.cHP=global::System.Math.Max(0L,global::System.Math.Min(local.cHPFull,f.hp));
+            local.cMP=global::System.Math.Max(0L,global::System.Math.Min(local.cMPFull,f.ki));
+            if(!didCast||local.vSkill==null)return;
+            long nativeTime=mSystem.currentTimeMillis()-
+                global::System.Math.Max(0L,(long)bout.Clock-f.lastCastAt);
+            for(int i=0;i<local.vSkill.size();i++)
+                if(local.vSkill.elementAt(i) is Skill skill&&skill.template?.id==f.lastSkill)
+                    skill.lastTimeUseThisSkill=global::System.Math.Max(skill.lastTimeUseThisSkill,nativeTime);
+        }'''),
+('''        void Update(){
+            if(bout==null)return;
+            if(!InPlace()){Close(false);return;}''',
+ '''        void Update(){
+            if(bout==null)return;
+            if(Wagered&&local!=null&&ReferenceEquals(local,Char.myCharz()))
+            {
+                bout.ObserveLivePlayer(local.cHP,local.cMP);
+                if(bout.Finished){Close(true);return;}
+            }
+            if(!InPlace()){Close(false);return;}'''),
+('''            long a=bout.Player.lastCastAt,b=bout.Rival.lastCastAt;
+            LivingWorldActors.MovePractice''',
+ '''            long a=bout.Player.lastCastAt,b=bout.Rival.lastCastAt;
+            long rivalHp=bout.Rival.hp,rivalKi=bout.Rival.ki,rivalMax=bout.Rival.maxHp;
+            LivingWorldActors.MovePractice'''),
+('''            if(bout.Player.lastCastAt!=a)Impact(bout.Player,avatar);
+            if(bout.Rival.lastCastAt!=b)Impact(bout.Rival,local);''',
+ '''            bool ownCast=bout.Player.lastCastAt!=a,rivalCast=bout.Rival.lastCastAt!=b;
+            ApplyLiveVitals(ownCast);
+            if(Wagered&&(rivalCast||rivalHp!=bout.Rival.hp||rivalKi!=bout.Rival.ki||rivalMax!=bout.Rival.maxHp))
+                OfflineLivingWorld.World?.StoreActor(opponent.Id,bout.Rival,bout.Clock);
+            if(ownCast)Impact(bout.Player,avatar);
+            if(rivalCast)Impact(bout.Rival,local);'''),
+('''            int sec=(NroCup.NativePractice.Limit-b.Clock+999)/1000;
+            if(sec!=d.labelAt){d.labelAt=sec;d.label="Đấu luyện · "+d.opponent.Name+" · "+sec+"s";}''',
+ '''            int sec=d.Wagered?-2:(NroCup.NativePractice.Limit-b.Clock+999)/1000;
+            if(sec!=d.labelAt)
+            {
+                d.labelAt=sec;
+                d.label=d.Wagered?"Thách đấu · "+d.opponent.Name+" · "+OfflineEconomy.WagerStake+" ngọc mỗi bên":
+                    "Đấu luyện · "+d.opponent.Name+" · "+sec+"s";
+            }'''))
+
+update("LocalTraining",
+('''            if (currentMap != null && currentMap.id != map.id) NroCup.OnArenaDeparture();''',
+ '''            if (currentMap != null && currentMap.id != map.id)
+            {
+                OfflineLivingDuel.ForfeitCurrentWager();
+                NroCup.OnArenaDeparture();
+            }'''))
+
+update("LocalTraining",
+('''            if (!NroCup.BeforeReturnToTitle()) throw new global::System.IO.IOException("Chưa thể lưu trận Đại hội.");
+            FlushForTransferOrLifecycle();
+            playing = false;''',
+ '''            if (!NroCup.BeforeReturnToTitle()) throw new global::System.IO.IOException("Chưa thể lưu trận Đại hội.");
+            OfflineLivingDuel.ForfeitCurrentWager();
+            FlushForTransferOrLifecycle();
+            playing = false;'''))
+
+update("OfflineLivingDuel",
+('''        internal static bool Active=>instance!=null && instance.bout!=null;''',
+ '''        internal static bool Active=>instance!=null && instance.bout!=null;
+        internal static bool WagerActive=>Active&&instance.Wagered;'''),
+('''            if(player==null||player.isDie||player.cHP<=0||!LivingWorldActors.TryGetAvatar(p.ActorId,out var ch))return false;
+            int now=''',
+ '''            if(player==null||player.isDie||player.cHP<=0||!LivingWorldActors.TryGetAvatar(p.ActorId,out var ch))return false;
+            if(wager&&(player.cTypePk!=0||ch.cTypePk!=0))
+            {message="Một trong hai đã bật PK.";return false;}
+            int now='''),
+('''            // No input, PK flag, or resource changes happen before the two
+            // debits commit. The same main-thread lease was verified above.
+            if(!LivingWorldActors.LeasePractice(p.Id,ch,b.Rival))
+            {
+                message="Đối thủ vừa rời trận; hoàn lại tiền cược.";
+                if(wager&&!wallet.TrySettleWager(receipt,p.Id,OfflineEconomy.WagerResult.Refund,out _))
+                    message="Đối thủ vừa rời trận; tiền cược đang chờ hoàn lại.";
+                return false;
+            }
+            instance.opponent=p;instance.avatar=ch;instance.local=player;instance.map=TileMap.mapID;
+            instance.wagerWallet=wallet;instance.wagerReceipt=receipt;
+            instance.countdown=wager?0:CountdownMs;instance.fraction=0;instance.suspended=false;instance.skipFrame=!wager;
+            instance.labelAt=-1;instance.bout=b;
+            b.Sample(player.cx,player.cy,ch.cx,ch.cy);
+            if(instance.prepare==null)instance.prepare=new[]{"","Đấu luyện: 1","Đấu luyện: 2","Đấu luyện: 3","Đấu luyện: 4","Đấu luyện: 5"};
+            if(GameCanvas.menu!=null)GameCanvas.menu.showMenu=false;
+            if(GameCanvas.panel2!=null&&GameCanvas.panel2.isShow)GameCanvas.panel2.hide();
+            if(GameCanvas.panel!=null&&GameCanvas.panel.isShow)GameCanvas.panel.hide();
+            GameCanvas.endDlg();Main.main?.CancelInputForSaveOverlay();
+            player.mobFocus=null;player.npcFocus=null;player.itemFocus=null;player.charFocus=ch;
+            message="";return true;
+        }''',
+ '''            // Hold and initialize native UI before publishing the exact pair.
+            // If setup fails after escrow, the outcome is a refund, not a loss.
+            try
+            {
+                if(!LivingWorldActors.LeasePractice(p.Id,ch,b.Rival))
+                    return FailedSetup(wager,wallet,receipt,p.Id,out message);
+                b.Sample(player.cx,player.cy,ch.cx,ch.cy);
+                if(!wager&&instance.prepare==null)
+                    instance.prepare=new[]{"","Đấu luyện: 1","Đấu luyện: 2","Đấu luyện: 3","Đấu luyện: 4","Đấu luyện: 5"};
+                if(GameCanvas.menu!=null)GameCanvas.menu.showMenu=false;
+                if(GameCanvas.panel2!=null&&GameCanvas.panel2.isShow)GameCanvas.panel2.hide();
+                if(GameCanvas.panel!=null&&GameCanvas.panel.isShow)GameCanvas.panel.hide();
+                GameCanvas.endDlg();Main.main?.CancelInputForSaveOverlay();
+            }
+            catch(Exception error)
+            {
+                if(!wager)throw;
+                Debug.LogException(error);
+                try{LivingWorldActors.ReleasePractice(p.Id,ch,b.Rival);}
+                catch(Exception cleanup){Debug.LogException(cleanup);}
+                return FailedSetup(true,wallet,receipt,p.Id,out message);
+            }
+            instance.opponent=p;instance.avatar=ch;instance.local=player;instance.map=TileMap.mapID;
+            instance.wagerWallet=wallet;instance.wagerReceipt=receipt;
+            instance.countdown=wager?0:CountdownMs;instance.fraction=0;instance.suspended=false;instance.skipFrame=!wager;
+            instance.labelAt=-1;instance.bout=b;
+            if(wager)player.cTypePk=ch.cTypePk=3;
+            player.mobFocus=null;player.npcFocus=null;player.itemFocus=null;player.charFocus=ch;
+            message="";return true;
+        }
+
+        static bool FailedSetup(bool wager,OfflineEconomy wallet,string receipt,string id,out string message)
+        {
+            message="Đối thủ vừa rời trận.";
+            if(wager)message=wallet.TrySettleWager(receipt,id,OfflineEconomy.WagerResult.Refund,out _)?
+                "Trận chưa bắt đầu. Đã hoàn Ngọc Xanh.":"Trận chưa bắt đầu. Tiền cược đang chờ hoàn lại.";
+            return false;
+        }'''),
+('''                NroRingWorld.ClearOpenDuelApproach(local,avatar);
+                OfflineLivingWorld.World?.StoreActor(id,b.Rival,b.Clock);''',
+ '''                NroRingWorld.ClearOpenDuelApproach(local,avatar);
+                if(local!=null&&local.cTypePk==3)local.cTypePk=0;
+                if(avatar!=null&&avatar.charID==opponent.ActorId&&avatar.cTypePk==3)avatar.cTypePk=0;
+                OfflineLivingWorld.World?.StoreActor(id,b.Rival,b.Clock);'''),
+('''Close(Wagered&&bout.Finished);''','''Close(Wagered&&bout?.Finished==true);'''),
+('''            local.cHP=global::System.Math.Max(0L,global::System.Math.Min(local.cHPFull,f.hp));
+            local.cMP=global::System.Math.Max(0L,global::System.Math.Min(local.cMPFull,f.ki));''',
+ '''            long priorHp=local.cHP;
+            local.cHP=local.cHPNew=global::System.Math.Max(0L,global::System.Math.Min(local.cHPFull,f.hp));
+            local.cMP=global::System.Math.Max(0L,global::System.Math.Min(local.cMPFull,f.ki));
+            if(priorHp>0&&local.cHP==0)
+            {
+                // Native defeat flows into LocalTraining.WaitingForRevive; no
+                // separate rematch charge or custom revive is issued here.
+                local.startDie((short)local.cx,(short)local.cy);
+            }'''))
+
+update("Char",
+('''            if (OfflineLivingWorldUi.IsWorldActor(cAtt))''',
+ '''            if (OfflineLivingDuel.WagerActive)
+                return me && NroRingWorld.IsLiveOpponent(cAtt);
+            if (OfflineLivingWorldUi.IsWorldActor(cAtt))'''))
+
+update("NroCupRules",
+('''            internal void ObserveLivePlayer(long hp,long ki)
+            {
+                if(!openPk||Finished)return;
+                Player.hp=M.Max(0L,M.Min(Player.maxHp,hp));
+                Player.ki=M.Max(0L,M.Min(Player.maxKi,ki));''',
+ '''            internal void ObserveLivePlayer(long hp,long ki,long maxHp,long maxKi)
+            {
+                if(!openPk||Finished)return;
+                Player.maxHp=M.Max(1L,maxHp);Player.maxKi=M.Max(0L,maxKi);
+                Player.hp=M.Max(0L,M.Min(Player.maxHp,hp));
+                Player.ki=M.Max(0L,M.Min(Player.maxKi,ki));'''))
+
+update("OfflineLivingDuel",
+('''        OfflineEconomy wagerWallet;
+        string wagerReceipt;''',
+ '''        OfflineEconomy wagerWallet;
+        OfflineLivingWorld.Session wagerWorld;
+        string wagerReceipt;'''),
+('''            instance.wagerWallet=wallet;instance.wagerReceipt=receipt;''',
+ '''            instance.wagerWallet=wallet;instance.wagerReceipt=receipt;
+            instance.wagerWorld=wager?OfflineLivingWorld.World:null;'''),
+('''            local!=null&&ReferenceEquals(local,Char.myCharz())&&local.cHP>0&&!local.isDie&&
+            LivingWorldActors.HoldsPractice''',
+ '''            local!=null&&ReferenceEquals(local,Char.myCharz())&&local.cHP>0&&!local.isDie&&
+            (!Wagered||ReferenceEquals(wagerWallet,LocalTraining.AchievementWallet)&&ReferenceEquals(wagerWorld,OfflineLivingWorld.World))&&
+            LivingWorldActors.HoldsPractice'''),
+('''            var wallet=wagerWallet;var receipt=wagerReceipt;bool wager=Wagered;''',
+ '''            var wallet=wagerWallet;var world=wagerWorld;var receipt=wagerReceipt;bool wager=Wagered;
+            bool won=finish&&b.Won,draw=finish&&b.Tie;
+            var result=draw?OfflineEconomy.WagerResult.Refund:
+                won?OfflineEconomy.WagerResult.Win:OfflineEconomy.WagerResult.Loss;'''),
+('''                OfflineLivingWorld.World?.StoreActor(id,b.Rival,b.Clock);
+            }
+            LivingWorldActors.ReleasePractice(id,avatar,b.Rival,wager,b.Clock);
+            bout=null;opponent=null;local=null;avatar=null;wagerWallet=null;wagerReceipt=null;
+            if(wager)
+            {
+                bool won=finish&&b.Won,draw=finish&&b.Tie;
+                var result=draw?OfflineEconomy.WagerResult.Refund:
+                    won?OfflineEconomy.WagerResult.Win:OfflineEconomy.WagerResult.Loss;
+                bool paid=wallet.TrySettleWager(receipt,id,result,out _);''',
+ '''                // Projection failures cannot change the already-known outcome.
+                // Never store a departing bot into a newly loaded wallet.
+                try
+                {
+                    if(ReferenceEquals(wallet,LocalTraining.AchievementWallet)&&ReferenceEquals(world,OfflineLivingWorld.World))
+                        world?.StoreActor(id,b.Rival,b.Clock);
+                }
+                catch(Exception error){Debug.LogException(error);}
+            }
+            try{LivingWorldActors.ReleasePractice(id,avatar,b.Rival,wager,b.Clock);}
+            catch(Exception error) when(wager){Debug.LogException(error);}
+            bout=null;opponent=null;local=null;avatar=null;wagerWallet=null;wagerReceipt=null;wagerWorld=null;
+            if(wager)
+            {
+                bool paid=wallet.TrySettleWager(receipt,id,result,out _);'''),
+('''                bout.ObserveLivePlayer(local.cHP,local.cMP);''',
+ '''                bout.ObserveLivePlayer(local.cHP,local.cMP,local.cHPFull,local.cMPFull);'''),
+('''                OfflineLivingWorld.World?.StoreActor(opponent.Id,bout.Rival,bout.Clock);''',
+ '''                wagerWorld?.StoreActor(opponent.Id,bout.Rival,bout.Clock);'''))
+
+update("OfflineLivingDuel",
+('''            OfflineEconomy wallet=null;string receipt=null;
+            if(wager)
+            {
+                wallet=LocalTraining.AchievementWallet;
+                if(wallet==null)return false;
+                if(!wallet.TryBeginWager(p.Id,TileMap.mapID,out receipt,out message))return false;
+            }
+            // Hold and initialize native UI before publishing the exact pair.
+            // If setup fails after escrow, the outcome is a refund, not a loss.
+            try
+            {
+                if(!LivingWorldActors.LeasePractice(p.Id,ch,b.Rival))
+                    return FailedSetup(wager,wallet,receipt,p.Id,out message);''',
+ '''            OfflineEconomy wallet=wager?LocalTraining.AchievementWallet:null;
+            OfflineLivingWorld.Session world=wager?OfflineLivingWorld.World:null;
+            string receipt=null;
+            if(wager&&(wallet==null||world==null))return false;
+            // Complete all fallible lease/UI setup before making any debit
+            // durable. Only in-memory publication follows a successful commit.
+            try
+            {
+                if(!LivingWorldActors.LeasePractice(p.Id,ch,b.Rival))return false;'''),
+('''                try{LivingWorldActors.ReleasePractice(p.Id,ch,b.Rival);}
+                catch(Exception cleanup){Debug.LogException(cleanup);}
+                return FailedSetup(true,wallet,receipt,p.Id,out message);
+            }
+            instance.opponent=p;''',
+ '''                ReleaseUnfunded(p.Id,ch,b.Rival);
+                message="Trận chưa bắt đầu. Chưa trừ Ngọc Xanh.";return false;
+            }
+            if(wager)
+            {
+                try
+                {
+                    if(!wallet.TryBeginWager(p.Id,TileMap.mapID,out receipt,out message))
+                    {ReleaseUnfunded(p.Id,ch,b.Rival);return false;}
+                }
+                catch(Exception error)
+                {
+                    Debug.LogException(error);
+                    ReleaseUnfunded(p.Id,ch,b.Rival);
+                    message="Chưa lưu được kèo.";return false;
+                }
+            }
+            instance.opponent=p;'''),
+('''            instance.wagerWorld=wager?OfflineLivingWorld.World:null;''',
+ '''            instance.wagerWorld=world;'''),
+('''        static bool FailedSetup(bool wager,OfflineEconomy wallet,string receipt,string id,out string message)
+        {
+            message="Đối thủ vừa rời trận.";
+            if(wager)message=wallet.TrySettleWager(receipt,id,OfflineEconomy.WagerResult.Refund,out _)?
+                "Trận chưa bắt đầu. Đã hoàn Ngọc Xanh.":"Trận chưa bắt đầu. Tiền cược đang chờ hoàn lại.";
+            return false;
+        }''',
+ '''        static void ReleaseUnfunded(string id,Char avatar,Ai20Fighter rival)
+        {
+            try{LivingWorldActors.ReleasePractice(id,avatar,rival);}
+            catch(Exception cleanup){Debug.LogException(cleanup);}
+        }'''))
+
+update("OfflineLivingDuel",
+('''        bool Wagered=>wagerWallet!=null&&!string.IsNullOrEmpty(wagerReceipt);
+        string[] prepare;''',
+ '''        bool Wagered=>wagerWallet!=null&&!string.IsNullOrEmpty(wagerReceipt);
+        bool OwnsWagerContext()=>ReferenceEquals(wagerWallet,LocalTraining.AchievementWallet)&&
+            ReferenceEquals(wagerWorld,OfflineLivingWorld.World);
+        string[] prepare;'''),
+('''            (!Wagered||ReferenceEquals(wagerWallet,LocalTraining.AchievementWallet)&&ReferenceEquals(wagerWorld,OfflineLivingWorld.World))&&''',
+ '''            (!Wagered||OwnsWagerContext())&&'''),
+('''            var wallet=wagerWallet;var world=wagerWorld;var receipt=wagerReceipt;bool wager=Wagered;
+            bool won=finish&&b.Won,draw=finish&&b.Tie;''',
+ '''            var wallet=wagerWallet;var world=wagerWorld;var receipt=wagerReceipt;bool wager=Wagered;
+            bool sameWagerWorld=wager&&OwnsWagerContext();
+            bool won=finish&&b.Won,draw=finish&&b.Tie;'''),
+('''                    if(ReferenceEquals(wallet,LocalTraining.AchievementWallet)&&ReferenceEquals(world,OfflineLivingWorld.World))
+                        world?.StoreActor(id,b.Rival,b.Clock);''',
+ '''                    if(sameWagerWorld)world?.StoreActor(id,b.Rival,b.Clock);'''),
+('''                bool paid=wallet.TrySettleWager(receipt,id,result,out _);
+                OfflineLivingWorld.RecordDuelResult(id,won,draw);''',
+ '''                if(!sameWagerWorld){OfflineLivingWorld.CancelPractice(id);return;}
+                bool paid=wallet.TrySettleWager(receipt,id,result,out _);
+                OfflineLivingWorld.RecordDuelResult(id,won,draw);'''),
+('''        void Update(){
+            if(bout==null)return;
+            if(Wagered&&local!=null&&ReferenceEquals(local,Char.myCharz()))''',
+ '''        void Update(){
+            if(bout==null)return;
+            if(Wagered&&!OwnsWagerContext()){Close(false);return;}
+            if(Wagered&&local!=null&&ReferenceEquals(local,Char.myCharz()))'''))
+
+NRO_R42_COMBAT
+
+python3 - <<'NRO_R42_CONFIRMATION'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1]) if len(sys.argv)>1 else Path('.')
+src=root/'Assets/Scripts/Assembly-CSharp/Game1'
+def edits(file,*pairs):
+ p=src/(file+'.cs');raw=p.read_bytes(); newline=b'\r\n' if b'\r\n' in raw else b'\n'
+ s=raw.decode('utf8').replace('\r\n','\n')
+ for a,b in pairs:
+  if s.count(b)==1: continue
+  if s.count(a)!=1: raise RuntimeError((file,a[:170],s.count(a)))
+  s=s.replace(a,b,1)
+ out=s.encode('utf8').replace(b'\n',newline)
+ if raw!=out:p.write_bytes(out)
+edits('OfflineAiInteraction',
+ ('''            // This deliberate challenge enters the live countdown if the selected AI accepts.
+            if(command=="duel"){Invoke(target,command);return;}''',
+  '''            if(command=="duel"){ConfirmChallenge(target,p.Name);return;}'''),
+ ('''        private static void Invoke(Target target,string command)
+        {''',
+  '''        // A wager is authorized only by this native one-shot quote, never by
+        // opening a roster, choosing an AI, typing a chat preset, or inviting it.
+        private static void ConfirmChallenge(Target target,string name)
+        {
+            Char owner=Char.myCharz();
+            var wallet=LocalTraining.AchievementWallet;
+            if(owner==null||owner.cHP<=0||wallet==null){
+                OfflineEconomy.Message("Chưa thể mở lời thách đấu.");return;
+            }
+            int map=TileMap.mapID;
+            int actor=target.Body.charID;
+            Hold(target);
+            Command yes=null;
+            yes=new Command("Xác nhận",()=>{
+                if(GameCanvas.currentDialog?.left!=yes)return;
+                bool stillHeld=holdConfirm==yes;
+                holdConfirm=null;GameCanvas.endDlg();
+                if(!stillHeld||!ReferenceEquals(owner,Char.myCharz())||!ReferenceEquals(wallet,LocalTraining.AchievementWallet)||
+                   map!=TileMap.mapID||Char.ischangingMap||target.Body.charID!=actor){
+                    OfflineEconomy.Message("Lời thách đấu đã hết hiệu lực. Không trừ ngọc.");return;
+                }
+                if(!ReadyForAction(target,out var current))return;
+                OfflineAiSocial.TryConfirmedChallenge(current.Id,out string result);
+                if(!string.IsNullOrEmpty(result))OfflineEconomy.Message(result);
+            });
+            holdConfirm=yes;
+            GameCanvas.startYesNoDlg("Thách đấu "+name+Environment.NewLine+"Mỗi bên cược "+OfflineEconomy.WagerStake+
+                " ngọc xanh. Người thắng nhận "+OfflineEconomy.WagerPrize+
+                " ngọc."+Environment.NewLine+"Rời map hay thoát game khi đang đấu sẽ xử thua.",
+                yes,new Command("Hủy",()=>{
+                    if(GameCanvas.currentDialog?.left!=yes)return;
+                    if(holdConfirm==yes)holdConfirm=null;
+                    GameCanvas.endDlg();
+                }));
+        }
+
+        private static void Invoke(Target target,string command)
+        {'''))
+edits('OfflineAiSocial',
+ ('''        internal static bool TryAction(string id,string action,out string text){
+            var w=W;''',
+  '''        internal static bool TryAction(string id,string action,out string text)
+            =>ActionCore(id,action,false,out text);
+        internal static bool TryConfirmedChallenge(string id,out string text)
+            =>ActionCore(id,"duel",true,out text);
+        static bool ActionCore(string id,string action,bool confirmedWager,out string text){
+            var w=W;'''),
+ ('''            if(action=="duel")return OfflineLivingWorld.TryInviteDuel(id,out text);''',
+  '''            if(action=="duel")return confirmedWager?OfflineLivingWorld.TryInviteWager(id,out text):
+                OfflineLivingWorld.TryInviteDuel(id,out text);'''))
+edits('OfflineLivingWorld',
+ ('''        internal static void CancelPractice(string id){''',
+  '''        internal static bool TryInviteWager(string id,out string message)
+        {
+            var profile=ProfileFor(id);
+            if(profile==null||!Present(id)||!LocalTraining.CanOpenSaveOverlay()){
+                message="Hãy gặp người chơi AI ở nơi an toàn, ngoài giao chiến.";return false;
+            }
+            if(!OfflineLivingDuel.TryOpenWager(profile,out message))return false;
+            duelCandidate=id;
+            return true;
+        }
+
+        internal static void CancelPractice(string id){'''))
+
+NRO_R42_CONFIRMATION
