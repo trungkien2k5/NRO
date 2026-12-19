@@ -34814,3 +34814,95 @@ update('LivingWorldActors', [
             else if(u.cup&&NroRingVfx.OwnsRankedStrike(f,f.lastSkill))NroRingVfx.PaintRankedRecovery(g,a,f,now);''')
 ])
 NRO_R47_ARENA
+
+# R48: Original bind effect 32, bot-only and driven by the actual bound target.
+python3 - "$nro_stability_dir" <<'NRO_R48_BIND_WEB'
+from pathlib import Path
+from hashlib import sha256
+from json import loads
+import struct, sys
+
+publisher=Path(sys.argv[1])
+here=Path('.') if len(sys.argv)<3 else Path(sys.argv[2])
+base=here/'Assets/Scripts/Assembly-CSharp/Game1'
+resource=here/'Assets/Resources/NativeBindWeb'
+expected={
+    'Web32.json':'9b00226087bd0111fec5ce548556adc7e9960b352bd2a69864f102dac2ec966d',
+    'Web32-x1.png':'700a41719d1d9afcd98b6b9d2e8341b6e162f05835b57bc65c3ebca286fd6fbe',
+    'Web32-x2.png':'67076d6d772ff63a2bbbcbed31f04b9141d8c47c7fd8422b4c32663fbbf10d02',
+    'Web32-x3.png':'4bd47501630a35c0f199a8dbd88fe0b23d3f7691954817f6d9063e935dfa1ade',
+    'Web32-x4.png':'d167d963c76cda40e9473d1997a769a6c1f9d894a116214453e1a9c025bac878',
+}
+def load(name):
+    p=publisher/('NRO-Bind-'+name)
+    data=p.read_bytes()
+    if sha256(data).hexdigest()!=expected[name]:raise ValueError(f'Unexpected native art {name}')
+    return data
+
+xml=loads(load('Web32.json'))
+assert xml['id']==32 and xml['type']==0 and xml['animations']==[0,1,2,3]
+parts={s['id']:s for s in xml['sprites']}
+cuts=[]
+for i in xml['animations']:
+    frame=xml['frames'][i]
+    assert len(frame)==1
+    off=frame[0]; s=parts[off['sprite_id']]
+    assert 0<=s['x']<=64-s['w'] and 0<=s['y']<=56-s['h']
+    cuts.append('new Cut(%d,%d,%d,%d,%d,%d)'%(s['x'],s['y'],s['w'],s['h'],off['dx'],off['dy']))
+
+writes={}
+def add(p,data):
+    if p.exists():
+        if p.read_bytes()!=data:raise ValueError(f'Conflicting bind resource {p.name}')
+    else:
+        writes[p]=data
+for z in range(1,5):
+    png=load(f'Web32-x{z}.png')
+    assert png[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack_from('>II',png,16)==(64*z,56*z)
+    name=resource/f'Web32-x{z}.bytes'
+    add(name,png)
+    add(name.with_suffix('.bytes.meta'),f'fileFormatVersion: 2\nguid: 09c4f5055adb460d81d047126da2797{z}\nTextScriptImporter:\n  externalObjects: {{}}\n  userData:\n  assetBundleName:\n  assetBundleVariant:\n'.encode())
+add(resource.with_suffix('.meta'),b'fileFormatVersion: 2\nguid: cb0b8a941ab14cf1b13841f7e87f9d53\nfolderAsset: yes\nDefaultImporter:\n  externalObjects: {}\n  userData:\n  assetBundleName:\n  assetBundleVariant:\n')
+template='using UnityEngine;\n\nnamespace Game1\n{\n    // Original NRO effect #32, sampled exactly where the native Effect emitter\n    // used target feet +24. No Effect allocated or registered in the game loop.\n    internal static class NroNativeBindWeb\n    {\n        private static readonly Image[] Atlases = new Image[5];\n        private static readonly bool[] Attempted = new bool[5];\n        private static readonly string[] Names =\n        {\n            null, "NativeBindWeb/Web32-x1", "NativeBindWeb/Web32-x2",\n            "NativeBindWeb/Web32-x3", "NativeBindWeb/Web32-x4"\n        };\n\n        private struct Cut\n        {\n            internal readonly int X, Y, W, H, Dx, Dy;\n            internal Cut(int x, int y, int w, int h, int dx, int dy)\n            { X=x; Y=y; W=w; H=h; Dx=dx; Dy=dy; }\n        }\n        // Transcribed by the installer directly from the verified original JSON.\n        private static readonly Cut[] Frames = { __CUTS__ };\n\n        internal static int FrameIndex(int tick)\n        {\n            // The native client scheduled its emitter every five game ticks.\n            // Draw one current frame only; do not overlap repeated Effect objects.\n            int step=(tick&int.MaxValue)%5;\n            return step<Frames.Length?step:Frames.Length-1;\n        }\n\n        private static Image Atlas(int zoom)\n        {\n            if (zoom < 1 || zoom >= Atlases.Length) return null;\n            if (!Attempted[zoom])\n            {\n                Attempted[zoom]=true;\n                var png=Resources.Load<TextAsset>(Names[zoom]);\n                if (png!=null)\n                {\n                    var a=Image.createImage(png.bytes);\n                    if(a!=null && a.texture!=null && a.w==64*zoom && a.h==56*zoom)\n                        Atlases[zoom]=a;\n                    else if(a?.texture!=null)\n                        Object.Destroy(a.texture);\n                }\n            }\n            return Atlases[zoom];\n        }\n\n        internal static void Paint(mGraphics g,int targetX,int targetFeet)\n        {\n            if (g==null || ModFunc.GiamDungLuong || Event.current==null ||\n                Event.current.type!=EventType.Repaint) return;\n            int x=targetX+g.getTranslateX(), y=targetFeet+g.getTranslateY();\n            if (x < -34 || x > GameCanvas.w + 34 || y < -46 || y > GameCanvas.h + 26) return;\n            var image=Atlas(mGraphics.zoomLevel);\n            if(image==null)return;\n            var frame=Frames[FrameIndex(GameCanvas.gameTick)];\n            g.drawRegion(image,frame.X,frame.Y,frame.W,frame.H,0,\n                targetX+frame.Dx,targetFeet+24+frame.Dy,0);\n        }\n    }\n}\n'
+assert template.count('__CUTS__')==1
+source=template.replace('__CUTS__',', '.join(cuts),1).encode()
+code=base/'NroNativeBindWeb.cs'
+add(code,source)
+add(code.with_suffix('.cs.meta'),b'fileFormatVersion: 2\nguid: 9716502bd834400797f3c92f0333a360\n')
+
+def change(name,*edits):
+    p=base/(name+'.cs'); raw=p.read_bytes()
+    nl=b'\r\n' if b'\r\n' in raw else b'\n'
+    s=raw.decode('utf8').replace('\r\n','\n')
+    for old,new in edits:
+        if s.count(new)==1:continue
+        if s.count(old)!=1:raise ValueError((name,old[:115],s.count(old)))
+        s=s.replace(old,new,1)
+    changed=s.encode().replace(b'\n',nl)
+    if changed!=raw:writes[p]=changed
+
+change('NroFactionVisual',
+('''            int tx,int ty,bool targetHeld)''','''            int tx,int ty,int targetFeet,bool targetHeld)'''),
+('''                    g.drawLine(x,feet-17,tx,ty);''','''                    g.drawLine(x,feet-17,tx,ty);
+                    NroNativeBindWeb.Paint(g,tx,targetFeet);'''))
+
+change('NroRingVfx',
+('''            NroFactionVisual.PaintChannel(g,a,clock,ax,ay,bx,by-17,b.boundUntil>clock);
+            NroFactionVisual.PaintChannel(g,b,clock,bx,by,ax,ay-17,a.boundUntil>clock);''',
+'''            NroFactionVisual.PaintChannel(g,a,clock,ax,ay,bx,by-17,by,b.boundUntil>clock);
+            NroFactionVisual.PaintChannel(g,b,clock,bx,by,ax,ay-17,ay,a.boundUntil>clock);'''))
+
+change('LivingWorldActors',
+('''                int bx=mob?.x??a.cx, by=mob!=null?mob.y-17:a.cy-17;''',
+'''                int targetFeet=mob?.y??a.cy;
+                int bx=mob?.x??a.cx, by=targetFeet-17;'''),
+('''                        bx=v.sprite.cx;by=v.sprite.cy-18;linked=v.spar.boundUntil>now&&v.spar.hp>0;break;''',
+'''                        bx=v.sprite.cx;targetFeet=v.sprite.cy;by=targetFeet-18;
+                        linked=v.spar.boundUntil>now&&v.spar.hp>0;break;'''),
+('''                NroFactionVisual.PaintChannel(g,f,now,a.cx,a.cy,bx,by,linked);''',
+'''                NroFactionVisual.PaintChannel(g,f,now,a.cx,a.cy,bx,by,targetFeet,linked);'''))
+
+for p,data in writes.items():
+    p.parent.mkdir(parents=True,exist_ok=True)
+    p.write_bytes(data)
+NRO_R48_BIND_WEB
