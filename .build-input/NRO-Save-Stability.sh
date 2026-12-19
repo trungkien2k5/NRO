@@ -34188,3 +34188,277 @@ for filename, data in additions.items():
     if not path.exists():
         path.write_bytes(data)
 NRO_R45_VOICE
+
+# R46: Boss warnings remain visible and dodges match the shown hit zones.
+python3 - <<'NRO_R46_BOSS_DODGE'
+#!/usr/bin/env python3
+"""Improve authored offline boss attack telegraphs without editing damage/save rules."""
+from pathlib import Path
+from sys import argv
+
+root=Path(argv[1]) if len(argv)>1 else Path('.')
+p=root/'Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs'
+raw=p.read_bytes()
+nl=b'\r\n' if b'\r\n' in raw else b'\n'
+s=raw.decode('utf-8').replace('\r\n','\n')
+def edit(a,b):
+    global s
+    if s.count(b)==1:return
+    if s.count(a)!=1:raise SystemExit(f'{p.name}: wrong anchor {a[:100]!r} ({s.count(a)})')
+    s=s.replace(a,b,1)
+
+edit('''            internal int normalBossSkill; // 0 = existing special, 1 = Kame, 2 = Atomic.''',
+'''            internal int normalBossSkill; // 0 = existing special, 1 = Kame, 2 = Atomic.
+            // Runtime only. The shown zone and casting direction are locked when
+            // the boss commits, even if its target crosses underneath afterwards.
+            internal int warningFacing;
+            internal bool warningObscured;''')
+
+edit('''        private static void BeginWarning(Actor actor, Char target, float now)''',
+'''        private static bool IsRealBossWarning(Actor a) => a.mob.isBoss && a.boss?.key != "ARU_TRAINER";
+
+        private static void StartWarningClock(Actor a, int facing, float normal, float real, float now)
+        {
+            a.warningFacing = facing;
+            bool realBoss = IsRealBossWarning(a);
+            if (realBoss) a.mob.dir = facing;
+            a.warningObscured = false;
+            a.warningDuration = realBoss ? real : normal;
+            a.warningUntil = now + a.warningDuration;
+        }
+
+        private static void BeginWarning(Actor actor, Char target, float now)''')
+
+edit('''            actor.warningDuration = key == "DR_LYCHEE" ? 0.95f : 0.9f + (seed % 5) * 0.06f;
+            actor.warningUntil = now + actor.warningDuration;''',
+'''            float lead = key == "DR_LYCHEE" ? 0.95f : 0.9f + (seed % 5) * 0.06f;
+            StartWarningClock(actor, side, lead, lead + .35f, now);''')
+
+edit('''            actor.warningDuration = beam ? .68f : .78f;
+            actor.warningUntil = now + actor.warningDuration;''',
+'''            StartWarningClock(actor, side, beam ? .68f : .78f, beam ? 1.05f : 1.20f, now);''')
+
+# Stop concealed hits. A boss interrupted directly by the sword keeps its
+# old cancellation; other genuine bosses get the same visible windup again
+# once the short blackout (which locks actual player input) has ended.
+edit('''                || (actor.normalBossSkill != 0 && (mob.sleepEff || mob.isMafuba || LocalTraining.TeleportSwordCasting)))''',
+'''                || (actor.normalBossSkill != 0 && (mob.sleepEff || mob.isMafuba ||
+                    (!IsRealBossWarning(actor) && LocalTraining.TeleportSwordCasting))))''')
+edit('''            if(mob.isBoss) LivingWorldActors.ReactToWarning(mob,actor.warningArea,
+                actor.warningUntil-actor.warningDuration,actor.warningUntil,now);''',
+'''            if (IsRealBossWarning(actor) && LocalTraining.TeleportSwordCasting)
+            {
+                actor.warningObscured = true;
+                return;
+            }
+            if (actor.warningObscured)
+            {
+                actor.warningObscured = false;
+                actor.warningUntil = now + actor.warningDuration;
+            }
+            if(mob.isBoss) LivingWorldActors.ReactToWarning(mob,actor.warningArea,
+                actor.warningUntil-actor.warningDuration,actor.warningUntil,now);''')
+
+edit('''            if (mob is LocalSpriteMob sprite) sprite.Attack(other.cHP > 0 ? other : player);''',
+'''            if (mob is LocalSpriteMob sprite)
+            {
+                if (IsRealBossWarning(actor)) sprite.AttackFacing(actor.warningFacing);
+                else sprite.Attack(other.cHP > 0 ? other : player);
+            }''')
+
+edit('''                if (mob.isBoss && now >= actor.nextSpecial && CanStartSpecial(actor, target))''',
+'''                if (mob.isBoss && now >= actor.nextSpecial &&
+                    (!IsRealBossWarning(actor) || !LocalTraining.TeleportSwordCasting) && CanStartSpecial(actor, target))''')
+
+edit('''                if (a.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(a.mob)
+                    || (a.warningUntil <= 0 && now - a.blastTime >= .54f)) continue;''',
+'''                if (a.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(a.mob) ||
+                    (a.warningUntil > 0 && IsRealBossWarning(a) &&
+                        (a.warningObscured || LocalTraining.TeleportSwordCasting))
+                    || (a.warningUntil <= 0 && now - a.blastTime >= .54f)) continue;''')
+
+edit('''                    float beamSide = z.x >= a.mob.x ? 1f : -1f;
+                    var end = new Vector2(beamSide > 0 ? bounds.xMax : bounds.xMin, source.y);
+                    ImperialSwordVisual.Plasma(source, end, age, .37f, false, mGraphics.zoomLevel, now);''',
+'''                    float beamSide = a.warningFacing > 0 ? 1f : -1f;
+                    var end = new Vector2(beamSide > 0 ? bounds.xMax : bounds.xMin, source.y);
+                    // Lengthen only charging art; the outgoing beam keeps the
+                    // original flash cadence and never determines damage.
+                    float artAge = charging && IsRealBossWarning(a) ? age * (.37f / a.warningDuration) : age;
+                    ImperialSwordVisual.Plasma(source, end, artAge, .37f, false, mGraphics.zoomLevel, now);''')
+edit('''                if (a.normalBossSkill == 2)
+                {
+                    ImperialSwordVisual.Plasma(source, target, age, .4f, false, mGraphics.zoomLevel, now);''',
+'''                if (a.normalBossSkill == 2)
+                {
+                    float artAge = charging && IsRealBossWarning(a) ? age * (.4f / a.warningDuration) : age;
+                    ImperialSwordVisual.Plasma(source, target, artAge, .4f, false, mGraphics.zoomLevel, now);''')
+
+edit('''            foreach (Actor actor in actors)
+            {
+                if (actor.warningUntil <= now || actor.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(actor.mob)) continue;
+                RectInt zone = actor.warningArea;
+                float progress = Mathf.Clamp01(1f - (actor.warningUntil - now) / actor.warningDuration);
+                graphics.setColor(0xCB2543, 0.09f + progress * 0.13f);
+                graphics.fillRect(zone.x, zone.y, zone.width, zone.height);
+                graphics.setColor(0xFB6575);
+                graphics.drawRect(zone.x, zone.y, zone.width - 1, zone.height - 1);
+                graphics.setColor(0xFFE0BA);
+                graphics.fillRect(zone.x + 1, zone.yMax - 3, Mathf.RoundToInt((zone.width - 2) * progress), 2);
+                mFont.tahoma_7b_white.drawString(graphics, actor.warningName,
+                    zone.x + zone.width / 2, zone.y - 13, mFont.CENTER, mFont.tahoma_7b_dark);
+            }''',
+'''            var player = Char.myCharz();
+            int left = -graphics.getTranslateX(), top = -graphics.getTranslateY();
+            warningCue = null;
+            foreach (Actor actor in actors)
+            {
+                if (actor.warningUntil <= now || actor.mob.hp <= 0 || LocalTraining.TeleportSwordLocks(actor.mob)) continue;
+                bool real = IsRealBossWarning(actor);
+                if (real && (actor.warningObscured || LocalTraining.TeleportSwordCasting)) continue;
+                RectInt zone = actor.warningArea;
+                float progress = Mathf.Clamp01(1f - (actor.warningUntil - now) / actor.warningDuration);
+                if (real && player != null && player.cHP > 0 && actor.target != null &&
+                    (ReferenceEquals(actor.target, player) ||
+                        (actor.normalBossSkill == 0 && !LivingWorldActors.IsActor(actor.target))) &&
+                    zone.Contains(new Vector2Int(player.cx, player.cy)) &&
+                    (warningCue == null || actor.warningUntil < warningCue.warningUntil))
+                    warningCue = actor;
+                if (real && (zone.xMax < left || zone.x > left + GameCanvas.w ||
+                    zone.yMax < top || zone.y > top + GameCanvas.h)) continue;
+                graphics.setColor(real ? 0xD6382C : 0xCB2543, (real ? .18f : .09f) + progress * .13f);
+                graphics.fillRect(zone.x, zone.y, zone.width, zone.height);
+                graphics.setColor(real && progress < .72f ? 0xFFBC5B : 0xFB6575);
+                graphics.drawRect(zone.x, zone.y, zone.width - 1, zone.height - 1);
+                if (real)
+                {
+                    graphics.drawRect(zone.x + 1, zone.y + 1, zone.width - 3, zone.height - 3);
+                    graphics.setColor(0x452429, .92f);
+                    graphics.fillRect(zone.x + 2, zone.yMax - 6, zone.width - 4, 4);
+                }
+                graphics.setColor(0xFFE0BA);
+                graphics.fillRect(zone.x + (real ? 2 : 1), zone.yMax - (real ? 6 : 3),
+                    Mathf.RoundToInt((zone.width - (real ? 4 : 2)) * progress), real ? 4 : 2);
+                int textX = zone.x + zone.width / 2;
+                int textY = zone.y - 13;
+                if (real && GameCanvas.w >= 116)
+                {
+                    textX = Mathf.Clamp(textX, left + 58, left + GameCanvas.w - 58);
+                    textY = Mathf.Max(top + 17, textY);
+                }
+                mFont.tahoma_7b_white.drawString(graphics, actor.warningName,
+                    textX, textY, mFont.CENTER, mFont.tahoma_7b_dark);
+            }
+        }
+
+        private Actor warningCue;
+        internal void PaintBossDodgeCue(mGraphics graphics)
+        {
+            // Render the one real imminent danger on the normal HUD layer, above
+            // large effects. The world pass has just tested exact foot overlap.
+            var immediate = warningCue;
+            float now = LocalTraining.Focus.Clock;
+            if (immediate != null && immediate.warningUntil > now && GameCanvas.w >= 118)
+            {
+                int center = GameCanvas.w / 2, y = 25;
+                float remain = Mathf.Clamp01((immediate.warningUntil - now) / immediate.warningDuration);
+                bool dodgeNow = immediate.warningUntil - now <= OfflineDodge.WarnedBossPerfectWindow;
+                graphics.setColor(0x30171D, .92f);
+                graphics.fillRect(center - 41, y, 82, 17);
+                graphics.setColor(dodgeNow ? 0xFF6254 : 0xFFB85B);
+                graphics.drawRect(center - 41, y, 81, 16);
+                graphics.fillRect(center - 39, y + 14, Mathf.RoundToInt(78 * remain), 2);
+                mFont.tahoma_7b_white.drawString(graphics, dodgeNow ? "NÉ!" : "NGUY HIỂM", center, y + 2,
+                    mFont.CENTER, mFont.tahoma_7b_dark);
+            }''')
+
+edit('''        internal void Attack(Char target)
+        {
+            dir = target.cx >= x ? 1 : -1;
+            poseUntil = GameCanvas.gameTick + 8;
+        }''',
+'''        internal void Attack(Char target) => AttackFacing(target.cx >= x ? 1 : -1);
+
+        internal void AttackFacing(int facing)
+        {
+            dir = facing;
+            poseUntil = GameCanvas.gameTick + 8;
+        }''')
+
+edit('''LocalTraining.TryPerfectBossDodge(player, impactAt, area, null, mob)''',
+     '''LocalTraining.TryPerfectBossDodge(player, impactAt, area, null, mob, IsRealBossWarning(actor))''')
+edit('''LocalTraining.TryPerfectBossDodge(player, impactAt, area, actor.plasma ? (int?)mob.x : null, mob)''',
+     '''LocalTraining.TryPerfectBossDodge(player, impactAt, area, actor.plasma ? (int?)mob.x : null, mob,
+                IsRealBossWarning(actor))''')
+
+world_path, world_raw, world_nl, world_updated = p, raw, nl, s
+
+def load(name):
+    global p, raw, nl, s
+    p=root/'Assets/Scripts/Assembly-CSharp/Game1'/name
+    raw=p.read_bytes()
+    nl=b'\r\n' if b'\r\n' in raw else b'\n'
+    s=raw.decode('utf-8').replace('\r\n','\n')
+
+load('LocalTraining.cs')
+edit('''internal static bool TryPerfectBossDodge(Char player, float impactAt, RectInt area, int? projectileX, Mob source)''',
+     '''internal static bool TryPerfectBossDodge(Char player, float impactAt, RectInt area, int? projectileX, Mob source, bool warnedBoss)''')
+edit('''&& dodge.TryPerfect(player, impactAt, area, projectileX, actors.BossKey(source));''',
+     '''&& dodge.TryPerfect(player, impactAt, area, projectileX, actors.BossKey(source), warnedBoss);''')
+edit('''            dodge.PaintButton(g);
+            if (actors!=null && MenuReady()) actors.PaintDrill(g);''',
+     '''            if (!NroPortableSaveMenu.BlocksGameplay) actors?.PaintBossDodgeCue(g);
+            dodge.PaintButton(g);
+            if (actors!=null && MenuReady()) actors.PaintDrill(g);''')
+training_path, training_raw, training_nl, training_updated=p,raw,nl,s
+
+load('OfflineDodge.cs')
+edit('''        private const float PerfectWindow = 0.11f;''',
+     '''        private const float PerfectWindow = 0.11f;
+        // Only the actual, visibly warned map boss resolver may use this window.
+        internal const float WarnedBossPerfectWindow = 0.22f;''')
+edit('''        internal bool TryPerfect(Char player, float impactAt, RectInt? area = null, int? projectileX = null, string bossKey = null)
+        {
+            float lead = impactAt - start;
+            if (perfect || safeUntil == 0f || impactAt >= safeUntil || lead < 0f || lead > PerfectWindow || !CanMove(player))''',
+     '''        internal bool TryPerfect(Char player, float impactAt, RectInt? area = null, int? projectileX = null,
+            string bossKey = null, bool warnedBoss = false)
+        {
+            float lead = impactAt - start;
+            float window = warnedBoss ? WarnedBossPerfectWindow : PerfectWindow;
+            if (perfect || safeUntil == 0f || impactAt >= safeUntil || lead < 0f || lead > window || !CanMove(player))''')
+for path, original, endings, updated in (
+        (world_path, world_raw, world_nl, world_updated),
+        (training_path, training_raw, training_nl, training_updated),
+        (p, raw, nl, s)):
+    out=updated.encode('utf-8').replace(b'\n',endings)
+    if out!=original: path.write_bytes(out)
+
+NRO_R46_BOSS_DODGE
+
+# R46: Two curated native costumes, display only. Do not touch owned equipment.
+python3 - <<'NRO_R46_NATIVE_OUTFITS'
+from pathlib import Path
+import re
+
+path = Path("Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs")
+raw = path.read_bytes()
+src = raw.decode("utf-8")
+anchor = "private static readonly int[,] CuratedAiCostumeParts={"
+before, table = src.split(anchor, 1)
+table, after = table.split("};", 1)
+for old, new in (
+    ("{1434,1435,1436}, // LongDz — Gogeta SSJ4",
+     "{1083,1084,1085}, // LongDz — Broly Xayda"),
+    ("{1291,1292,1293}, // ThiênĐế — Nhật Thần",
+     "{2333,2334,2335}, // ThiênĐế — Thiên Sứ Namek"),
+):
+    if table.count(old) == 1 and new not in table:
+        table = table.replace(old, new, 1)
+    elif old in table or table.count(new) != 1:
+        raise ValueError(f"Unexpected curated costume row: {old}")
+parts = re.findall(r"\{(\d+),(\d+),(\d+)\}", table)
+if len(parts) != 20 or len(set(parts)) != 20:
+    raise ValueError("The 20 bot costumes must remain distinct")
+path.write_bytes((before + anchor + table + "};" + after).encode("utf-8"))
+NRO_R46_NATIVE_OUTFITS
