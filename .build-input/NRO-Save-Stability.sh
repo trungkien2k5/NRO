@@ -34462,3 +34462,355 @@ if len(parts) != 20 or len(set(parts)) != 20:
     raise ValueError("The 20 bot costumes must remain distinct")
 path.write_bytes((before + anchor + table + "};" + after).encode("utf-8"))
 NRO_R46_NATIVE_OUTFITS
+
+# R47: Game data-driven bot skill artwork on the real map and ranked arena.
+
+python3 - <<'NRO_R47_NATIVE'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1]) if len(sys.argv)>1 else Path('.')
+g=root/'Assets/Scripts/Assembly-CSharp/Game1'
+p=g/'PkBeamVisuals.cs'
+raw=p.read_bytes(); nl=b'\r\n' if b'\r\n' in raw else b'\n'
+before=b'        private static int At(short[] a,int i)'
+addition=b'''        // Same read-only native dart art; shared by the bot scene projection.
+        // This does not call PlayerDart.update or any target event.
+        internal static void PaintNativeDart(mGraphics g,DartInfo dart,int ax,int ay,int bx,int by,int t,int span) =>
+            Masenko(g,dart,ax,ay,bx,by,t,M.Max(1,span));
+
+'''.replace(b'\n',nl)
+if raw.count(addition) != 1:
+    assert raw.count(before)==1
+    p.write_bytes(raw.replace(before,addition+before,1))
+cs=g/'NroBotNativeVisuals.cs'
+src=b'using UnityEngine;\nusing M = System.Math;\n\nnamespace Game1\n{\n    // Scene-space render receipt. Feet, not center coordinates. The authoritative\n    // world/arena fills this; painting never advances a dart, cast or damage.\n    internal struct BotVfxCue\n    {\n        internal int Id, Map, Clock, Age, Windup, ImpactAge;\n        internal int CasterX, CasterY, TargetX, TargetY, TargetHeight, Facing;\n        internal bool Hit, Critical, Air;\n        internal Char Caster;\n        internal Ai20Fighter Fighter;\n        internal Ai20Skill Skill;\n    }\n\n    internal static class NroBotNativeVisuals\n    {\n        internal static bool Handles(int id)\n        {\n            switch (id)\n            {\n                case 0: case 1: case 2: case 3: case 4: case 5: case 6:\n                case 8: case 9: case 12: case 13: case 17: case 19:\n                case 20: case 23: case 24: case 27: return true;\n                default: return false;\n            }\n        }\n\n        private static bool Valid(BotVfxCue c) => c.Map == TileMap.mapID && c.Age >= 0 &&\n            c.ImpactAge >= -1 && c.Skill != null && c.Skill.id == c.Id && Handles(c.Id) &&\n            (c.Caster == null || !c.Caster.me) && c.Fighter?.id != "player";\n\n        private static int Direction(BotVfxCue c) => c.Facing != 0 ? (c.Facing < 0 ? -1 : 1) :\n            c.TargetX == c.CasterX ? (c.Caster?.cdir < 0 ? -1 : 1) : (c.TargetX < c.CasterX ? -1 : 1);\n\n        private static bool Visible(mGraphics g, BotVfxCue c)\n        {\n            int minX = M.Min(c.CasterX, c.TargetX), maxX = M.Max(c.CasterX, c.TargetX);\n            if (c.Id == 24)\n            {\n                int end = c.CasterX + Direction(c) * (TileMap.pxw / 2);\n                minX = M.Min(minX, end); maxX = M.Max(maxX, end);\n            }\n            int x = g.getTranslateX(), y = g.getTranslateY();\n            return maxX + x >= -96 && minX + x <= GameCanvas.w + 96 &&\n                M.Max(c.TargetY, c.CasterY) + y >= -96 && M.Min(c.TargetY, c.CasterY) + y <= GameCanvas.h + 112;\n        }\n\n        private static bool UsesDart(int id) => id == 1 || id == 3 || id == 5 || id == 23;\n\n        private static SkillInfoPaint[] Rows(BotVfxCue c, out SkillPaint asset, out int launch)\n        {\n            launch = -1;\n            asset = null;\n            // Li\xc3\xaan Ho\xc3\xa0n aliases the same 63..69 melee animation in Char.\n            int slot = NroFactionVisual.PaintSlot(c.Skill);\n            var paints = GameScr.sks;\n            if (paints == null || (uint)slot >= (uint)paints.Length || (asset = paints[slot]) == null)\n                return null;\n            var rows = c.Air ? asset.skillfly : asset.skillStand;\n            if (rows == null || rows.Length == 0) rows = c.Air ? asset.skillStand : asset.skillfly;\n            if (rows == null || rows.Length == 0) return null;\n\n            if (UsesDart(c.Id))\n                for (int i = 0; i < rows.Length; i++)\n                    if (rows[i]?.arrowId >= 100) { launch = i; break; }\n            return rows;\n        }\n\n        private static int Lead(BotVfxCue c, int launch, int count)\n        {\n            int wind = M.Max(1, c.Windup);\n            return M.Max(1, M.Min(wind * 3 / 4, M.Max(wind * 2 / 5, wind * (launch + 1) / (count + 1))));\n        }\n\n        private static int Row(BotVfxCue c, int count, int launch)\n        {\n            if (c.ImpactAge >= 0)\n                return M.Min(count - 1, M.Max(0, launch >= 0 ? launch : count * 2 / 3) + c.ImpactAge / 48);\n            int wind = M.Max(1, c.Windup);\n            if (launch < 0)\n                return M.Min(count - 1, M.Min(c.Age, wind) * count / wind);\n            int lead = Lead(c, launch, count);\n            if (c.Age < lead) return M.Min(launch, c.Age * (launch + 1) / lead);\n            return M.Min(count - 1, launch + (c.Age - lead) / 56);\n        }\n\n        private static PkVfxCue AsBeam(BotVfxCue c) => new PkVfxCue\n        {\n            Id = c.Id, Map = c.Map, Clock = c.Clock, Age = c.Age, Windup = c.Windup,\n            ImpactAge = c.ImpactAge, Caster = c.Caster, Human = false, Hit = c.Hit, Critical = c.Critical,\n            CasterX = c.CasterX, CasterY = c.CasterY, TargetX = c.CasterX + Direction(c),\n            TargetY = c.TargetY, Skill = c.Skill\n        };\n\n        internal static bool TryPose(BotVfxCue c, out int pose, out int direction)\n        {\n            pose = -1;\n            direction = Direction(c);\n            if (!Valid(c)) return false;\n            if (c.Id == 24)\n            {\n                // Original layered kame charge/release pose (never copy the character).\n                if (c.ImpactAge >= 470) return false;\n                bool firingOrCharging = c.ImpactAge >= 0 || c.Age * 7 < M.Max(1, c.Windup) * 6;\n                pose = c.Air ? (firingOrCharging ? 31 : 30) : (firingOrCharging ? 20 : 19);\n                return true;\n            }\n            if (c.ImpactAge >= 185 || c.Id == 27) return false;\n            var rows = Rows(c, out _, out int launch);\n            if (rows == null) return false;\n            pose = rows[Row(c, rows.Length, launch)]?.status ?? -1;\n            return (uint)pose < 33;\n        }\n\n        private static void Frame(mGraphics g, int id, int frame, int x, int y, int dir)\n        {\n            var all = GameScr.efs;\n            int at = id - 1;\n            if (all == null || (uint)at >= (uint)all.Length) return;\n            var frames = all[at]?.arrEfInfo;\n            if (frames == null || (uint)frame >= (uint)frames.Length) return;\n            var part = frames[frame];\n            if (part != null && part.idImg > 0)\n                SmallImage.drawSmallImage(g, part.idImg, x + part.dx * dir, y + part.dy, dir < 0 ? 2 : 0,\n                    mGraphics.HCENTER | mGraphics.VCENTER);\n        }\n\n        private static void PaintTracks(mGraphics g, BotVfxCue c, SkillInfoPaint[] rows, int index, int dir)\n        {\n            // Three native caster-effect tracks are independent of the\n            // single projectile; this does not touch the player\'s ray painter.\n            for (int track = 0; track < 3; track++)\n            {\n                for (int i = index; i >= 0; i--)\n                {\n                    var r = rows[i];\n                    if (r == null) continue;\n                    int id = track == 0 ? r.effS0Id : track == 1 ? r.effS1Id : r.effS2Id;\n                    if (id <= 0) continue;\n                    int dx = track == 0 ? r.e0dx : track == 1 ? r.e1dx : r.e2dx;\n                    int dy = track == 0 ? r.e0dy : track == 1 ? r.e1dy : r.e2dy;\n                    int frame = index - i + M.Max(0, c.ImpactAge) / 40;\n                    Frame(g, id, frame, c.CasterX + dx * dir, c.CasterY + dy, dir);\n                    break;\n                }\n            }\n        }\n\n        private static bool HasDart(SkillInfoPaint row, out DartInfo data)\n        {\n            data = null;\n            var darts = GameScr.darts;\n            int i = (row?.arrowId ?? 0) - 100;\n            return darts != null && (uint)i < (uint)darts.Length && (data = darts[i]) != null;\n        }\n\n        private static bool IsSupportState(int id) => id == 8 || id == 12 || id == 13 || id == 19 || id == 27;\n\n        internal static bool Paint(mGraphics g, BotVfxCue c)\n        {\n            if (g == null || !Valid(c)) return false;\n            if (!Visible(g, c)) return true;\n            if (c.Id == 24) return PkBeamVisuals.Paint(g, AsBeam(c));\n\n            int dir = Direction(c);\n            if (c.Id == 27)\n            {\n                if (c.ImpactAge >= 0) return true; // Continuous real form owns its aura.\n                NroFactionVisual.Windup(g, 13, c.Age, c.CasterX, c.CasterY, dir);\n                return true;\n            }\n            var rows = Rows(c, out var asset, out int launch);\n            if (rows == null) return false;\n            int index = Row(c, rows.Length, launch);\n            int targetMid = c.TargetY - M.Max(12, (c.TargetHeight > 0 ? c.TargetHeight : 36) / 2);\n            if (c.ImpactAge >= 0)\n            {\n                if (c.ImpactAge < 150)\n                    PaintTracks(g, c, rows, index, dir);\n                if (c.Id == 9 && c.ImpactAge < 420)\n                    PkAuraVisuals.PaintKaioken(g, c.CasterX, c.CasterY, c.Clock * .001f, (420 - c.ImpactAge) * .001f);\n                if (c.Hit && !IsSupportState(c.Id))\n                {\n                    int effect = asset.effectHappenOnMob;\n                    if (effect <= 0 && (c.Id == 0 || c.Id == 2 || c.Id == 4 || c.Id == 9 || c.Id == 17))\n                        effect = 80;\n                    Frame(g, effect, c.ImpactAge / 42, c.TargetX, targetMid, 1);\n                }\n                return true;\n            }\n\n            int lead = launch < 0 ? 0 : Lead(c, launch, rows.Length);\n            bool flight = launch >= 0 && c.Age >= lead;\n            DartInfo dart = null;\n            // Fallback must be all-or-nothing when a bundled dart is unavailable.\n            if (flight && !HasDart(rows[launch], out dart)) return false;\n            PaintTracks(g, c, rows, index, dir);\n            if (flight)\n            {\n                var arrow = rows[launch];\n                int sx = c.CasterX + (arrow.adx - 10) * dir;\n                int dx = M.Abs(c.TargetX - c.CasterX), dy = c.TargetY - c.CasterY;\n                int sy = c.CasterY + arrow.ady + (dx > 4 * M.Abs(dy) ? 0 : dy < 0 ? -3 : 3);\n                PkBeamVisuals.PaintNativeDart(g, dart, sx, sy, c.TargetX - 10 * dir, targetMid,\n                    c.Age - lead, M.Max(1, c.Windup - lead));\n            }\n            return true;\n        }\n\n        internal static void PaintPassive(mGraphics g, Char body, Ai20Fighter f, long now)\n        {\n            if (g == null || body == null || body.me || f == null || f.id == "player" || f.hp <= 0) return;\n            int x = body.cx + g.getTranslateX(), y = body.cy + g.getTranslateY();\n            if (x < -70 || x > GameCanvas.w + 70 || y < -56 || y > GameCanvas.h + 84) return;\n            if (f.shieldUntil > now)\n            {\n                LocalShieldVisual.Paint(x, y, mGraphics.zoomLevel, (f.shieldUntil - now) * .001f);\n            }\n            // Ultra is an authored offline form, not a native NRO spell. Reuse\n            // its existing aura for bots without equipping the player\'s head.\n            if (Event.current != null && Event.current.type == EventType.Repaint &&\n                PkAuraVisuals.TryInstinctTiming(f, now, out float age, out float left))\n                SwordVolleyEffect.PaintInstinct(new Vector2(x, y), age, left, mGraphics.zoomLevel, true,\n                    GameCanvas.w, GameCanvas.h);\n        }\n    }\n}\n'
+for f,data in ((cs,src),(cs.with_suffix('.cs.meta'),b'fileFormatVersion: 2\nguid: f19b0a32e50b49589fc9c642a69e4fa1\n')):
+    assert not f.exists() or f.read_bytes()==data, f
+    if not f.exists():f.write_bytes(data)
+
+# Existing offline pack does not include native standalone bind-web effect 32.
+# Use the original Char tether shape/color while the authoritative bind is live.
+q=g/'NroFactionVisual.cs'
+b=q.read_bytes(); e=b'\r\n' if b'\r\n' in b else b'\n'
+old=b'''            else if(f.channelSkill==23 && targetHeld)
+                Tether(g,x,feet-17,tx,ty,phase,100);'''.replace(b'\n',e)
+new=b'''            else if(f.channelSkill==23 && targetHeld)
+            {
+                if(f.id=="player") Tether(g,x,feet-17,tx,ty,phase,100);
+                else
+                {
+                    g.setColor(16185600);
+                    g.drawLine(x,feet-17,tx,ty);
+                }
+            }'''.replace(b'\n',e)
+if b.count(new)!=1:
+    assert b.count(old)==1
+    q.write_bytes(b.replace(old,new,1))
+NRO_R47_NATIVE
+
+python3 - <<'NRO_R47_FIELD'
+#!/usr/bin/env python3
+"""Route native bot effects through the authoritative farm windup/receipt."""
+from pathlib import Path
+from sys import argv
+root=Path(argv[1]) if len(argv)>1 else Path('.')
+p=root/'Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs'
+raw=p.read_bytes()
+nl=b'\r\n' if b'\r\n' in raw else b'\n'
+s=raw.decode('utf-8').replace('\r\n','\n')
+def edit(a,b):
+    global s
+    if s.count(b)==1:return
+    if s.count(a)!=1:raise SystemExit(f'{p.name}: wrong anchor {a[:100]!r} ({s.count(a)})')
+    s=s.replace(a,b,1)
+
+edit('''            internal int plannedSkill=-1;
+            internal float decisionPhase,nativeStatsAt;''',
+'''            internal int plannedSkill=-1;
+            // Pure presentation state. Reused with the existing pooled unit.
+            internal BotVfxCue fieldVisual;
+            internal long fieldVisualAt;
+            internal float fieldWindupFrom;
+            internal float decisionPhase,nativeStatsAt;''')
+
+edit('''            u.hitAt=u.effectUntil=u.decisionPhase=u.nativeStatsAt=0;''',
+'''            u.hitAt=u.effectUntil=u.decisionPhase=u.nativeStatsAt=0;
+            u.fieldVisual=default(BotVfxCue);u.fieldVisualAt=0;u.fieldWindupFrom=0;''')
+edit('''            unit.sprite.unit=null;unit.sprite.chatInfo=null;''',
+'''            unit.fieldVisual=default(BotVfxCue);unit.fieldVisualAt=0;
+            unit.sprite.unit=null;unit.sprite.chatInfo=null;''')
+edit('''                    u.plannedSkill=selected;u.attacking=true;u.hitAt=now+(selected==13&&Ai20Combat.UsesFreeKi(f)?2f:.24f);''',
+'''                    u.plannedSkill=selected;u.attacking=true;u.hitAt=now+(selected==13&&Ai20Combat.UsesFreeKi(f)?2f:.24f);
+                    u.fieldWindupFrom=now;''')
+edit('''            int pending=PendingDrops(c);bool killed=false;
+            if(estimate>0||sleep>0){''',
+'''            int pending=PendingDrops(c);bool killed=false, appliedField=false;
+            if(estimate>0||sleep>0){''')
+edit('''                if(LocalTraining.AttackFromLiving(ch.charID,mob,ch.cx,ch.cy,estimate,sleep,out long result,out killed))f.lastDamage=result;''',
+'''                if(LocalTraining.AttackFromLiving(ch.charID,mob,ch.cx,ch.cy,estimate,sleep,out long result,out killed))
+                {
+                    f.lastDamage=result;
+                    appliedField=sleep>0;
+                }''')
+edit('''            long petHit=Ai20Egg.OnOwnerCast(f,id,mob.hp,mob.x,mob.y,ms);''',
+'''            // A cancelled or rejected windup never reaches here. Use the
+            // actual world damage and accepted effects, never the estimate,
+            // and snapshot the target before kill/target release can recycle it.
+            if(NroBotNativeVisuals.Handles(id))
+            {
+                u.fieldVisual=FieldCue(u,f,mob,id,ms,
+                    f.lastDamage>0||appliedField||id==23&&f.channelSkill==23&&f.channelUntil>ms);
+                u.fieldVisual.Age=u.fieldVisual.Windup;
+                u.fieldVisual.ImpactAge=0;
+                u.fieldVisualAt=ms;
+            }
+            else
+            {
+                u.fieldVisual=default(BotVfxCue);
+                u.fieldVisualAt=0;
+            }
+            long petHit=Ai20Egg.OnOwnerCast(f,id,mob.hp,mob.x,mob.y,ms);''')
+edit('''        private static void PaintStrike(mGraphics g,Unit u)
+        {''',
+'''        private static int FieldVisualClock(long ms) => (int)global::System.Math.Min(int.MaxValue,
+            global::System.Math.Max(0L,ms));
+        private static BotVfxCue FieldCue(Unit u,Ai20Fighter f,Mob target,int id,long ms,bool hit)
+        {
+            var actor=u.sprite;
+            var skill=f.Skill(id);
+            int windup=Mathf.Max(1,Mathf.RoundToInt((u.hitAt-u.fieldWindupFrom)*1000f));
+            return new BotVfxCue{Id=id,Map=map,Clock=FieldVisualClock(ms),Windup=windup,ImpactAge=-1,
+                Caster=actor,Fighter=f,Skill=skill,Air=actor.isFlyUp,
+                CasterX=actor.cx,CasterY=actor.cy,TargetX=target.x,TargetY=target.y,
+                Facing=target.x==actor.cx?(actor.cdir<0?-1:1):(target.x<actor.cx?-1:1),
+                TargetHeight=Mathf.Max(8,target.h),Hit=hit,Critical=hit&&f.critical};
+        }
+        private static bool TryFieldCue(Unit u,Ai20Fighter f,long now,out BotVfxCue cue)
+        {
+            cue=default(BotVfxCue);
+            if(u==null||u.cup||u.spar!=null||f==null||!ReferenceEquals(u.native,f)||f.hp<=0||
+               map!=TileMap.mapID||u.sprite==null||u.profile==null||OfflineLivingDuel.Owns(u.profile.Id))return false;
+            if(u.attacking)
+            {
+                if(u.target==null||u.target.hp<=0||f.stunUntil>now||
+                   !NroBotNativeVisuals.Handles(u.plannedSkill))return false;
+                cue=FieldCue(u,f,u.target,u.plannedSkill,now,false);
+                cue.Age=Mathf.Clamp(Mathf.RoundToInt((LocalTraining.Focus.Clock-u.fieldWindupFrom)*1000f),0,cue.Windup);
+                return cue.Skill!=null;
+            }
+            long age=now-u.fieldVisualAt;
+            // Super Kame's authored beam lasts 470 ms plus a 240 ms fade.
+            int life=u.fieldVisual.Id==24?710:450;
+            if(u.fieldVisual.Skill==null||u.fieldVisual.Id!=f.lastSkill||u.fieldVisualAt!=f.lastCastAt||
+               u.fieldVisual.Map!=map||!ReferenceEquals(u.fieldVisual.Caster,u.sprite)||
+               !ReferenceEquals(u.fieldVisual.Fighter,f)||age<0||age>=life)return false;
+            cue=u.fieldVisual;
+            cue.ImpactAge=(int)age;
+            cue.Age=cue.Windup+cue.ImpactAge;
+            cue.Clock=FieldVisualClock(now);
+            return true;
+        }
+
+        private static void PaintStrike(mGraphics g,Unit u)
+        {''')
+edit('''                int pose=RenderFactionPose(unit,fighter,nowMs,cf);''',
+'''                int pose=RenderFactionPose(unit,fighter,nowMs,cf), facing=cdir;
+                if(unit!=null&&!unit.moving&&fighter!=null&&fighter.boundUntil<=nowMs&&
+                   fighter.stunUntil<=nowMs&&fighter.channelUntil<=nowMs&&
+                   TryFieldCue(unit,fighter,nowMs,out var cue)&&
+                   NroBotNativeVisuals.TryPose(cue,out int nativePose,out int nativeFacing))
+                {
+                    pose=nativePose;facing=nativeFacing;
+                }''')
+edit('''                    if(ape>=0)NroFactionVisual.MonkeyBody(g,ape,pose,cx,cy,cdir);
+                    else paintCharBody(g,cx,cy,cdir,pose,true);''',
+'''                    if(ape>=0)NroFactionVisual.MonkeyBody(g,ape,pose,cx,cy,facing);
+                    else paintCharBody(g,cx,cy,facing,pose,true);''')
+edit('''            var a=u.sprite;Mob mob=u.target;
+            if(!u.cup&&!OfflineLivingDuel.Owns(u.profile.Id))''',
+'''            var a=u.sprite;Mob mob=u.target;
+            bool renderedField=TryFieldCue(u,f,now,out var cue)&&NroBotNativeVisuals.Paint(g,cue);
+            if(!u.cup&&!OfflineLivingDuel.Owns(u.profile.Id))''')
+edit('''                if(u.attacking&&mob!=null&&mob.hp>0)
+                {
+                    int msLeft=''' ,
+'''                if(!renderedField&&u.attacking&&mob!=null&&mob.hp>0)
+                {
+                    int msLeft=''' )
+edit('''            else PaintNativeFx(g,a,f,now);
+            Ai20Egg.Paint(g,u.sprite,f,now);''',
+'''            else if(!renderedField) PaintNativeFx(g,a,f,now);
+            Ai20Egg.Paint(g,u.sprite,f,now);''')
+
+edit('''            if(f.hp>0&&(f.primarySkill==5||f.primarySkill==17)&&f.shieldUntil>now)
+                LocalShieldVisual.Paint(a.cx+g.getTranslateX(),a.cy+g.getTranslateY(),mGraphics.zoomLevel,(f.shieldUntil-now)*.001f);''',
+'''            NroBotNativeVisuals.PaintPassive(g,a,f,now);''')
+
+out=s.encode('utf-8').replace(b'\n',nl)
+if out!=raw:p.write_bytes(out)
+NRO_R47_FIELD
+
+python3 - <<'NRO_R47_ARENA'
+#!/usr/bin/env python3
+"""R47 ranked-only native skill presentation; no resolver or player edits."""
+from pathlib import Path
+from sys import argv
+
+root = Path(argv[1]) if len(argv) > 1 else Path('.')
+game = root/'Assets/Scripts/Assembly-CSharp/Game1'
+
+def update(name, pairs):
+    file=game/(name+'.cs')
+    raw=file.read_bytes()
+    bom=b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b''
+    newline=b'\r\n' if b'\r\n' in raw else b'\n'
+    text=raw.decode('utf-8-sig').replace('\r\n','\n')
+    for before,after in pairs:
+        if text.count(after)==1: continue
+        if isinstance(before,tuple):
+            before=next((x for x in before if text.count(x)==1), None)
+        if before is None or text.count(before)!=1:
+            raise RuntimeError((name, before and before[:110]))
+        text=text.replace(before,after,1)
+    changed=bom+text.encode().replace(b'\n',newline)
+    if changed!=raw:file.write_bytes(changed)
+
+update('NroRingVfx', [
+('''        private const int TrailMs = 270;''','''        private const int TrailMs = 270;
+        private const int NativeTrailMs = 710;'''),
+('''            internal int nativeImpact;''','''            internal int nativeImpact;
+            internal BotVfxCue botNative;
+            internal int botActorId;'''),
+('''        internal static void Record(NroCup.State s, NroCup.Match match,''','''        internal static bool OwnsNativeBot(Ai20Fighter f,int id) =>
+            Ai20Combat.UsesFreeKi(f) && id != Ai20Combat.RankedBasicId && NroBotNativeVisuals.Handles(id);
+
+        private static NroCup.Match ActiveRankedVisualMatch(NroCup.State state)
+        {
+            if(!Here(state)||state.matches==null)return null;
+            int i=state.boutKind==2?0:1;
+            return (uint)i<(uint)state.matches.Length?state.matches[i]:null;
+        }
+
+        private static bool NativeOnCamera(int id,int sx,int sy,int tx,int ty)
+        {
+            // Super Kame can visibly enter the camera beyond a close target.
+            if(id==24)
+            {
+                int end=sx+(sx<=tx?1:-1)*(TileMap.pxw/2);
+                tx=sx<=tx?M.Max(tx,end):M.Min(tx,end);
+            }
+            const int p=48;
+            return M.Max(sx,tx)>=GameScr.cmx-p&&M.Min(sx,tx)<=GameScr.cmx+GameScr.gW+p&&
+                M.Max(sy,ty)>=GameScr.cmy-p&&M.Min(sy-42,ty-42)<=GameScr.cmy+GameScr.gH+p;
+        }
+
+        private static bool TryNativeBotCue(Ai20Fighter a,Ai20Fighter b,int id,
+            int cue,int impact,int now,int tail,bool hit,bool critical,out BotVfxCue v,bool cull=true)
+        {
+            v=default;
+            if (!OwnsNativeBot(a,id) || b == null || a.Skill(id) == null ||
+                !LivingWorldActors.TryArenaVisualBody(a.id,out var body) ||
+                !LivingWorldActors.TryArenaVisualBody(b.id,out var target)) return false;
+            int sx=body.cx, sy=body.cy, tx=target.cx, ty=target.cy;
+            if(cull&&!NativeOnCamera(id,sx,sy,tx,ty))return false;
+            v=new BotVfxCue
+            {
+                Id=id,Map=TileMap.mapID,Clock=now,Age=M.Max(0,now-cue),Windup=M.Max(1,impact-cue),
+                ImpactAge=tail,CasterX=sx,CasterY=sy,TargetX=tx,TargetY=ty,TargetHeight=M.Max(15,target.ch),
+                Hit=hit,Critical=critical,Caster=body,Skill=a.Skill(id),Fighter=a,Air=a.y>8,
+                Facing=tx<sx?-1:tx>sx?1:(body.cdir<0?-1:1)
+            };
+            return true;
+        }
+
+        internal static bool TryArenaBotPose(NroCup.State state,Ai20Fighter f,int id,bool wind,
+            out int pose,out int direction)
+        {
+            pose=direction=0;
+            if (!OwnsNativeBot(f,id)) return false;
+            var m=ActiveRankedVisualMatch(state);
+            if(m==null||m.walkover)return false;
+            bool left=ReferenceEquals(m.left,f);
+            if(!left&&!ReferenceEquals(m.right,f))return false;
+            int now=state.liveMs-state.boutStartMs;
+            int begin=left?m.leftCue:m.rightCue;
+            int end=left?m.leftImpact:m.rightImpact;
+            int tail=wind?-1:now-(int)f.lastCastAt;
+            if(wind&&(id!=(left?m.pendingLeft:m.pendingRight)||now<begin||now>end)||
+                !wind&&(id!=f.lastSkill||tail<0||tail>=NativeTrailMs))return false;
+            return TryNativeBotCue(f,left?m.right:m.left,id,begin,end,now,tail,
+                    f.lastDamage>0,f.critical,out var cue,cull:false) &&
+                NroBotNativeVisuals.TryPose(cue,out pose,out direction);
+        }
+
+        internal static void Record(NroCup.State s, NroCup.Match match,'''),
+('''            bool rankedMelee=ranked&&OwnsRankedStrike(src,id);''',
+'''            if(ranked&&OwnsNativeBot(src,id)&&
+                (match==null||match.walkover||!ReferenceEquals(ActiveRankedVisualMatch(s),match)||
+                    (!ReferenceEquals(src,match.left)||!ReferenceEquals(dst,match.right))&&
+                    (!ReferenceEquals(src,match.right)||!ReferenceEquals(dst,match.left))))return;
+            bool rankedMelee=ranked&&OwnsRankedStrike(src,id);'''),
+('''            var recipient = self ? src : dst;
+            if(ranked&&src.id=="player"){''','''            var recipient = self ? src : dst;
+            BotVfxCue native=default;
+            if(ranked&&match!=null&&OwnsNativeBot(src,id))
+            {
+                bool left=ReferenceEquals(src,match.left);
+                int begin=left?match.leftCue:match.rightCue;
+                int end=left?match.leftImpact:match.rightImpact;
+                // This is called only after the shared resolver accepts the cast.
+                // A missed/blocked projectile may fade, but no native impact is licensed.
+                if(!TryNativeBotCue(src,dst,id,begin,end,clock,0,hit,src.critical,out native)) return;
+            }
+            if(ranked&&src.id=="player"){'''),
+('''                blocked=blocked,nativeImpact=rankedMelee?(RankedAsset(src,id)?.effectHappenOnMob??80):0''','''                blocked=blocked,nativeImpact=rankedMelee?(RankedAsset(src,id)?.effectHappenOnMob??80):0,
+                botNative=native,botActorId=native.Caster?.charID??0'''),
+('''                if (f.born <= 0f || f.map != TileMap.mapID || t < 0 || t >= TrailMs) continue;
+                if(f.rankedMelee)''','''                if(f.botNative.Caster!=null&&(f.map!=TileMap.mapID||t>=NativeTrailMs))
+                    f=default;
+                if (f.born <= 0f || f.map != TileMap.mapID || t < 0) continue;
+                if(f.botNative.Caster!=null)
+                {
+                    var native=f.botNative;
+                    if(native.Caster.charID!=f.botActorId||
+                        !NativeOnCamera(native.Id,native.CasterX,native.CasterY,native.TargetX,native.TargetY))continue;
+                    native.Age+=t; native.ImpactAge=t; native.Clock+=t;
+                    // Preserve the single real blocked indication from the ranked melee receipt.
+                    if(!f.blocked&&NroBotNativeVisuals.Paint(g,native))continue;
+                }
+                if(t>=TrailMs)continue;
+                if(f.rankedMelee)'''),
+('''            int age=now-cue;
+            if(ranked&&OwnsRankedStrike(a,id))PaintRankedContact''','''            int age=now-cue;
+            bool nativeBot=ranked&&OwnsNativeBot(a,id);
+            if(nativeBot&&!NativeOnCamera(id,sx,dy+21,ex,ey+21))return;
+            if(nativeBot&&TryNativeBotCue(a,b,id,cue,impact,now,-1,false,false,out var native,cull:false)&&
+                NroBotNativeVisuals.Paint(g,native)) { }
+            else if(ranked&&OwnsRankedStrike(a,id))PaintRankedContact''')
+])
+
+update('LivingWorldActors', [
+('''        internal static bool TryVisualFeet(string id, out int x, out int y)''','''        internal static bool TryArenaVisualBody(string id,out Char body)
+        {
+            body=null;
+            if(id=="player"){body=Char.myCharz();return body!=null;}
+            for(int i=0;i<units.Count;i++)
+            {
+                var u=units[i];
+                if(u.cup&&!u.departed&&u.profile.Id==id){body=u.sprite;return body!=null;}
+            }
+            return false;
+        }
+        internal static bool TryVisualFeet(string id, out int x, out int y)'''),
+('''                    NroRingVfx.RankedStrikePose(f,skill,pose.FrameStep,pose.Pose==1,pose.Pose==1?7:15);''','''                    NroRingVfx.RankedStrikePose(f,skill,pose.FrameStep,pose.Pose==1,pose.Pose==1?7:15);
+                if(!u.moving&&(pose.Pose==1||pose.Pose==2)&&
+                    NroRingVfx.TryArenaBotPose(s,f,skill,pose.Pose==1,out int nativePose,out int nativeDirection))
+                {
+                    u.sprite.cf=nativePose;
+                    u.sprite.cdir=nativeDirection;
+                }'''),
+('''            if(u.cup&&NroRingVfx.OwnsRankedStrike(f,f.lastSkill))NroRingVfx.PaintRankedRecovery(g,a,f,now);''',
+'''            if(u.cup&&NroRingVfx.OwnsNativeBot(f,f.lastSkill)) { } // Arena painter owns native rings/receipts.
+            else if(u.cup&&NroRingVfx.OwnsRankedStrike(f,f.lastSkill))NroRingVfx.PaintRankedRecovery(g,a,f,now);''')
+])
+NRO_R47_ARENA
