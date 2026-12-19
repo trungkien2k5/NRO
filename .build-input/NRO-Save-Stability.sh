@@ -25558,3 +25558,704 @@ new='float size=bodyScale=.90f*Mathf.Clamp(NroAiBodyFit.PlayerBodyHeight()/fit.h
 if s.count(old)!=1:raise ValueError('Missing native foot-anchored scaling')
 p.write_text(s.replace(old,new))
 NRO_36_CITIZEN_WARDROBE
+
+# Full ranked five-second bell before 45s of actual fighting
+python3 - <<'NRO_COUNTDOWN_36'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def rep(fn,a,b):
+ p=D/(fn+'.cs');s=p.read_text();assert s.count(a)==1,(fn,a[:110],s.count(a));p.write_text(s.replace(a,b))
+r='NroCupRules';w='NroRingWorld';b='NroCupBridge'
+rep(r,'internal const int ArenaEntryMs=640;', '''internal const int ArenaEntryMs=5000;
+        // Old saves already fighting at 640ms must not start a new countdown.
+        internal static int RankedWarmupMs(Match m)=>m!=null&&m.fiveSecondBell?ArenaEntryMs:640;
+        internal static int RankedSlotMs(Match m)=>BoutMs+(m!=null&&m.fiveSecondBell?ArenaEntryMs:0);
+        internal static int WarmupLeft(Match m,int elapsed)=>M.Max(0,RankedWarmupMs(m)-elapsed);
+        internal static int FightingLeft(Match m,int elapsed)=>M.Min(BoutMs,M.Max(0,RankedSlotMs(m)-elapsed));''')
+rep(r,'public bool walkover,draw;', 'public bool walkover,draw,fiveSecondBell;')
+rep(r,'new Match{a=a,b=b,seed=Mix(s.day^s.sessionNo','new Match{a=a,b=b,fiveSecondBell=true,seed=Mix(s.day^s.sessionNo')
+rep(r,'new Match{a=IndexMine(s),b=rival,seed=Mix(s.day,no','new Match{a=IndexMine(s),b=rival,fiveSecondBell=true,seed=Mix(s.day,no')
+rep(r,'s.liveMs-s.boutStartMs>=ArenaEntryMs','s.liveMs-s.boutStartMs>=RankedWarmupMs(m)')
+rep(r,'s.running&&clock<ArenaEntryMs','s.running&&clock<RankedWarmupMs(m)')
+rep(r,'int advance=M.Min(M.Min(elapsed,BoutMs-old),SessionMs-s.liveMs);','''var m=s.matches[s.boutKind==2?0:1];
+                int slot=RankedSlotMs(m);
+                int advance=M.Min(M.Min(elapsed,slot-old),SessionMs-s.liveMs);''')
+rep(r,'int next=old+advance;\n                var m=s.matches[s.boutKind==2?0:1];','int next=old+advance;')
+rep(r,'if(!knocked&&next<BoutMs&&s.liveMs<SessionMs)break;','''if(!knocked&&next<slot&&s.liveMs<SessionMs)break;
+                // No fictitious win/receipt for a pair that only walked onstage before closing.
+                if(!knocked && s.liveMs>=SessionMs && s.boutKind==1 && m.combatAt<=RankedWarmupMs(m)){
+                    s.running=false;s.boutKind=0;s.queued=-1;s.queuedDefense=false;s.queueWait=0;break;
+                }''')
+rep(r,'SessionMs-s.liveMs>=BoutMs&&!string','SessionMs-s.liveMs>=BoutMs+ArenaEntryMs&&!string')
+rep(b,'s.liveMs-s.boutStartMs<=BoutMs&&s.running', 's.liveMs-s.boutStartMs<=(s.running?RankedSlotMs(s.matches[s.boutKind==2?0:1]):BoutMs+ArenaEntryMs)&&s.running')
+rep(b,'m.combatAt<=BoutMs&&m.skillIntent','m.combatAt<=RankedSlotMs(m)&&m.skillIntent')
+rep(b,'''int left=M.Max(0,BoutMs-(s.liveMs-s.boutStartMs));
+            return ((left+999)/1000)+"s";''','''var m=s.matches[s.boutKind==2?0:1];int elapsed=s.liveMs-s.boutStartMs;
+            int prep=WarmupLeft(m,elapsed);
+            return prep>0?"Bắt đầu sau "+((prep+999)/1000)+"s":((FightingLeft(m,elapsed)+999)/1000)+"s";''')
+rep(w,'ms<NroCup.ArenaEntryMs','ms<NroCup.RankedWarmupMs(m)')
+rep(w,'int sec=M.Max(0,(NroCup.BoutMs-s.liveMs+s.boutStartMs+999)/1000);','int elapsed=s.liveMs-s.boutStartMs;')
+rep(w,'if(hudSec!=sec||hudSession', '''int prep=NroCup.WarmupLeft(m,elapsed);
+            int sec=prep>0?-((prep+999)/1000):(NroCup.FightingLeft(m,elapsed)+999)/1000;
+            if(hudSec!=sec||hudSession''')
+rep(w,'s.entrants[m.a].name+"  •  "+sec+"s  •  "+s.entrants[m.b].name','s.entrants[m.a].name+"  •  "+(sec<0?"Bắt đầu sau "+(-sec)+"s":sec+"s")+"  •  "+s.entrants[m.b].name')
+rep('NroCupReferee','Đấu 60 phút, mỗi lượt 45 giây.','Đại hội kéo dài 60 phút. Mỗi cặp đếm ngược 5 giây rồi thi đấu tối đa 45 giây.')
+P=Path('Assets/Editor/NroCupSaveSmoke.cs')
+s=P.read_text(); marker='        Debug.Log("NRO Cup save smoke passed.");'
+assert s.count(marker)==1
+s=s.replace(marker,'''        CheckRankedBell(cup);
+'''+marker)
+marker='    [MenuItem("NRO/Verify Cup save")]'
+assert s.count(marker)==1
+s=s.replace(marker,'''    // Exercise the actual player action and arena scheduler, without loading a save,
+    // drawing a frame, or requiring a physical iPhone for this clock invariant.
+    static void CheckRankedBell(Type cup)
+    {
+        var stamp=new DateTime(2026,12,19,1,0,0,DateTimeKind.Utc);
+        var state=Activator.CreateInstance(cup.GetNestedType("State"));
+        var matchType=cup.GetNestedType("Match");
+        var match=Activator.CreateInstance(matchType);
+        Set(match,"a",0);Set(match,"b",1);Set(match,"fiveSecondBell",true);
+        var matches=Array.CreateInstance(matchType,2);
+        matches.SetValue(match,0);matches.SetValue(Activator.CreateInstance(matchType),1);
+        Set(state,"matches",matches);Set(state,"running",true);Set(state,"active",true);
+        Set(state,"owner","bell-test");Set(state,"boutKind",2);Set(state,"arenaMap",129);
+        var fType=Runtime("Ai20Fighter");var skType=Runtime("Ai20Skill");
+        var actor=Activator.CreateInstance(fType);var enemy=Activator.CreateInstance(fType);
+        var sk=Activator.CreateInstance(skType);Set(sk,"id",3);Set(sk,"damage",100);
+        Set(sk,"dx",200);Set(sk,"dy",200);Set(sk,"cooldown",1000);
+        var skills=Array.CreateInstance(skType,1);skills.SetValue(sk,0);
+        foreach(var f in new[]{actor,enemy}){
+            Set(f,"skills",skills);Set(f,"hp",1000L);Set(f,"maxHp",1000L);
+            Set(f,"damage",20L);Set(f,"ki",50L);Set(f,"maxKi",50L);
+        }
+        Set(actor,"id","player");Set(enemy,"id","wanderer-0");
+        Set(actor,"x",200);Set(enemy,"x",338);Set(match,"left",actor);Set(match,"right",enemy);
+        for(int i=0;i<=5;i++){
+            int elapsed=i==5?4999:i*1000;
+            Expect((int)Call(cup,"WarmupLeft",match,elapsed)==5000-elapsed,"ranked remaining countdown");
+            Expect((int)Call(cup,"FightingLeft",match,elapsed)==45000,"45s fighting budget is independent");
+        }
+        Call(cup,"AdvanceRing",state,4999,stamp,"bell-test",true);
+        Expect((int)Get(state,"liveMs")==4999 && (int)Get(enemy,"x")==338 &&
+               (int)Get(match,"pendingRight")==-1 && (long)Get(actor,"hp")==1000L,"native NPC held until bell");
+        Expect(!(bool)Call(cup,"PlayRound",state,3,stamp,"bell-test"),"no early human cast");
+        Call(cup,"AdvanceRing",state,1,stamp,"bell-test",true);
+        Expect((bool)Call(cup,"PlayRound",state,3,stamp,"bell-test"),"cast accepted at 5.000s");
+        Expect((int)Call(cup,"FightingLeft",match,49999)==1 && (int)Call(cup,"FightingLeft",match,50000)==0,"full extra combat time");
+        Set(match,"fiveSecondBell",false);
+        Expect((int)Call(cup,"RankedSlotMs",match)==45000 &&
+               (int)Call(cup,"RankedWarmupMs",match)==640,"legacy live bout keeps original time");
+    }
+'''+marker)
+P.write_text(s)
+NRO_COUNTDOWN_36
+
+# Native solo skill selection, movement and hit resolution
+python3 - <<'NRO_FIGHT_36'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def mod(f, old, new):
+    p=D/(f+'.cs'); raw=p.read_bytes(); s=raw.decode().replace('\r\n','\n')
+    if s.count(old)!=1: raise ValueError(f+' unexpected anchor '+old[:80])
+    s=s.replace(old,new)
+    p.write_bytes(s.replace('\n','\r\n' if b'\r\n' in raw else '\n').encode())
+
+mod('Char','if (OfflineLivingWorldUi.IsWorldActor(cAtt)) return false; // No normal PvP/network combat for simulated players.',
+'''if (OfflineLivingWorldUi.IsWorldActor(cAtt))
+                return me && NroRingWorld.IsLiveOpponent(cAtt); // Only the current legal solo opponent, never global/server PK.''')
+mod('Char','public void findNextFocusByKey()\n\t\t{','''public void findNextFocusByKey()
+        {
+            if(me&&NroRingWorld.Captures){
+                var enemy=LivingWorldActors.ActiveEnemy();
+                if(enemy!=null)FocusManualTo(enemy);
+                return;
+            }''')
+mod('Ai20Combat','''        static bool Reach(Ai20Fighter a,Ai20Fighter b,Ai20Skill sk)=>Support(sk.id)||
+            M.Abs((long)a.x-b.x)<=sk.dx && M.Abs((long)a.y-b.y)<=sk.dy;''','''        // id 22 has 0/0 in the native data because its rain hits the whole map.
+        // For solo it still affects only the one legal rival, never a bystander or a mob.
+        internal static bool StrokeReach(int id,int dx,int dy,long xDistance,long yDistance)=>
+            Support(id)||id==LocalTraining.ImperialSwordSkillId||
+            xDistance<=dx&&yDistance<=dy;
+        static bool Reach(Ai20Fighter a,Ai20Fighter b,Ai20Skill sk)=>
+            StrokeReach(sk.id,sk.dx,sk.dy,M.Abs((long)a.x-b.x),M.Abs((long)a.y-b.y));''')
+
+mod('NroRingWorld','''        internal static bool TrySkill(Skill skill)
+        {
+            if(!Captures)return false;''','''        // One short-lived approach for this exact map/projection. We only write a
+        // normal MovePoint: the native movement/collision system still walks it.
+        static Char pursuitOwner,pursuitTarget;
+        static Skill pursuitSkill;
+        static MovePoint pursuitPath;
+        static float expires,repath;
+        static int pursuitMap,pursuitBout,pursuitSession;
+        static bool pursuitPractice;
+        static void ClearApproach(){
+            if(pursuitPath!=null&&pursuitOwner!=null&&ReferenceEquals(pursuitOwner.currentMovePoint,pursuitPath)){
+                pursuitOwner.currentMovePoint=null;
+            }
+            pursuitSkill=null;pursuitTarget=null;pursuitOwner=null;pursuitPath=null;
+        }
+        static void Follow(Char p,Char enemy,Skill sk){
+            if(!ReferenceEquals(pursuitSkill,sk)||!ReferenceEquals(pursuitTarget,enemy)){
+                ClearApproach();
+                pursuitOwner=p;pursuitTarget=enemy;pursuitSkill=sk;pursuitMap=TileMap.mapID;
+                pursuitPractice=OfflineLivingDuel.Active;
+                pursuitBout=pursuitPractice?-1:NroCup.Current.boutSerial;
+                pursuitSession=pursuitPractice?-1:NroCup.Current.sessionNo;
+                expires=Time.realtimeSinceStartup+5f;repath=0;
+            }
+            if(Time.realtimeSinceStartup<repath)return;
+            repath=Time.realtimeSinceStartup+.12f;
+            int dir=enemy.cx>=p.cx?1:-1, hold=M.Min(86,M.Max(0,sk.dx-14));
+            int x=Clamp(enemy.cx-dir*hold,0,M.Max(0,TileMap.pxw-1));
+            int y=Clamp(enemy.cy,0,M.Max(0,TileMap.pxh-1));
+            if(!pursuitPractice){x=Clamp(x,NroCupGround.Left(pursuitMap),NroCupGround.Right(pursuitMap));y=M.Min(y,NroCupGround.Top(pursuitMap,x));}
+            if(pursuitPath==null)pursuitPath=new MovePoint(x,y);
+            pursuitPath.xEnd=x;pursuitPath.yEnd=y;
+            p.currentMovePoint=pursuitPath;p.endMovePointCommand=null;
+            p.cdir=dir;
+        }
+        static bool KeyMove()=>GameCanvas.keyHold[1]||GameCanvas.keyHold[3]||
+            GameCanvas.keyHold[Main.isPC?21:2]||GameCanvas.keyHold[Main.isPC?23:4]||GameCanvas.keyHold[Main.isPC?24:6];
+        internal static void TickApproach(){
+            var sk=pursuitSkill;if(sk==null)return;
+            var p=pursuitOwner;var actor=pursuitTarget;
+            if(p==null||!ReferenceEquals(Char.myCharz(),p)||!ReferenceEquals(p.myskill,sk)||
+               TileMap.mapID!=pursuitMap||!ReferenceEquals(actor,p.charFocus)||!IsLiveOpponent(actor)||
+               pursuitPractice!=OfflineLivingDuel.Active||!pursuitPractice&&(NroCup.Current.boutSerial!=pursuitBout||NroCup.Current.sessionNo!=pursuitSession)||
+               Time.realtimeSinceStartup>=expires||KeyMove()||p.currentMovePoint!=null&&
+               !ReferenceEquals(p.currentMovePoint,pursuitPath)){
+                ClearApproach();return;
+            }
+            SendOrApproach(p,actor,sk);
+        }
+        static float nextHint;
+        static void Hint(string text){
+            if(string.IsNullOrEmpty(text)||Time.realtimeSinceStartup<nextHint)return;
+            nextHint=Time.realtimeSinceStartup+1.25f;
+            // No modal, no fabricated damage and no scoreboard/save write.
+            var p=Char.myCharz();GameScr.startFlyText(text,p.cx,p.cy-32,0,-1,mFont.MISS);
+        }
+        static void SendOrApproach(Char p,Char enemy,Skill sk){
+            bool practice=OfflineLivingDuel.Active;
+            var m=practice?OfflineLivingDuel.VisualMatch(out _):NroCup.Current?.matches[0];
+            if(m?.left==null||m.right==null){ClearApproach();return;}
+            int clock;
+            if(practice)OfflineLivingDuel.VisualMatch(out clock);
+            else clock=NroCup.Current.liveMs-NroCup.Current.boutStartMs;
+            var f=m.left;var learned=f.Skill(sk.template.id);
+            if(m.pendingLeft>=0||m.skillIntent>=0){ClearApproach();return;}
+            if(!Ai20Combat.Ready(f,learned,clock)){
+                ClearApproach();
+                if(learned==null)Hint("Chưa học chiêu này");
+                else if(f.ki<Ai20Combat.Cost(f,learned))Hint("Không đủ KI");
+                else if(clock<f.stunUntil)Hint("Đang bị choáng");
+                else if(clock<learned.readyAt)Hint("Chiêu đang hồi");
+                return;
+            }
+            if(!Ai20Combat.StrokeReach(learned.id,learned.dx,learned.dy,M.Abs((long)p.cx-enemy.cx),M.Abs((long)p.cy-enemy.cy))){
+                Follow(p,enemy,sk);return;
+            }
+            ClearApproach();p.cdir=p.cx<=enemy.cx?1:-1;
+            if(practice)OfflineLivingDuel.Fight(learned.id);
+            else if(!NroCup.Fight(0,learned.id,out var msg))Hint(msg);
+        }
+        internal static bool TrySkill(Skill skill)
+        {
+            if(!Captures){if(pursuitSkill!=null)ClearApproach();return false;}''')
+mod('NroRingWorld','''            if(OfflineLivingDuel.Active)OfflineLivingDuel.Fight(skill.template.id);
+            else if(arriving<=Time.realtimeSinceStartupAsDouble)NroCup.Fight(0,skill.template.id,out _);''','''            // Sync the actual target even when the ordinary focus finder also found
+            // a mob. Button presses and targeted taps never fall through to its HP.
+            p.mobFocus=null;p.npcFocus=null;p.itemFocus=null;
+            SendOrApproach(p,p.charFocus,skill);''')
+mod('NroRingWorld','''            if(OfflineLivingDuel.Active)OfflineLivingDuel.Dodge();''','''            ClearApproach();
+            if(OfflineLivingDuel.Active)OfflineLivingDuel.Dodge();''')
+
+mod('GameScr','''            LivingWorldActors.Tick();
+            if (LocalTraining.Flying''','''            LivingWorldActors.Tick();
+            NroRingWorld.TickApproach();
+            if (LocalTraining.Flying''')
+mod('GameScr','''\t\tprivate void UpdateKeyTouchControl()
+\t\t{''','''        // Receive a released tap directly in the boxes used by paintSelectedSkill /
+        // paintGamePad. A local duel doesn't route through the old NPC/PvP action
+        // key and its double-click/auto code can't consume the fist before casting.
+        bool DuelPadRelease(){
+            if(!NroRingWorld.Captures||!GameCanvas.isPointerClick||!GameCanvas.isPointerJustRelease||
+               GameCanvas.currentDialog!=null||GameCanvas.panel.isShow||GameCanvas.menu.showMenu||
+               NewBagUI.GI().isShow||ChatTextField.gI().isShow||ChatPopup.currChatPopup!=null||
+               NroPortableSaveMenu.BlocksGameplay||ModFunc.isEditButton||ModFunc.isShowMenuChat)return false;
+            Skill picked=null;
+            if(GameCanvas.isTouchControl&&isAnalog!=0&&GameCanvas.isPointerHoldIn(xF,yF,40,40)){
+                picked=Char.myCharz().myskill;mScreen.keyTouch=5;
+            }else if(isHaveSelectSkill){
+                var slots=Main.isPC?keySkill:onScreenSkill;
+                int n=slots==null||xS==null||yS==null?0:global::System.Math.Min(global::System.Math.Min(slots.Length,
+                    Main.isPC?slots.Length:nSkill),global::System.Math.Min(xS.Length,yS.Length));
+                for(int i=0;i<n;i++){
+                    if(slots[i]==null||!GameCanvas.isPointerHoldIn(xSkill+xS[i]-2,yS[i]-2,30,30))continue;
+                    selectedIndexSkill=i;keyTouchSkill=i;picked=slots[i];break;
+                }
+            }
+            if(picked==null)return false;
+            GameCanvas.clearAllPointerEvent();GameCanvas.keyPressed[Main.isPC?25:5]=false;auto=0;
+            return NroRingWorld.TrySkill(picked);
+        }
+        private void UpdateKeyTouchControl()
+        {''')
+mod('GameScr','''\t\t\tmScreen.keyTouch = -1;
+\t\t\tint num = 52;''','''            if(DuelPadRelease())return;
+            mScreen.keyTouch = -1;
+            int num = 52;''')
+# Only the authorized rival should be preferred over an NPC or monster overlapped by its sprite.
+mod('GameScr','''private IMapObject findClickToItem(int px, int py)
+\t\t{
+\t\t\tIMapObject mapObject = null;''','''private IMapObject findClickToItem(int px, int py)
+        {
+            if(NroRingWorld.Captures){
+                var e=LivingWorldActors.ActiveEnemy();
+                if(e!=null&&inRectangle(px,py,e.cx-e.getW()/2-5,e.cy-e.getH()-6,e.getW()+10,e.getH()+11))return e;
+            }
+            IMapObject mapObject = null;''')
+# When old ModFunc helpers are enabled, never let server-style auto or an empty
+# mob-vector silently set native cooldowns on the player during an isolated bout.
+mod('ModFunc','''public void AutoAttack()
+\t\t{
+\t\t\tChar @char''','''public void AutoAttack()
+        {
+            if(NroRingWorld.Captures)return;
+            Char @char''')
+mod('NroRingWorld','''            p.mobFocus=null;p.npcFocus=null;p.itemFocus=null;
+            SendOrApproach''','''            Char.isManualFocus=true;
+            p.mobFocus=null;p.npcFocus=null;p.itemFocus=null;
+            SendOrApproach''')
+mod('NroRingWorld','''            return true; // Pressing a spectator/queue slot never attacks the current opponent.''','''            else ClearApproach();
+            return true; // Pressing a spectator/queue slot never attacks the current opponent.''')
+mod('NroRingWorld','''            if(f.lastSkill>=0&&f.lastCastAt!=castAt){castAt=f.lastCastAt;ImpactFx(f,e.x,NroCupGround.Top(map,e.x)-e.y);}''','''            // Human impacts are rendered at resolution, including a KO that already advanced the queue.''')
+mod('NroRingVfx','''            var recipient = self ? src : dst;
+            flashes[next]''','''            var recipient = self ? src : dst;
+            if(ranked&&src.id=="player"){
+                int feet=NroCupGround.Top(TileMap.mapID,dst.x)-dst.y;
+                NroRingWorld.ImpactFx(src,dst.x,feet);
+                if(!hit&&!self)GameScr.startFlyText("Né / chặn",dst.x,feet-30,0,-1,mFont.MISS);
+            }
+            flashes[next]''')
+mod('NroCupRules','''            int impact=clock+Windup(sk);''','''            // A human's quick Kaioken is a contact attack, not the generic AI's
+            // 400ms telegraph. Beam and special cues and dodge checks remain.
+            int impact=clock+(left&&a.id==PlayerId&&sk.id==9?160:Windup(sk));''')
+mod('Service','''public void sendPlayerAttack(MyVector vMob, MyVector vChar, int type)
+\t\t{
+\t\t\tif (LocalTraining.Enabled)''','''public void sendPlayerAttack(MyVector vMob, MyVector vChar, int type)
+        {
+            if(NroRingWorld.Captures){
+                // Older input helpers send a character vector, not a mob. Never
+                // send a network PK request, damage unrelated mobs or count twice.
+                for(int i=0;vChar!=null&&i<vChar.size();i++){
+                    var to=vChar.elementAt(i) as Char;
+                    if(!NroRingWorld.IsLiveOpponent(to))continue;
+                    NroRingWorld.TryTouchFighter(to);break;
+                }
+                return;
+            }
+            if (LocalTraining.Enabled)''')
+NRO_FIGHT_36
+
+# World chat in the corner, stop the bot while interacting
+python3 - <<'NRO_HUD_36'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edits(file,pairs):
+    p=D/file; raw=p.read_bytes()
+    s=raw.decode('utf-8-sig').replace('\r\n','\n')
+    for old,new,*more in pairs:
+        n=more[0] if more else 1
+        if s.count(old)!=n: raise ValueError(f'{file}: expected {n} occurrences of {old[:76]!r}, got {s.count(old)}')
+        s=s.replace(old,new)
+    # Preserve mixed-case script paths, original encoding/line endings/Unity meta GUIDs.
+    p.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+(s.replace('\n','\r\n') if b'\r\n' in raw else s).encode())
+
+edits('ModFunc.cs',[
+ ('g.drawImage(imgLogoBig, GameCanvas.w / 2, 30, 3);',
+  '// No logo over the playfield. Keep the independent loading screen and application icon intact.')])
+edits('GameScr.cs',[('            if (ModFunc.imgLogoBig != null && GameCanvas.w < 330)\n                y = global::System.Math.Max(y, 32 + ModFunc.imgLogoBig.getHeight() / 2);\n','')])
+
+edits('OfflineAiChat.cs',[
+ ('publicAt=pollAt=nextUserAt=0;', 'publicAt=pollAt=nextUserAt=0;\n            OfflineWorldBanner.Clear();'),
+ ('''            if(!NroPortableSaveMenu.BlocksGameplay)
+                OfflineEconomy.Message("["+ChannelName(d.channel)+"] "+text);
+            if(d.channel==Channel.Map || d.channel==Channel.AiToAi ||
+                d.channel==Channel.World && d.map==TileMap.mapID && IsCupLine(d.kind))''',
+  '''            if(d.channel==Channel.World || d.channel==Channel.Private)
+                OfflineWorldBanner.Show(d.from,d.name,d.body,d.channel==Channel.Private);
+            // Only proximity speech belongs over a speaker. Off-map broadcasts never speak through the player.
+            if(d.channel==Channel.Map || d.channel==Channel.AiToAi)'''),
+ ('''            if (!NroPortableSaveMenu.BlocksGameplay)
+                OfflineEconomy.Message("[Thế giới] " + text);''',
+  '''            OfflineWorldBanner.Show(actorId,who,text,false);'''),
+ ('            Write(new Message(channel,TileMap.mapID,"player",contact,yourName+": "+message));',
+  '''            Write(new Message(channel,TileMap.mapID,"player",contact,yourName+": "+message));
+            if(channel==Channel.World) OfflineWorldBanner.Show("player",yourName,message,false);''')
+])
+
+banner='''using UnityEngine;
+
+namespace Game1
+{
+    // One transient view of real delivered/recorded events. Full messages stay in OfflineAiChat's bounded history.
+    internal static class OfflineWorldBanner
+    {
+        const float Duration=6.2f;
+        static string sender, title, text, monogram;
+        static Texture2D head;
+        static int headPart=-1, cachedZoom=-1;
+        static float until;
+        static GUIStyle nameStyle,bodyStyle,initialStyle;
+        internal static void Clear(){sender=title=text=monogram=null;head=null;headPart=cachedZoom=-1;until=0;}
+        internal static void Show(string id,string name,string message,bool direct)
+        {
+            if(string.IsNullOrEmpty(name)||string.IsNullOrEmpty(message))return;
+            sender=id;title=direct?"Tin riêng · "+name:name;text=message;
+            monogram=name.Substring(0,1);until=Time.unscaledTime+Duration;
+            var profile=id=="player"?null:OfflineLivingWorld.ProfileFor(id);
+            headPart=profile!=null?profile.HeadPart:id=="player"&&Char.myCharz()!=null?Char.myCharz().head:-1;
+            cachedZoom=-1;head=null;
+        }
+        internal static bool OnMap => LocalTraining.IsPlaying && LocalTraining.WorldReady && GameScr.instance!=null &&
+            ReferenceEquals(GameCanvas.currentScreen,GameScr.instance) && !Char.ischangingMap;
+        internal static Rect Layout(float w,float chatLeft)
+        {
+            float end=Mathf.Clamp(chatLeft-4,1,w-4);
+            float available=Mathf.Max(0,end-Mathf.Min(175,w*.34f));
+            float width=Mathf.Min(240,available);
+            return new Rect(end-width,4,width,48);
+        }
+        static void Style()
+        {
+            if(nameStyle!=null)return;
+            nameStyle=new GUIStyle(GUI.skin.label){fontSize=13,fontStyle=FontStyle.Bold,richText=false,clipping=TextClipping.Clip,
+                padding=new RectOffset(0,0,0,0)};
+            nameStyle.normal.textColor=new Color(1,.83f,.32f);
+            bodyStyle=new GUIStyle(nameStyle){fontSize=12,fontStyle=FontStyle.Normal,wordWrap=true};
+            bodyStyle.normal.textColor=Color.white;
+            initialStyle=new GUIStyle(nameStyle){alignment=TextAnchor.MiddleCenter,fontSize=18};
+        }
+        internal static void Paint(Rect r)
+        {
+            if(sender==null || Time.unscaledTime>=until || Event.current.type!=EventType.Repaint || r.width<66 ||
+                !OnMap || NroPortableSaveMenu.BlocksGameplay || GameCanvas.panel?.isShow==true || GameCanvas.menu?.showMenu==true ||
+                GameCanvas.currentDialog!=null || OfflineAiSocial.IsBlocked(sender) || LocalTraining.TeleportSwordCasting)return;
+            Style();
+            if(cachedZoom!=mGraphics.zoomLevel && GameScr.parts!=null)
+            {
+                cachedZoom=mGraphics.zoomLevel;
+                var rows=headPart>=0&&headPart<GameScr.parts.Length?GameScr.parts[headPart]?.pi:null;
+                // Load at most the single small HUD portrait. No actor, pose, outfit, or off-map game object is created.
+                if(rows!=null && rows.Length>0 && rows[0]!=null)head=SmallImage.HudIcon(rows[0].id)?.texture;
+            }
+            var old=GUI.color;
+            try
+            {
+                GUI.color=new Color(.07f,.055f,.04f,.78f);GUI.DrawTexture(r,Texture2D.whiteTexture);
+                var icon=new Rect(r.x+4,r.y+7,32,33);
+                GUI.color=Color.white;
+                if(head!=null)GUI.DrawTexture(icon,head,ScaleMode.ScaleToFit);
+                else GUI.Label(icon,monogram,initialStyle);
+                GUI.Label(new Rect(r.x+40,r.y+1,r.width-43,17),title,nameStyle);
+                GUI.Label(new Rect(r.x+40,r.y+17,r.width-44,30),text,bodyStyle);
+            }
+            finally{GUI.color=old;}
+        }
+    }
+}
+'''
+p=D/'OfflineWorldBanner.cs'
+if p.exists() or p.with_suffix('.cs.meta').exists():raise ValueError('HUD banner file already exists')
+p.write_text(banner,encoding='utf-8')
+p.with_suffix('.cs.meta').write_text('fileFormatVersion: 2\nguid: c4f1c222f6f1487b8b7db6fb37f074b2\n',encoding='utf-8')
+
+edits('../../NroPortableSaveMenu.cs',[
+ ('    private static Rect ToggleRect(float width) => new Rect(width - 94, 5, 88, 35);',
+  '''    // Chat is drawn by the native canvas in full-screen pixels, SAVE and the banner use safe-area units.
+    // Anchor to the chat button's LEFT edge, not the player/camera or a hard-coded iPhone resolution.
+    private static Rect BannerRect(float width)
+    {
+        var safe=Screen.safeArea;
+        float chatLeft=(Game1.GameScr.xC*global::System.Math.Max(1,Game1.mGraphics.zoomLevel)-safe.xMin)/MenuScale(safe);
+        return Game1.OfflineWorldBanner.Layout(width,chatLeft);
+    }
+    private static Rect ToggleRect(float width)
+    {
+        if(!Game1.OfflineWorldBanner.OnMap)return new Rect(width-94,5,88,35);
+        var b=BannerRect(width);
+        return b.x-94 >= width*.34f ? new Rect(b.x-94,5,88,35) :
+            new Rect(Mathf.Clamp(b.x,2,Mathf.Max(2,width-90)),b.yMax+2,88,35);
+    }'''),
+ ('        if (Game1.OfflineLivingDuel.Active) return; // Its own confirm/duel IMGUI owns these events.',
+  '''        if (!opened)Game1.OfflineWorldBanner.Paint(BannerRect(width));
+        if (Game1.OfflineLivingDuel.Active) return; // Practice controls remain on the native map.''')
+])
+edits('OfflineAiInteraction.cs',[
+ ('        private static MyVector nativeItems;',
+  '''        private static MyVector nativeItems;
+        private static Target held;
+        private static Command holdConfirm;
+        private static int heldMap,heldActor;
+        // Ownership follows this particular bot's native menu, its private chat, inspection, or its exact
+        // confirmation command; unrelated popups cannot extend it. No saved AI state or global pause is used.
+        internal static bool IsHeld(string id)
+        {
+            if(held==null||held.Id!=id)return false;
+            if(heldMap==TileMap.mapID && !Char.ischangingMap && held.Body.charID==heldActor &&
+               !NroRingWorld.Captures && LocalTraining.WorldReady &&
+               (NativeMenuActive || OfflineAiChatUi.With(held.Body) || OfflineLivingWorldUi.Inspecting(held.Body) ||
+                holdConfirm!=null && GameCanvas.currentDialog?.left==holdConfirm))return true;
+            held=null;holdConfirm=null;return false;
+        }
+        internal static void ReleaseHold(Char ch)
+        { if(held!=null && ReferenceEquals(ch,held.Body)){held=null;holdConfirm=null;} }
+        private static void Hold(Target t){held=t;heldMap=TileMap.mapID;heldActor=t.Body.charID;holdConfirm=null;}'''),
+ ('            OpenNative(options);','            OpenNative(options,target);',2),
+ ('            OpenNative(choices);','            OpenNative(choices,target);'),
+ ('        private static void OpenNative(MyVector options)', '        private static void OpenNative(MyVector options,Target target)'),
+ ('            GameCanvas.menu.startAt(options,0);','''            GameCanvas.menu.startAt(options,0);
+            if(NativeMenuActive){Hold(target);LivingWorldActors.FaceForInteraction(target.Body);}'''),
+ ('            Confirm("Bạn muốn','            Confirm(target,"Bạn muốn'),
+ ('            Confirm("Giao dịch ngoại tuyến','            Confirm(target,"Giao dịch ngoại tuyến'),
+ ('        private static void Confirm(string text,Action commit)','        private static void Confirm(Target target,string text,Action commit)'),
+ ('            GameCanvas.startYesNoDlg(text,new Command("Xác nhận",()=>',
+  '            Hold(target);\n            holdConfirm=new Command("Xác nhận",()=>'),
+ ('                GameCanvas.endDlg();\n                commit();\n            }),new Command("Hủy",()=>GameCanvas.endDlg()));',
+  '''                holdConfirm=null;GameCanvas.endDlg();commit();
+            });
+            GameCanvas.startYesNoDlg(text,holdConfirm,new Command("Hủy",()=>{holdConfirm=null;GameCanvas.endDlg();}));''')
+])
+edits('OfflineLivingWorldUi.cs',[('        internal static bool IsOpen => view != View.Closed;',
+ '        internal static bool IsOpen => view != View.Closed;\n        internal static bool Inspecting(Char actor)=>view==View.Profile && ReferenceEquals(actor,boundActor);')])
+edits('OfflineAiChatUi.cs',[('        internal static bool IsOpen => opened;',
+ '        internal static bool IsOpen => opened;\n        internal static bool With(Char actor)=>opened && tab==OfflineAiChat.Channel.Private && target!=null && ReferenceEquals(actor,target.Body);')])
+edits('LivingWorldActors.cs',[
+ ('        private static void Remove(Unit unit)\n        {','''        internal static void FaceForInteraction(Char ch)
+        {
+            if(!(ch is VisualActor actor)||actor.unit==null || actor.unit.cup || actor.unit.spar!=null || NroRingWorld.Captures)return;
+            var u=actor.unit;var p=Char.myCharz();
+            if(p!=null)ch.cdir=p.cx>=ch.cx?1:-1;
+            u.attacking=false;u.plannedSkill=-1;u.talkEnd=0;u.talkPeer=0;u.effectUntil=0;u.travelAt=0;
+            // Suspend an unfinished step in place. Its interpolation continues from here when the interaction closes.
+            ch.cf=0;ch.statusMe=1;
+        }
+        private static void Remove(Unit unit)
+        {
+            OfflineAiInteraction.ReleaseHold(unit.sprite);'''),
+ ('                if(u.moving){\n                    var w=OfflineLivingWorld.World;',
+  '''                if(OfflineAiInteraction.IsHeld(u.profile.Id))continue;
+                if(u.moving){
+                    var w=OfflineLivingWorld.World;'''),
+ ('            if(f.hp<old){\n                OfflineAiWitness.Hurt',
+  '''            if(f.hp<old){
+                OfflineAiInteraction.ReleaseHold(u.sprite);
+                OfflineAiWitness.Hurt'''),
+ ('u.native==null||u.native.hp<=0||u.native.hp<u.native.maxHp/3||u.profile==null||',
+  'u.native==null||u.native.hp<=0||u.native.hp<u.native.maxHp/3||u.profile==null||OfflineAiInteraction.IsHeld(u.profile.Id)||')
+])
+edits('Ai20Schedule.cs',[('} else if(t>=nextThink[i]){','} else if(t>=nextThink[i] && !OfflineAiInteraction.IsHeld(Ids[i])){')])
+edits('Ai20Parties.cs',[
+ ('if(away||c.nextDuelAt>tick||','if(away||OfflineAiInteraction.IsHeld(Ids[c.index])||c.nextDuelAt>tick||'),
+ ('if(c.index==i||(requested>=0&&i!=requested))continue;', 'if(c.index==i||(requested>=0&&i!=requested)||OfflineAiInteraction.IsHeld(Ids[i]))continue;')
+])
+NRO_HUD_36
+
+# Sell eligible bag items via their real vendor price and confirmation
+python3 - <<'NRO_BAG_36'
+from pathlib import Path
+g=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def edit(name,changes):
+ p=g/name
+ with p.open("r",encoding="utf-8",newline="") as f: s=f.read()
+ nl="\r\n" if "\r\n" in s else "\n"
+ for a,b in changes:
+  a=a.replace("\n",nl); b=b.replace("\n",nl)
+  if s.count(a)!=1: raise ValueError(name+": not exactly one "+a[:120])
+  s=s.replace(a,b,1)
+ with p.open("w",encoding="utf-8",newline="") as f:f.write(s)
+edit("Panel.cs",[
+('''            if(!worn && GameCanvas.panel.type==1) menu.addElement(new Command("Bán",this,3002,obj));
+            if(!worn) menu.addElement(new Command("Bỏ",this,2003,obj));''','''            if(!worn && LocalTraining.CanSellBagItem(obj)) menu.addElement(new Command("Bán",this,3002,obj));'''),
+('''                            myVector.addElement(new Command(mResources.MOVEOUT, this, 2003, currItem));''','''                            if (LocalTraining.IsPlaying)
+                            {
+                                if (LocalTraining.CanSellBagItem(currItem))
+                                    myVector.addElement(new Command("Bán", this, 3002, currItem));
+                            }
+                            else myVector.addElement(new Command(mResources.MOVEOUT, this, 2003, currItem));'''),
+('''                        if (position == 1)
+                        {
+                            myVector.addElement(new Command(mResources.SALE, this, 3002, currItem));
+                        }''','''                        if (position == 1 && (!LocalTraining.IsPlaying || LocalTraining.CanSellBagItem(currItem)))
+                        {
+                            myVector.addElement(new Command(mResources.SALE, this, 3002, currItem));
+                        }''')])
+edit("LocalTraining.cs",[('''        internal static void SellLocalItem(int where, int index)''','''        internal static bool CanSellBagItem(Item item) => playing && economy!=null && economy.QuoteBagItem(item,out _);
+        internal static void SellLocalItem(int where, int index)''')])
+edit("OfflineEconomy.cs",[('''        private void ConfirmSale(int index)
+        {
+            Item item = player.arrItemBag[index];
+            if (item == null || item==perpetualCard || IsUnlimitedBean(item) || !offers.TryGetValue(item.itemId, out OfflineAdventureData.Offer offer))
+            {
+                Message("Không thể bán vật phẩm này.");
+                return;
+            }
+            int value = SalePrice(offer);
+            string prompt = value == 0 ? "Bỏ " + item.template.name + " ×1? Món miễn phí không đổi được Ngọc Xanh."
+                : "Bán " + item.template.name + " ×1 lấy " + value + " Ngọc Xanh?";
+            Confirm(prompt, () =>
+            {
+                if (player.arrItemBag[index] != item) return;
+                RemoveOne(index);
+                if (value > 0) Credit(value);
+                LocalTraining.Save();
+                Message((value == 0 ? "Đã bỏ " : "Đã bán ") + item.template.name);
+            });
+        }''','''        // Native bag, compact bag and NPC vendor use the same authoritative resale price.
+        internal bool QuoteBagItem(Item item,out int value)
+        {
+            value=0;
+            if (item?.template==null || player?.arrItemBag==null || item.isLock || item.isSelect || item.quantity<=0 ||
+                item==perpetualCard || item==trainingCard || IsUnlimitedBean(item) || item.template.type==Item.TYPE_NHIEMVU ||
+                IsPorata(item.template.id) || IsCapsule(item.template.id) || item.template.id==521 ||
+                Array.IndexOf(player.arrItemBag,item)<0 ||
+                (player.arrItemBody!=null && Array.IndexOf(player.arrItemBody,item)>=0) ||
+                (discipleGear!=null && Array.IndexOf(discipleGear,item)>=0) ||
+                (player.arrItemBox!=null && Array.IndexOf(player.arrItemBox,item)>=0) ||
+                (progress.TryGetValue(item,out var gear) && gear.starter) ||
+                !offers.TryGetValue(item.itemId,out var offer) || offer.item!=item.template.id ||
+                TimedCharmTicks(offer)>0) return false;
+            value=SalePrice(offer);
+            return value>0; // Free, bound or unknown is never a destructive zero-ngọc sale.
+        }
+
+        private object pendingBagSale;
+        private void ConfirmSale(int index)
+        {
+            pendingBagSale=null;
+            var bag=player?.arrItemBag;
+            if (!LocalTraining.CanCommitAchievementReward(this) || bag==null || index<0 || index>=bag.Length ||
+                !QuoteBagItem(bag[index],out int value))
+            { Message("Không thể bán vật phẩm này."); return; }
+            Item item=bag[index];
+            Owned quote=AiRead(item);
+            if (quote==null) return;
+            int debt=global::System.Math.Min(value,global::System.Math.Max(0,wallet.reviveDebt));
+            string title=item.template.name+(quote.level>0?" +"+quote.level:"");
+            string prompt="Bán "+title+" ×1 lấy "+NinjaUtil.getMoneys(value)+" Ngọc Xanh?";
+            if (debt>0) prompt+="\\nTrừ phí hồi sinh: "+NinjaUtil.getMoneys(debt)+" ngọc.";
+            object ticket=pendingBagSale=new object();
+            GameCanvas.startYesNoDlg(prompt,new Command("Bán",()=>
+            {
+                if (!ReferenceEquals(pendingBagSale,ticket)) return;
+                pendingBagSale=null;
+                GameCanvas.endDlg();
+                if (!LocalTraining.CanCommitAchievementReward(this) || !ReferenceEquals(bag,player.arrItemBag) ||
+                    !ReferenceEquals(bag[index],item) || !QuoteBagItem(item,out int current) || current!=value ||
+                    !SameAiItem(quote,AiRead(item)) || debt!=global::System.Math.Min(value,global::System.Math.Max(0,wallet.reviveDebt)))
+                { Message("Món đồ hoặc giá bán đã thay đổi. Hãy chọn lại."); return; }
+                if (wallet.gems<0 || wallet.gems>int.MaxValue-(value-debt))
+                { Message("Ví không đủ chỗ nhận Ngọc Xanh."); return; }
+                int previousGems=wallet.gems,previousDebt=wallet.reviveDebt;
+                Owned[] previousBag=wallet.bag;
+                string before;
+                try { before=NroSaveCopy.GetGameString(saveKey); }
+                catch(Exception err) { Debug.LogException(err); Message("Chưa đọc được bản lưu. Chưa bán đồ."); return; }
+                try
+                {
+                    // Don't remove metadata until the same wallet has durably saved both sides.
+                    if (--item.quantity==0) bag[index]=null;
+                    Credit(value,notifyDebt:false);
+                    Save();
+                    PlayerPrefs.Save();
+                }
+                catch(Exception err)
+                {
+                    bag[index]=item;item.quantity=quote.qty;wallet.gems=previousGems;wallet.reviveDebt=previousDebt;
+                    wallet.bag=previousBag;UpdateBalance();
+                    try { NroSaveCopy.SetGameString(saveKey,before);PlayerPrefs.Save(); }
+                    catch(Exception io) { Debug.LogException(io); }
+                    LocalTraining.RequestAchievementSave();Debug.LogException(err);
+                    Message("Không lưu được giao dịch. Đã hoàn tác."); return;
+                }
+                if (bag[index]==null)
+                { progress.Remove(item);trainingArmorTime.Remove(item);cardTime.Remove(item); }
+                LocalTraining.RequestAchievementSave();
+                Message("Đã bán "+title+" ×1: +"+NinjaUtil.getMoneys(value-debt)+" Ngọc Xanh.");
+            }),new Command("Hủy",()=>
+            {
+                if (!ReferenceEquals(pendingBagSale,ticket)) return;
+                pendingBagSale=null;GameCanvas.endDlg();
+            }));
+        }'''),
+('''        internal void Credit(int amount, bool dropped = false)''','''        internal void Credit(int amount, bool dropped = false, bool notifyDebt = true)'''),
+('''            if (paid > 0) Message("Trừ phí hồi sinh: "''','''            if (paid > 0 && notifyDebt) Message("Trừ phí hồi sinh: "'''),
+('''.Where(i => items[i] != null && (!sale || !IsUnlimitedBean(items[i])))''','''.Where(i => items[i] != null && (!sale || QuoteBagItem(items[i],out _)))''')])
+NRO_BAG_36
+
+# Exact Thần Linh and Hủy Diệt rates on their existing drop sources
+python3 - <<'NRO_LOOT_36'
+from pathlib import Path
+g=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def edit(p, pairs):
+ with p.open("r",encoding="utf-8",newline="") as f:s=f.read()
+ nl="\r\n" if "\r\n" in s else "\n"
+ for a,b in pairs:
+  a,b=a.replace("\n",nl),b.replace("\n",nl)
+  if s.count(a)!=1:raise ValueError(str(p)+" anchor: "+a[:95])
+  s=s.replace(a,b,1)
+ with p.open("w",encoding="utf-8",newline="") as f:f.write(s)
+edit(g/"OfflineLoot.cs",[
+("            public int worldChance, dungeonChance, saleValue;","            public int chancePerThousand, saleValue;"),
+('''        internal static int BossDropChance(long health, long damage)
+        {
+            decimal strength = health + 1000m * damage;
+            if (strength >= 1500000000m) return 5;
+            if (strength >= 500000000m) return 4;
+            if (strength >= 100000000m) return 3;
+            if (strength >= 10000000m) return 2;
+            return 1;
+        }
+
+        internal void RollEquipment(Mob mob, bool dungeon, long baseDamage)
+        {
+            LootTier tier = mob.isBoss ? equipmentLoot.bosses : equipmentLoot.monsters;
+            int chance = dungeon ? tier.dungeonChance : tier.worldChance;
+            if (mob.isBoss)
+                chance = global::System.Math.Min(chance, BossDropChance(mob.maxHp, baseDamage));
+            if (UnityEngine.Random.Range(0, 100) >= chance) return;''','''        // Odds are per eligible kill of the associated family, not per piece or boss strength.
+        private const int EquipmentRollSpan = 1000;
+        private LootTier EquipmentTier(bool boss) => boss ? equipmentLoot.bosses : equipmentLoot.monsters;
+        private static bool EquipmentWon(LootTier tier, int roll) => roll < tier.chancePerThousand;
+
+        internal void RollEquipment(Mob mob)
+        {
+            LootTier tier = EquipmentTier(mob.isBoss);
+            if (!EquipmentWon(tier, UnityEngine.Random.Range(0, EquipmentRollSpan))) return;''')])
+edit(g/"LocalTraining.cs",[("economy.RollEquipment(target, dungeons.Running, actors.BaseDamage(target));","economy.RollEquipment(target);")])
+edit(g/"OfflineAiEconomy.cs",[
+('''        private static int AiRoll(ref uint seed,int span) => (int)(AiRandom(ref seed) % (uint)span);''','''        private static int AiRoll(ref uint seed,int span) => (int)(AiRandom(ref seed) % (uint)span);
+
+        private static int AiEquipmentRoll(ref uint seed)
+        {
+            // Xorshift32 traverses non-zero uints. Shift to a zero-based domain
+            // and reject its short tail rather than bias the per-mille roll.
+            const uint cutoff = uint.MaxValue - uint.MaxValue % EquipmentRollSpan;
+            uint zeroBased;
+            do { zeroBased = AiRandom(ref seed) - 1U; } while (zeroBased >= cutoff);
+            return (int)(zeroBased % EquipmentRollSpan);
+        }'''),
+('''            var tier=boss?equipmentLoot.bosses:equipmentLoot.monsters;
+            int chance=dungeon?tier.dungeonChance:tier.worldChance;
+            if (boss) chance=Num.Min(chance,BossDropChance(killedMaxHp,Num.Max(0L,baseDamage)));
+            if (tier.pieces.Length>0 && AiRoll(ref seed,100)<chance)
+                AiBookDrop(c,tier.pieces[AiRoll(ref seed,tier.pieces.Length)].id);''','''            var tier=EquipmentTier(boss);
+            if (tier.pieces.Length>0 && EquipmentWon(tier,AiEquipmentRoll(ref seed)))
+                AiBookDrop(c,tier.pieces[AiRoll(ref seed,tier.pieces.Length)].id);''')])
+edit(Path("Assets/Resources/BundledGameData/offline_equipment_loot.json"),[
+ ('"worldChance":2,"dungeonChance":5','"chancePerThousand":5'),
+ ('"worldChance":5,"dungeonChance":5','"chancePerThousand":3')])
+NRO_LOOT_36
