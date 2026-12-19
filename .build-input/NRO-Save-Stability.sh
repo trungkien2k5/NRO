@@ -23362,3 +23362,145 @@ for field,socket in (('level','false'),('sockets','true')):
     s=s[:a]+replace_one(s[a:b],finish,dest,'post-success '+field)+s[b:]
 p.write_text(s,encoding='utf-8')
 NRO_WORLD_FORGE_NEWS
+
+# The catalog ordinals are serialized by offline AI and used as mob template IDs:
+# remove these two from encounters without deleting or renumbering catalog records.
+python3 - <<'NRO_34_REMOVE_BOSSES'
+import json
+from pathlib import Path
+base = Path("Assets/Resources/BundledGameData")
+targets = {"SUPERBOJACK", "THODAICA"}
+def rewrite(path, mutate):
+    raw = path.read_text(encoding="utf-8")
+    obj = json.loads(raw)
+    mutate(obj)
+    path.write_text(json.dumps(obj,ensure_ascii=False,separators=(",",":")) + ("\n" if raw.endswith("\n") else ""),encoding="utf-8")
+def unplace(entities):
+    disabled = [b for b in entities["bosses"] if b["key"] in targets]
+    if len(disabled) != 2 or set(b["key"] for b in disabled) != targets:
+        raise ValueError("Missing or duplicate retired boss definition")
+    for b in disabled:
+        b["maps"] = []
+def reparent(adventure):
+    groups = [p for p in adventure["phases"] if p["boss"] == "SUPERBOJACK"]
+    if len(groups) != 1 or groups[0]["afterDefeat"] or groups[0]["children"].count("BOJACK") != 1 or any(p["boss"]=="BOJACK" for p in adventure["phases"]):
+        raise ValueError("Unexpected Bojack group topology")
+    group = groups[0]
+    group["boss"] = "BOJACK"
+    group["children"].remove("BOJACK")
+rewrite(base/"world_entities.json", unplace)
+rewrite(base/"offline_adventure.json", reparent)
+p = Path("Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs")
+s = p.read_text(encoding="utf-8")
+old = '|| key == "SUPER_BROLY_RED" || key == "BROLYKHOINGUYEN";'
+if s.count(old) != 1: raise ValueError("Missing previous retired-boss guard")
+s = s.replace(old,old[:-1]+'\n            || key == "SUPERBOJACK" || key == "THODAICA";')
+p.write_text(s,encoding="utf-8")
+NRO_34_REMOVE_BOSSES
+
+
+# Retire a bypassable Fide map and individually audited name-only NPC placements.
+# Keep template indices, shared sprites, historic achievement IDs and all save data.
+python3 - <<'NRO_FIDE_SCENERY'
+import json
+from pathlib import Path
+p = Path('Assets/Resources/BundledGameData')
+def read(stem):
+    return json.loads((p / (stem + '.json')).read_text(encoding='utf-8-sig'))
+def need(ok, msg):
+    if not ok: raise SystemExit('NRO Fide cleanup: ' + msg)
+w = read('world_catalog')
+by = {m['id']:m for m in w['maps']}
+need(len(by) == len(w['maps']), 'duplicate map IDs')
+e = read('world_entities')
+q = read('offline_adventure')
+raw = read('task_sub_template')['entries']
+shops = {offer['npc'] for offer in read('offline_shops')['offers']}
+placements = ((80,60,'Goku SSJ'), (0,52,'Hùng Vương'), (46,65,'Yarirobe'),
+              (45,67,'Mr Popo'), (102,68,'Panchy'), (51,76,'King Furry'), (126,77,'Cây Thông'))
+steps = [s for quest in q['quests'] for s in quest['steps']]
+need(not any(81 in s['values'] for s in steps if s['kind'] in ('v','i','a'))
+     and not any(s['map'] == 81 for s in raw)
+     and not any(81 in d['maps'] for d in q['dungeons'])
+     and not any(81 in b.get('maps',[]) for b in e['bosses']), 'map 81 gained authored content')
+defs = {d['id']: d['name'] for d in e['npcs']}
+for mid, tid, name in placements:
+    need(defs.get(tid) == name and tid not in shops and
+         not any(tid in s['values'] for s in steps if s['kind'] in ('n','c')) and
+         not any(s['npc_id'] == tid for s in raw), 'NPC has changed or gained a function: ' + name)
+def edges_to(mid): return [(m['id'],t) for m in by.values() for t in m['portals'] if t['mapId'] == mid]
+if 81 in by:
+    retired = by[81]
+    need(retired['name'] == 'Hang quỷ chim' and not retired['npcs'], 'unexpected map/NPC')
+    need(sorted(t['mapId'] for t in retired['portals']) == [77,82] and
+         sorted(mid for mid,t in edges_to(81)) == [77,82], 'map 81 gate topology changed')
+    mobs = lambda m: {s['typeId'] for s in m['mobs']}
+    need(mobs(retired) <= mobs(by[77]) | mobs(by[82]), 'unique mob in Hang quỷ chim')
+    # Keep each physical trigger and its flags. Use the arrival point on the far side,
+    # NOT the x/y that used to be on the retired map.
+    for mid,t in edges_to(81):
+        other = 82 if mid == 77 else 77
+        out = next(z for z in retired['portals'] if z['mapId'] == other)
+        for k in ('mapId','name','x','y'): t[k] = out[k]
+    w['maps'] = [m for m in w['maps'] if m['id'] != 81]
+    del by[81]
+need(not edges_to(81) and all(any(t['mapId'] == b for t in by[a]['portals']) for a,b in ((77,82),(82,77))),
+     'obsolete or disconnected portal')
+for mid,tid,name in placements:
+    npcs = by[mid]['npcs']
+    victims = [n for n in npcs if n['typeId'] == tid]
+    need(len(victims) <= 1 and not any(n.get('greeting','').strip() for n in victims),
+         'duplicate NPC or new dialogue: ' + name)
+    by[mid]['npcs'] = [n for n in npcs if n['typeId'] != tid]
+(p/'world_catalog.json').write_text(json.dumps(w, ensure_ascii=False, separators=(',',':')), encoding='utf-8')
+NRO_FIDE_SCENERY
+
+# iOS only: native launch screen and Unity gameplay support both landscape
+# directions. Do not alter the shared orientation setting for Android/desktop.
+python3 - <<'NRO_LANDSCAPE_PY'
+from pathlib import Path
+
+def patch_one(path, changes):
+    original = path.read_bytes()
+    lf = original.replace(b"\r\n", b"\n")
+    newline = b"\r\n" if b"\r\n" in original else b"\n"
+    for old, new in changes:
+        old, new = old.encode("utf-8"), new.encode("utf-8")
+        if lf.count(new) == 1: continue
+        if lf.count(old) != 1:
+            raise SystemExit(f"iOS landscape anchor mismatch: {path} ({old[:48]!r})")
+        lf = lf.replace(old, new, 1)
+    result = lf.replace(b"\n", newline)
+    if result != original: path.write_bytes(result)
+
+main = Path("Assets/Scripts/Assembly-CSharp/Game1/Main.cs")
+sign = "        private void Awake()"
+policy = """#if UNITY_IOS && !UNITY_EDITOR
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSplashScreen)]
+        private static void LockIosToLandscape()
+        {
+            Screen.autorotateToLandscapeLeft = true;
+            Screen.autorotateToLandscapeRight = true;
+            Screen.autorotateToPortrait = false;
+            Screen.autorotateToPortraitUpsideDown = false;
+            Screen.orientation = ScreenOrientation.AutoRotation;
+        }
+#endif
+
+"""
+call = "\t\t\t\tScreen.orientation = ScreenOrientation.AutoRotation;"
+patch_one(main, [(sign, policy+sign), (call, "#if UNITY_IOS && !UNITY_EDITOR\n\t\t\t\tLockIosToLandscape();\n#else\n"+call+"\n#endif")])
+
+editor = Path("Assets/Editor/OfflineFiles.cs")
+anchor = "        plist.WriteToFile(path);"
+replacement = """        // UIKit reads the supported mask before managed code or the first scene runs.
+        foreach (string key in new[] { "UISupportedInterfaceOrientations",
+            "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad" })
+        {
+            var orientations = plist.root.CreateArray(key);
+            orientations.AddString("UIInterfaceOrientationLandscapeLeft");
+            orientations.AddString("UIInterfaceOrientationLandscapeRight");
+        }
+""" + anchor
+patch_one(editor, [(anchor, replacement)])
+NRO_LANDSCAPE_PY
