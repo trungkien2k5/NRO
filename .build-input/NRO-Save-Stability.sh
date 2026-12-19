@@ -23158,3 +23158,207 @@ edit(modal,[
     ("if (GUI.Button(ToggleRect(width),", "if (Game1.NroAchievementScreen.Open) return;\n        if (GUI.Button(ToggleRect(width),")
 ])
 NRO_ACH_HOOKS
+# Bot-only bound Angel birth set, native training loot/forging and session upgrade news.
+python3 - <<'NRO_AI_GOLD_GEAR_V1'
+from pathlib import Path
+d=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(file, replacements):
+ p=d/(file+'.cs');s=p.read_text(encoding='utf-8-sig')
+ for a,b in replacements:
+  n=s.count(a)
+  if n!=1:raise SystemExit('AI gear hook '+file+' expected one, got '+str(n)+': '+a[:92])
+  s=s.replace(a,b,1)
+ p.write_text(s,encoding='utf-8')
+edit('OfflineLivingWorld',[
+ ('readyToReport=elapsed>=300; dirty=saved==null','readyToReport=elapsed>=300; dirty=dirty || saved==null'),
+ ('internal int HeadPart=-1, Portrait=-1','internal int GoldGearRows;\n            internal int HeadPart=-1, Portrait=-1'),
+ ('Citizen d=Citizens[c.index]; int head=-1,body=-1,leg=-1;','Citizen d=Citizens[c.index]; int head=-1,body=-1,leg=-1,goldRows=0;'),
+ ('account.AiGearNames(c),c.power','account.AiGearNames(c,out goldRows),c.power'),
+ ('p.HeadPart=head<0?d.Head:head;', 'p.GoldGearRows=goldRows;p.HeadPart=head<0?d.Head:head;'),
+ ('public int schema,planet,gems','public int aiBirthGearVersion;\n            public int schema,planet,gems'),
+ ('c.bag=ResizeBound(c.bag,24);c.body=ResizeBound(c.body,15);','c.bag=ResizeBound(c.bag,24);c.body=ResizeBound(c.body,15);\n                    if(account!=null && account.AiMigrateBirthGear(c))dirty=true;')
+])
+edit('OfflineLivingWorldUi',[
+ ('private static GUIStyle wrap, heading;', 'private static GUIStyle wrap, heading, angelName;'),
+ ('heading = new GUIStyle(GUI.skin.label)', 'angelName=new GUIStyle(wrap);angelName.normal.textColor=new Color(1f,.82f,.25f,1f);\n                heading = new GUIStyle(GUI.skin.label)'),
+ ('items[i],wrap);','items[i],(profile.GoldGearRows&(1<<i))!=0?angelName:wrap);'),
+ ('"• " + gear[i], wrap);','"• " + gear[i], (profile.GoldGearRows&(1<<i))!=0?angelName:wrap);')
+])
+edit('OfflineAiEconomy',[
+ ('internal string[] AiGearNames(Citizen c)\n        {','internal string[] AiGearNames(Citizen c,out int goldRows)\n        {\n            goldRows=0;'),
+ ('string label=record.template.name;','if(record.template.id>=1048&&record.template.id<=1062)goldRows|=1<<result.Count;\n                string label=record.template.name;'),
+ ('private readonly AiCatalogItem[,] aiSeedGear', 'private readonly AiCatalogItem[,] aiAngelGear=new AiCatalogItem[3,5];\n        private readonly AiCatalogItem[,] aiSeedGear'),
+ ('aiCatalog.Add(offer.id,record);','''aiCatalog.Add(offer.id,record);
+            if(offer.npc==AngelStore && offer.id==320000+offer.item && offer.item>=1048 && offer.item<=1062 && slot>=0 && slot<5)
+                for(int race=0;race<3;race++)if(template.gender==race||template.gender==3)
+                { var prior=aiAngelGear[race,slot];if(prior==null||prior.template.gender==3 && template.gender==race)aiAngelGear[race,slot]=record; }'''),
+ ('        internal void AiSeedEquipment(Citizen c)', '''        // Bound starter gear never enters player or AI trade; bought/looted copies keep normal
+        // strength/race requirements. Migrate the old default records in place (keep their level,
+        // sockets and stones); never change another earned item. No stock, cash or HP is re-granted on load.
+        internal bool AiMigrateBirthGear(Citizen c)
+        {
+            if(c==null || c.aiBirthGearVersion>=1 || c.planet<0 || c.planet>2 || c.body==null || c.body.Length<5)return false;
+            EnsureAiCatalog();int race=c.planet;
+            for(int slot=0;slot<5;slot++)if(aiAngelGear[race,slot]==null)return false;
+            for(int slot=0;slot<5;slot++){
+                var held=c.body[slot];var birth=aiAngelGear[race,slot];
+                if(!AiValid(held))c.body[slot]=new Owned{offer=birth.offer.id,qty=1,starter=true};
+                else if(held.starter && aiSeedGear[race,slot]!=null && held.offer==aiSeedGear[race,slot].offer.id)
+                    held.offer=birth.offer.id;
+            }
+            c.aiBirthGearVersion=1;return true;
+        }
+
+        internal void AiSeedEquipment(Citizen c)'''),
+ ('''            int race=Num.Max(0,Num.Min(2,c.planet));
+            for (int slot=0; slot<Num.Min(c.body.Length,5); slot++)
+            {
+                var starter=aiSeedGear[race,slot];
+                if (!AiValid(c.body[slot]) && starter!=null && c.power >= starter.template.strRequire)
+                    c.body[slot]=new Owned { offer=starter.offer.id,qty=1,starter=true };
+            }''','            AiMigrateBirthGear(c);'),
+ ('int attackPercent=0,hpPercent=0,kiPercent=0,attackStars=0;', 'int attackPercent=0,hpPercent=0,kiPercent=0,attackStars=0,holes=0;'),
+ ('''if (entry==null || !AiFits(c,entry) || entry.slot!=i) continue;
+                    if (i>=0 && i<=5) attackStars+=AiCountCrystals(owned,AttackCrystal);''','''if (entry==null || !AiFits(c,entry) || entry.slot!=i) continue;
+                    if (i<=5){attackStars+=AiCountCrystals(owned,AttackCrystal);
+                        holes+=Num.Max(0,Num.Min(MaxSockets,owned.sockets));}'''),
+ ('damage=AddPercent(AddPercent(damage,attackPercent),attackStars*3);','damage=AddPercent(AddPercent(damage,attackPercent),attackStars*3+holes*3);'),
+ ('hp=AddPercent(hp,hpPercent);ki=AddPercent(ki,kiPercent);','hp=AddPercent(hp,hpPercent+holes*10);ki=AddPercent(ki,kiPercent);'),
+ ('private static bool AiForgeHere(', 'internal static bool AiForgeHere('),
+ ('private Ai20EconomyResult AiForge(Citizen c,LocalWorldCatalog.Map map,ref uint seed,bool sockets,out string name)\n        {\n            name=string.Empty;', 'private Ai20EconomyResult AiForge(Citizen c,LocalWorldCatalog.Map map,ref uint seed,bool sockets,out string name,out int milestone)\n        {\n            milestone=0;name=string.Empty;'),
+ ('item.sockets++;return Ai20EconomyResult.DrillOk;', 'milestone=++item.sockets;return Ai20EconomyResult.DrillOk;'),
+ ('item.level++;return Ai20EconomyResult.UpgradeOk;', 'milestone=++item.level;return Ai20EconomyResult.UpgradeOk;'),
+ ('''internal Ai20EconomyResult AiEconomyStep(Citizen c,int goal,uint seed,out string itemName)
+        {
+            itemName=string.Empty;''','''internal Ai20EconomyResult AiEconomyStep(Citizen c,int goal,uint seed,out string itemName)
+        {return AiEconomyStep(c,goal,seed,out itemName,out _);}
+        internal Ai20EconomyResult AiEconomyStep(Citizen c,int goal,uint seed,out string itemName,out int milestone)
+        {
+            milestone=0;itemName=string.Empty;'''),
+ ('ref seed,false,out itemName);\n                case Ai20Goal.Socket', 'ref seed,false,out itemName,out milestone);\n                case Ai20Goal.Socket'),
+ ('ref seed,true,out itemName);\n                case Ai20Goal.Potential', 'ref seed,true,out itemName,out milestone);\n                case Ai20Goal.Potential'),
+ ('''AiStore(c,slot,entry.offer.id);c.aiDrops[i]=0;itemName=entry.template.name;''','''AiStore(c,slot,entry.offer.id);c.aiDrops[i]=0;itemName=entry.template.name;
+                        // Only gear that was really rolled and collected can be considered here.
+                        // Swap into its existing inventory slot; never synthesize or destroy either item.
+                        if(entry.slot>=0 && c.bag[slot].qty==1 && AiFits(c,entry)) {
+                            var previous=c.body[entry.slot];
+                            if(AiScore(c,entry,c.bag[slot])>AiScore(c,AiKnown(previous),previous)) {
+                                c.body[entry.slot]=c.bag[slot];c.bag[slot]=previous;
+                            }
+                        }'''),
+ ('''        private bool AiEquipFromBag''','''        private static long AiScore(Citizen c,AiCatalogItem data,Owned gear) {
+            if(data==null)return -1;
+            var raw=AiGearValue(data,gear?.level??0);
+            int open=gear==null?0:Num.Max(0,Num.Min(MaxSockets,gear.sockets));
+            return NroSafeStats.Add(raw,NroSafeStats.Add(NroSafeStats.Multiply(NroSafeStats.PercentOf(c.baseDamage,open*3+AiCountCrystals(gear,AttackCrystal)*3),200L),NroSafeStats.Multiply(NroSafeStats.PercentOf(c.baseHp,open*10),2L)));
+        }
+        private bool AiEquipFromBag'''),
+ ('AiGearValue(record,item.level)-AiGearValue(AiKnown(current),current?.level??0)','AiScore(c,record,item)-AiScore(c,AiKnown(current),current)'),
+ ('if (gear?.crystals!=null)', 'if (gear!=null && gear.crystals!=null)'),
+ ('long score=gear.template.strRequire;', 'long score=0; // requirements are eligibility, not combat value'),
+ ('if (stat!=null && stat.value>0)\n                    score=NroSafeStats.Add(score,NroSafeStats.Multiply(\n                        NroSafeStats.Add((long)stat.value,UpgradeStatBonus(stat.value,level)),\n                        stat.id==0||stat.id==14||stat.id==47?200L:2L));','''if(stat!=null && stat.value>0){
+                    long unit=(stat.id==22||stat.id==23)?stat.value*1000L:stat.value;
+                    score=NroSafeStats.Add(score,NroSafeStats.Multiply(NroSafeStats.Add(unit,UpgradeStatBonus(unit,level)),
+                        stat.id==0||stat.id==14||stat.id==47?200L:2L));
+                }''')
+])
+edit('Ai20Schedule',[
+ ('{var r=account.AiEconomyStep(c,(int)goal,Next(c),out var item);','''{var r=account.AiEconomyStep(c,(int)goal,Next(c),out var item,out int milestone);'''),
+ ('if(r==Ai20EconomyResult.Pickup)Increment(ref c.loot);','''if(r==Ai20EconomyResult.Pickup)Increment(ref c.loot);
+                if(!away && milestone>=5 && (r==Ai20EconomyResult.DrillOk || r==Ai20EconomyResult.UpgradeOk))
+                    OfflineAiChat.AnnounceForge(Ids[c.index],Citizens[c.index].Name,item,r==Ai20EconomyResult.DrillOk,milestone);'''),
+ ('''                if(g==Ai20Goal.Shop||g==Ai20Goal.Upgrade||g==Ai20Goal.Socket||g==Ai20Goal.Wardrobe||g==Ai20Goal.Potential){
+                    Economic(c,g,away);if(g!=Ai20Goal.Potential&&map.npcs?.Length==0)TravelFor(c,c.homeMap,local);}''','''                if(g==Ai20Goal.Upgrade||g==Ai20Goal.Socket){
+                    if(OfflineEconomy.AiForgeHere(map))Economic(c,g,away);
+                    else {int forge=ForgeDestination(c);if(forge>=0)TravelFor(c,forge,local);}
+                }else if(g==Ai20Goal.Shop||g==Ai20Goal.Wardrobe||g==Ai20Goal.Potential){
+                    Economic(c,g,away);if(g!=Ai20Goal.Potential&&map.npcs?.Length==0)TravelFor(c,c.homeMap,local);}'''),
+ ('            void ActionsAtMap(CitizenSave c,long tick,bool away)', '''            static int[] forgeMaps;
+            int ForgeDestination(CitizenSave c) {
+                if(forgeMaps==null){var maps=LocalWorldCatalog.Maps;var found=new System.Collections.Generic.List<int>();
+                    for(int z=0;z<maps.Length;z++){var m=maps[z];if(m!=null&&IsMap(m.id)&&OfflineEconomy.AiForgeHere(m))found.Add(m.id);}
+                    forgeMaps=found.ToArray();}
+                for(int k=0;k<forgeMaps.Length;k++){int v=forgeMaps[(k+c.index)%forgeMaps.Length];if(Admit(c,v)&&Path(c.map,v)>=0)return v;}
+                for(int k=0;k<forgeMaps.Length;k++){int v=forgeMaps[(k+c.index)%forgeMaps.Length];if(Admit(c,v))return v;}
+                return -1;
+            }
+            void ActionsAtMap(CitizenSave c,long tick,bool away)''')
+])
+NRO_AI_GOLD_GEAR_V1
+# All 20 resident identities share the native cost resolver in map, expeditions,
+# sparring and arena. Check the existing stable ID (including saved matches);
+# never waive the player's KI, change a skill template, or refill on each cast.
+python3 - <<'AI33_KI'
+from pathlib import Path
+d=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def change(name,*pairs):
+    p=d/name
+    s=p.read_text(encoding="utf-8-sig")
+    for a,b in pairs:
+        if s.count(a)!=1: raise SystemExit("NRO AI free-KI hook mismatch: "+name+" "+a[:95])
+        s=s.replace(a,b,1)
+    p.write_text(s,encoding="utf-8")
+
+change("Ai20Combat.cs",
+ ('        internal static long Cost(Ai20Fighter a,Ai20Skill s)=>s.manaType==1?',
+  '''        internal static bool UsesFreeKi(Ai20Fighter a)=>a!=null && OfflineLivingWorld.Index(a.id,out _);
+        internal static long Cost(Ai20Fighter a,Ai20Skill s)=>UsesFreeKi(a)?0L:s.manaType==1?'''),
+ ('if(a.transformUntil>now||a.ki<a.maxKi/3)continue;', 'if(a.transformUntil>now||!UsesFreeKi(a)&&a.ki<a.maxKi/3)continue;'))
+change("LivingWorldActors.cs",
+ ('if((f.hp<f.maxHp/3||f.ki<f.maxKi/5)&&ms>=f.beanReady){','if(f.hp<f.maxHp/3&&ms>=f.beanReady){'),
+ ('c.map==c.homeMap&&(f.hp<f.maxHp||f.ki<f.maxKi)){','c.map==c.homeMap&&f.hp<f.maxHp){'))
+change("OfflineLivingWorld.cs",
+ ('BootstrapStat(ref c.baseHp,ref budget,0,200); BootstrapStat(ref c.baseKi,ref budget,1,120);','BootstrapStat(ref c.baseHp,ref budget,0,200); // Keep native starting KI; do not spend potential on KI.'))
+change("OfflineAiEconomy.cs",
+ ('''            int first=AiRoll(ref seed,5);
+            for(int i=0;i<5;i++)
+            {
+                int stat=(first+i)%5;
+                long basis=stat==0?c.baseHp:stat==1?c.baseKi:stat==2?c.baseDamage:stat==3?c.baseArmor:c.baseCrit;''',
+ '''            // Uniform rotation of HP, damage, armor, crit. Saved KI is never reduced or spent on.
+            int first=AiRoll(ref seed,4);
+            for(int i=0;i<4;i++)
+            {
+                int slot=(first+i)%4,stat=slot==0?0:slot+1;
+                long basis=stat==0?c.baseHp:stat==2?c.baseDamage:stat==3?c.baseArmor:c.baseCrit;'''),
+ ('                        case 1:c.baseKi=NroSafeStats.Add(c.baseKi,gain);break;\n',''))
+change("OfflineAiFusion.cs",
+ ('''            int first=(int)((c.index+(p.power%3))%3);
+            for(int i=0;i<3;i++)
+            {
+                int stat=(first+i)%3;
+                long value=stat==0?p.maxHp:stat==1?p.maxKi:p.attack;''',
+ '''            int first=(c.index+(int)(p.power%2))&1;
+            for(int i=0;i<2;i++)
+            {
+                int stat=((first+i)&1)==0?0:2;
+                long value=stat==0?p.maxHp:p.attack;'''),
+ ('                else if(stat==1){p.maxKi+=gain;p.ki=NroSafeStats.Restore(p.ki,p.maxKi,gain);}\n',''))
+AI33_KI
+# World channel forge milestones on live successful player/bot changes only.
+python3 - <<'NRO_WORLD_FORGE_NEWS'
+from pathlib import Path
+base = Path('Assets/Scripts/Assembly-CSharp/Game1')
+def replace_one(s, old, new, label):
+    if s.count(old) != 1:
+        raise SystemExit('NRO world forge: expected one ' + label)
+    return s.replace(old,new,1)
+p = base / 'OfflineAiChat.cs'
+s = p.read_text(encoding='utf-8-sig')
+anchor='        private static void Write(Message msg)'
+s = replace_one(s,anchor,'        // Called at one authoritative successful forge transition only, never by UI repaint,\n        // a save restore, a failed chance roll, or an offline catch-up summary.\n        internal static void AnnounceForge(string actorId,string actorName,string itemName,bool isSocket,int newValue)\n        {\n            if (!LocalTraining.IsPlaying || newValue < 5 || (actorId != "player" && ActorIndex(actorId) < 0)) return;\n            if (actorId != "player" && OfflineAiSocial.IsBlocked(actorId)) return;\n            string who = AiChatLanguage.Clean(actorName,32);\n            string what = AiChatLanguage.Clean(itemName,64);\n            if (who.Length == 0 || what.Length == 0) return;\n            string number = newValue.ToString(System.Globalization.CultureInfo.InvariantCulture);\n            string text = "Chúc mừng " + who + " đã thành công đập " + what + " lên " +\n                (isSocket ? number + " sao" : "+" + number);\n            // Forge milestones are system announcements, not AI improv: don\'t randomly\n            // suppress them, schedule follow-up conversation, or show a second map bubble.\n            Write(new Message(Channel.World,TileMap.mapID,actorId,null,text));\n            if (!NroPortableSaveMenu.BlocksGameplay)\n                OfflineEconomy.Message("[Thế giới] " + text);\n        }\n\n'+anchor,'chat ring')
+p.write_text(s,encoding='utf-8')
+p = base / 'OfflineGear.cs'
+s = p.read_text(encoding='utf-8-sig')
+for field,socket in (('level','false'),('sockets','true')):
+    inc='            state.'+field+'++;'
+    a=s.find(inc)
+    if a < 0 or s.count(inc)!=1:
+        raise SystemExit('NRO world forge: missing '+field+' increment')
+    # Restrict to this transition, never embed, restore or a failed random roll.
+    b=s.index(chr(10)+'        }',a)
+    finish='            FinishGearChange(slot);'
+    dest=finish+chr(10)+'            OfflineAiChat.AnnounceForge("player",player.cName,slot.item.template.name,'+socket+',state.'+field+');'
+    s=s[:a]+replace_one(s[a:b],finish,dest,'post-success '+field)+s[b:]
+p.write_text(s,encoding='utf-8')
+NRO_WORLD_FORGE_NEWS
