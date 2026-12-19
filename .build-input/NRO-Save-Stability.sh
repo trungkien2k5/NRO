@@ -29573,3 +29573,55 @@ replace('''            var names = quest.steps.Select(entry => RemovedBossObject
 path.write_text(source, encoding="utf-8")
 catalog.write_text(patched_catalog, encoding="utf-8")
 NRO_R37_SKIP_TRUYEN
+
+python3 - <<'NRO_R38_FREE_TRAINING'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs')
+raw=p.read_bytes()
+nl=b'\r\n' if b'\r\n' in raw else b'\n'
+s=raw.decode('utf8').replace('\r\n','\n')
+def plus(a,b):
+ global s
+ assert s.count(a)==1,a
+ s=s.replace(a,b)
+plus('''        private Item trainingCard, perpetualCard;''','''        private Item trainingCard, perpetualCard;
+        // Free tool is a session choice, just like existing auto-play on/off. It
+        // never uses a bag slot, consumes a card, or auto-starts after reloading.
+        private bool freeTraining;''')
+plus('''        internal bool Training => wallet.trainingOn && wallet.trainingMs>0;
+        internal string TrainingLabel => "Tự luyện " + (Training ? "BẬT" : "TẮT") + " - " + ((wallet.trainingMs+59999)/60000) + " phút";''','''        internal bool Training => wallet.trainingOn && (freeTraining || wallet.trainingMs>0);
+        internal string TrainingLabel => !Training || freeTraining
+            ? "Tự luyện miễn phí: " + (Training ? "BẬT" : "TẮT")
+            : "Tự luyện BẬT - " + ((wallet.trainingMs+59999)/60000) + " phút";''')
+plus('''            bool measureTraining = Training && Carries(trainingCard)''','''            bool measureTraining = Training && (freeTraining || Carries(trainingCard))''')
+plus('''            bool endlessTraining = trainingCard != null && trainingCard == perpetualCard;''','''            bool endlessTraining = freeTraining || trainingCard != null && trainingCard == perpetualCard;''')
+plus('''            if (Training && lastTrainingClock>0 && !NroPortableSaveMenu.BlocksGameplay)''','''            if (Training && !freeTraining && lastTrainingClock>0 && !NroPortableSaveMenu.BlocksGameplay)''')
+plus('''        internal void PauseTraining()
+        {
+            CountTraining();
+            wallet.trainingOn=false;
+            LocalTraining.ResetTrainingAction();''','''        internal void PauseTraining()
+        {
+            CountTraining();
+            wallet.trainingOn=false;
+            freeTraining=false;
+            LocalTraining.ResetTrainingAction();''')
+plus('''            if (slot<0 && Carries(perpetualCard)) slot=Array.IndexOf(player.arrItemBag,perpetualCard);
+            if (slot<0) slot=Array.FindIndex(player.arrItemBag,it=>it!=null && it.template.id==521);
+            if (slot<0) { GameCanvas.startOKDlg("Hãy nhận Tự động luyện tập ở Bunma, mục Đặc biệt."); return; }
+            var card=player.arrItemBag[slot];''','''            if (slot<0)
+            {
+                trainingCard=null;
+                wallet.trainingMs=0;
+                freeTraining=true;
+                wallet.trainingOn=true;
+                LocalTraining.Save();
+                Message(TrainingLabel);
+                return;
+            }
+            // A card explicitly used from the bag remains on its original timed/perpetual path.
+            if (player.arrItemBag==null || slot>=player.arrItemBag.Length ||
+                player.arrItemBag[slot]?.template?.id!=521) return;
+            var card=player.arrItemBag[slot];''')
+p.write_bytes(s.encode('utf8').replace(b'\n',nl))
+NRO_R38_FREE_TRAINING
