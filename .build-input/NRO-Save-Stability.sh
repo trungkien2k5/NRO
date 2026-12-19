@@ -32629,3 +32629,1067 @@ edits('OfflineLivingWorld',
         internal static void CancelPractice(string id){'''))
 
 NRO_R42_CONFIRMATION
+
+# R43: Paid open-map PvP presentation via existing monster-combat renderers (no combat mutation).
+
+python3 - <<'NRO_R43_ROUTER'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1]) if len(sys.argv)>1 else Path('.')
+g=root/'Assets/Scripts/Assembly-CSharp/Game1'
+def edit(file,*pairs):
+ p=g/(file+'.cs');raw=p.read_bytes();nl=b'\r\n' if b'\r\n' in raw else b'\n'
+ s=raw.decode('utf8').replace('\r\n','\n')
+ for before,after in pairs:
+  if s.count(after)==1:continue
+  if s.count(before)!=1:raise ValueError((file,s.count(before),before[:170]))
+  s=s.replace(before,after,1)
+ out=s.encode('utf8').replace(b'\n',nl)
+ if out!=raw:p.write_bytes(out)
+
+edit('OfflineLivingDuel',
+('''        internal static bool OwnsVisualMatch(NroCup.Match m)=>m!=null&&ReferenceEquals(VisualMatch(out _),m);''',
+ '''        internal static bool OwnsVisualMatch(NroCup.Match m)=>m!=null&&ReferenceEquals(VisualMatch(out _),m);
+
+        internal static bool TryWagerVisualPair(NroCup.Match m,out Char hero,out Char rival)
+        {
+            hero=rival=null;
+            var d=instance;
+            if(m==null||!WagerActive||!d.OwnsWagerContext()||!ReferenceEquals(VisualMatch(out _),m)||
+               !LocalTraining.IsPlaying||!LocalTraining.WorldReady||Char.ischangingMap||d.local==null||d.avatar==null||
+               !ReferenceEquals(d.local,Char.myCharz())||d.opponent?.ActorId!=d.avatar.charID||
+               !LivingWorldActors.HoldsPractice(d.opponent.Id,d.avatar,d.bout.Rival))return false;
+            hero=d.local;rival=d.avatar;return true;
+        }'''),
+('''            if(wager)player.cTypePk=ch.cTypePk=3;''',
+ '''            if(wager)
+            {
+                player.cTypePk=ch.cTypePk=3;
+                PkDuelNativeVisuals.Clear();
+            }'''),
+('''            if(p.stunUntil>d.bout.Clock){frame=17;return;}
+            int wind=d.bout.PlayerWindup;''',
+ '''            if(p.stunUntil>d.bout.Clock){frame=17;return;}
+            if(d.Wagered&&PkDuelNativeVisuals.TryBeamPose(d.local,out int pose,out int face)){
+                frame=pose;dir=face;return;
+            }
+            int wind=d.bout.PlayerWindup;''')
+)
+
+edit('LivingWorldActors',
+('''            if(!u.cup&&u.spar==null)
+            {
+                if(u.attacking&&u.plannedSkill==17)''',
+ '''            if(OfflineLivingDuel.WagerActive&&PkDuelNativeVisuals.TryBeamPose(u.sprite,out int pose,out _))
+                return pose;
+            if(!u.cup&&u.spar==null)
+            {
+                if(u.attacking&&u.plannedSkill==17)'''),
+('''            long age=now-f.lastCastAt;
+            if(f.lastSkill<0||age<0||age>730)return;''',
+ '''            long age=now-f.lastCastAt;
+            if(f.lastSkill<0||age<0||age>730||
+               PkDuelNativeVisuals.SuppressBeamHand(ch,f))return;'''))
+
+edit('NroRingVfx',
+('''            var recipient = self ? src : dst;''',
+ '''            if(!ranked&&PkDuelNativeVisuals.Remember(match,src,dst,id,clock,hit))return;
+            var recipient = self ? src : dst;'''),
+('''                PaintPending(g, m.left, m.right, m.pendingLeft, m.leftCue, m.leftImpact, now, false);
+                PaintPending(g, m.right, m.left, m.pendingRight, m.rightCue, m.rightImpact, now, false);''',
+ '''                if(!PkDuelNativeVisuals.PaintPending(g,m,now,true))
+                    PaintPending(g, m.left, m.right, m.pendingLeft, m.leftCue, m.leftImpact, now, false);
+                if(!PkDuelNativeVisuals.PaintPending(g,m,now,false))
+                    PaintPending(g, m.right, m.left, m.pendingRight, m.rightCue, m.rightImpact, now, false);'''),
+('''            float realtime = Time.realtimeSinceStartup;
+            for (int i = 0; i < flashes.Length; i++)''',
+ '''            PkDuelNativeVisuals.PaintImpacts(g);
+            float realtime = Time.realtimeSinceStartup;
+            for (int i = 0; i < flashes.Length; i++)'''),
+('''        private static void Orb(mGraphics g, int x, int y, int r, int color)''',
+ '''        // If a native asset is missing, preserve the original PvP feedback
+        // rather than silently swallowing an accepted cast.
+        internal static void PaintWagerFallback(mGraphics g,PkVfxCue cue)
+        {
+            if(cue.ImpactAge<0||cue.ImpactAge>=TrailMs)return;
+            bool self=Ai20Combat.Support(cue.Id);
+            int x=self?cue.CasterX:cue.TargetX,y=(self?cue.CasterY:cue.TargetY)-21;
+            int color=cue.Hit?Palette(cue.Id):0x85adc5;
+            int radius=4+cue.ImpactAge/(cue.Critical?12:18);
+            Diamond(g,x,y,radius,color);
+        }
+
+        private static void Orb(mGraphics g, int x, int y, int r, int color)'''))
+
+edit('GameScr',
+('''            LocalTraining.PaintImperialSea(g);''',
+ '''            LocalTraining.PaintImperialSea(g);
+            PkDuelNativeVisuals.PaintBackdrop(g);'''),
+('''\t\t\tmSystem.paintFlyText(g);
+            NroDefeatRewardText.Paint(g);''',
+ '''            // The ocean masks only the world; damage numbers and HUD are painted afterwards.
+            PkDuelNativeVisuals.PaintOverlay(g);
+\t\t\tmSystem.paintFlyText(g);
+            NroDefeatRewardText.Paint(g);'''))
+
+source=r'''using System;
+using UnityEngine;
+using M=System.Math;
+
+namespace Game1
+{
+    internal struct PkVfxCue
+    {
+        public int Id,Map,Clock,Started,Age,Windup,ImpactAge,CasterX,CasterY,TargetX,TargetY;
+        public bool Hit,Critical,Human;
+        public long Damage;
+        public Ai20Skill Skill;
+        public Char Caster,Target;
+    }
+
+    // No combat events originate here. Keep a bounded paint-only receipt per
+    // side plus one sleep badge; no scene scan, no GameObjects and no queue.
+    internal static class PkDuelNativeVisuals
+    {
+        struct Receipt
+        {
+            internal PkVfxCue cue;
+            internal float born;
+            internal long span;
+            internal int ownerId,targetId;
+            internal Char owner;
+            internal OfflineEconomy wallet;
+        }
+        static Receipt player,bot,sleep;
+        static bool Ready=>LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap;
+        internal static void Clear(){player=bot=sleep=default(Receipt);}
+        internal static bool Handles(int id,bool human)=>
+            PkBeamVisuals.Handles(id)||human&&(PkSwordVisuals.Handles(id)||PkAuraVisuals.Handles(id));
+
+        internal static bool TryReadPending(NroCup.Match m,int now,bool human,out PkVfxCue c)
+        {
+            c=default(PkVfxCue);
+            if(!Ready||!OfflineLivingDuel.TryWagerVisualPair(m,out var hero,out var rival))return false;
+            var a=human?m.left:m.right;var b=human?m.right:m.left;
+            int id=human?m.pendingLeft:m.pendingRight;
+            int start=human?m.leftCue:m.rightCue, end=human?m.leftImpact:m.rightImpact;
+            if(a==null||b==null||a.hp<=0||b.hp<=0||a.stunUntil>now||id<0||now<start||now>end||
+               !Handles(id,human))return false;
+            var sk=a.Skill(id);
+            if(sk==null)return false;
+            var src=human?hero:rival;var dst=human?rival:hero;
+            c=new PkVfxCue{Id=id,Map=TileMap.mapID,Clock=now,Started=start,Age=now-start,
+                Windup=M.Max(1,end-start),ImpactAge=-1,Human=human,Caster=src,Target=dst,
+                CasterX=src.cx,CasterY=src.cy,TargetX=dst.cx,TargetY=dst.cy,Skill=sk};
+            return true;
+        }
+
+        internal static bool Remember(NroCup.Match m,Ai20Fighter a,Ai20Fighter b,int id,int now,bool hit)
+        {
+            if(!Ready||!OfflineLivingDuel.TryWagerVisualPair(m,out var hero,out var rival))return false;
+            bool human=ReferenceEquals(a,m.left);
+            if((!human&&!ReferenceEquals(a,m.right))||!ReferenceEquals(b,human?m.right:m.left)||
+               a.lastSkill!=id||a.lastCastAt!=now||!Handles(id,human))return false;
+            // Native continuous shield/Ultra own their aura/timer, but may still
+            // use the neutral cast flash in the existing generic renderer.
+            if(id==19||id==27)return false;
+            var sk=a.Skill(id);
+            if(sk==null)return false;
+            var src=human?hero:rival;var dst=human?rival:hero;
+            int start=human?m.leftCue:m.rightCue;
+            long span=id==6?(hit?M.Max(0L,M.Min(60000L,b.stunUntil-now)):0L):id==9?720L:
+                PkSwordVisuals.Handles(id)?3500L:PkBeamVisuals.Handles(id)?800L:0L;
+            if(span<=0)return false;
+            var c=new PkVfxCue{Id=id,Map=TileMap.mapID,Clock=now,Started=start,Age=M.Max(0,now-start),
+                Windup=M.Max(1,now-start),ImpactAge=0,Human=human,Hit=hit,Damage=a.lastDamage,Critical=a.critical,
+                Caster=src,Target=dst,CasterX=src.cx,CasterY=src.cy,TargetX=dst.cx,TargetY=dst.cy,Skill=sk};
+            var r=new Receipt{cue=c,born=Time.realtimeSinceStartup,span=span,owner=hero,
+                ownerId=src.charID,targetId=dst.charID,wallet=LocalTraining.AchievementWallet};
+            if(id==6)sleep=r;
+            else if(human)player=r;
+            else bot=r;
+            return true;
+        }
+
+        static bool ReadImpact(ref Receipt r,out PkVfxCue c)
+        {
+            c=default(PkVfxCue);
+            if(r.span<=0)return false;
+            if(!Ready||TileMap.mapID!=r.cue.Map||!ReferenceEquals(r.owner,Char.myCharz())||
+               !ReferenceEquals(r.wallet,LocalTraining.AchievementWallet)||r.cue.Caster==null||r.cue.Target==null||
+               r.cue.Caster.charID!=r.ownerId||r.cue.Target.charID!=r.targetId)
+            {r=default(Receipt);return false;}
+            long elapsed;
+            if(OfflineLivingDuel.WagerActive)
+            {
+                // The live duel clock also freezes when the app is suspended.
+                if(!OfflineLivingDuel.TryWagerAuraSnapshot(r.owner,out _,out long now))return false;
+                elapsed=now-r.cue.Clock;
+            }
+            else
+            {
+                // Let genuine final impacts fade in the same map after neutral.
+                if(r.cue.Id==6){r=default(Receipt);return false;}
+                elapsed=(long)((Time.realtimeSinceStartup-r.born)*1000f);
+            }
+            if(elapsed<0||elapsed>=r.span){r=default(Receipt);return false;}
+            c=r.cue;
+            c.ImpactAge=(int)elapsed;
+            c.Clock=(int)M.Min(int.MaxValue,(long)c.Clock+elapsed);
+            c.Age=(int)M.Min(int.MaxValue,(long)c.Age+elapsed);
+            return true;
+        }
+
+        static bool Cast(mGraphics g,PkVfxCue c)
+        {
+            if(PkBeamVisuals.Handles(c.Id))return PkBeamVisuals.Paint(g,c);
+            if(c.Human&&PkSwordVisuals.Handles(c.Id))return PkSwordVisuals.Paint(g,c);
+            return c.Human&&PkAuraVisuals.Handles(c.Id)&&PkAuraVisuals.Paint(g,c);
+        }
+
+        internal static bool PaintPending(mGraphics g,NroCup.Match m,int now,bool human)
+        {
+            if(!TryReadPending(m,now,human,out var c)||!Cast(g,c))return false;
+            if(c.Age<385&&mFont.tahoma_7b_yellow!=null)
+                mFont.tahoma_7b_yellow.drawString(g,Ai20Combat.SkillName(c.Id),c.CasterX,c.CasterY-63,
+                    mFont.CENTER,mFont.tahoma_7b_dark);
+            return true;
+        }
+
+        static bool ReadSword(out PkVfxCue c)
+        {
+            if(!OfflineLivingDuel.WagerActive&&player.span<=0){c=default(PkVfxCue);return false;}
+            var m=OfflineLivingDuel.VisualMatch(out int now);
+            if(TryReadPending(m,now,true,out c)&&PkSwordVisuals.Handles(c.Id))return true;
+            return ReadImpact(ref player,out c)&&PkSwordVisuals.Handles(c.Id);
+        }
+
+        internal static void PaintBackdrop(mGraphics g)
+        {
+            if(Ready&&ReadSword(out var c)&&c.Id==LocalTraining.ImperialSwordSkillId)
+                PkSwordVisuals.PaintBackdrop(g,c);
+        }
+
+        internal static void PaintOverlay(mGraphics g)
+        {
+            if(Ready&&ReadSword(out var c)&&c.Id==LocalTraining.TeleportSwordId)
+                PkSwordVisuals.PaintOverlay(g,c);
+        }
+
+        static void PaintImpact(mGraphics g,ref Receipt r,bool human)
+        {
+            if(!ReadImpact(ref r,out var c))return;
+            if(human&&PkSwordVisuals.Handles(c.Id))
+            {
+                var m=OfflineLivingDuel.VisualMatch(out int now);
+                if(TryReadPending(m,now,true,out var next)&&PkSwordVisuals.Handles(next.Id))return;
+            }
+            if(!Cast(g,c))NroRingVfx.PaintWagerFallback(g,c);
+        }
+
+        internal static void PaintImpacts(mGraphics g)
+        {
+            PaintImpact(g,ref player,true);
+            PaintImpact(g,ref bot,false);
+            PaintImpact(g,ref sleep,false);
+        }
+
+        internal static bool TryBeamPose(Char ch,out int pose,out int direction)
+        {
+            pose=direction=0;
+            if(ch==null||!OfflineLivingDuel.WagerActive)return false;
+            var m=OfflineLivingDuel.VisualMatch(out int now);
+            bool human=ch.me;
+            if(TryReadPending(m,now,human,out var c)&&ReferenceEquals(ch,c.Caster))
+                return PkBeamVisuals.Handles(c.Id)&&PkBeamVisuals.TryPose(c,out pose,out direction);
+            ref Receipt r=ref (human?ref player:ref bot);
+            return ReadImpact(ref r,out c)&&ReferenceEquals(ch,c.Caster)&&PkBeamVisuals.Handles(c.Id)&&
+                PkBeamVisuals.TryPose(c,out pose,out direction);
+        }
+
+        internal static bool SuppressBeamHand(Char ch,Ai20Fighter f)
+        {
+            if(ch==null||f==null||!PkBeamVisuals.Handles(f.lastSkill)||!OfflineLivingDuel.WagerActive)return false;
+            ref Receipt r=ref (ch.me?ref player:ref bot);
+            return ReadImpact(ref r,out var c)&&ReferenceEquals(ch,c.Caster)&&c.Id==f.lastSkill&&
+                (long)c.Started+c.Windup==f.lastCastAt;
+        }
+    }
+}
+'''
+new=g/'PkDuelNativeVisuals.cs'
+meta=new.with_suffix('.cs.meta')
+for p,s in ((new,source),(meta,"fileFormatVersion: 2\nguid: a9b081ce8d0d465a85e2c6e61d6d43b9\n")):
+ if p.exists() and p.read_text()!=s:raise ValueError(str(p))
+ if not p.exists():p.write_text(s,encoding='utf-8')
+
+NRO_R43_ROUTER
+
+python3 - <<'NRO_R43_SWORDS'
+#!/usr/bin/env python3
+"""Reuse the production PvE draw paths for the paid native 1v1. No combat hooks."""
+from pathlib import Path
+
+common = Path('Assets/Scripts')
+game = common / 'Assembly-CSharp/Game1'
+marker = '// Paid challenge reuses the actual sword effects without invoking a PvE cast.'
+
+def change(dir, name, *replacements):
+    path = dir / name
+    with path.open(encoding='utf-8', newline='') as f:
+        source = f.read()
+    newline = '\r\n' if '\r\n' in source else '\n'
+    for before, after in replacements:
+        before, after = before.replace('\n', newline), after.replace('\n', newline)
+        if source.count(after) == 1:
+            continue
+        if source.count(before) != 1:
+            raise ValueError(f'{name}: anchor not unique: {before[:120]!r} ({source.count(before)})')
+        source = source.replace(before, after, 1)
+    with path.open('w', encoding='utf-8', newline='') as f:
+        f.write(source)
+
+change(common, 'SwordVolleyEffect.cs', (
+    'internal void Paint(float now, int translateX, int translateY, int width, int height, int zoom)',
+    'internal void Paint(float now, int translateX, int translateY, int width, int height, int zoom, bool impactConfirmed = true)'
+), (
+    '            else\n            {\n                PaintImpact((age - ImpactTime)',
+    '            else if (impactConfirmed)\n            {\n                PaintImpact((age - ImpactTime)'
+))
+
+change(common, 'ImperialSwordVisual.cs', (
+    '        int direction, int width, int height, int zoom)\n    {\n        if (!CanPaint(age)) return;',
+    '        int direction, int width, int height, int zoom, bool impactConfirmed = true)\n    {\n        if (!CanPaint(age)) return;'
+), (
+    '            Flash(strike, age - Impact + 0.027f, 38, new Color(0.85f, 0.04f, 0.08f), zoom);',
+    '            if (impactConfirmed) Flash(strike, age - Impact + 0.027f, 38, new Color(0.85f, 0.04f, 0.08f), zoom);'
+), (
+    '                if (age >= Impact && burst > 0f)',
+    '                if (impactConfirmed && age >= Impact && burst > 0f)'
+))
+
+change(game, 'LocalImperialSword.cs', (
+    '''            if (!ImperialCasting || Event.current==null || Event.current.type!=EventType.Repaint) return;
+            float age=Focus.Clock-imperial.started;
+            if(age<ImperialSwordVisual.RainStart || age>=ImperialSwordVisual.End) return;''',
+    '''            if (!ImperialCasting) return;
+            PaintImperialShore(g, Focus.Clock - imperial.started, imperial.impact.x, imperial.impact.y);
+        }
+
+        internal static void PaintImperialShore(mGraphics g, float age, int impactX, int impactY)
+        {
+            if (Event.current == null || Event.current.type != EventType.Repaint ||
+                age < ImperialSwordVisual.RainStart || age >= ImperialSwordVisual.End) return;'''
+), (
+    'int delta=Mathf.Abs(row*ts-imperial.impact.y);',
+    'int delta=Mathf.Abs(row*ts-impactY);'
+), (
+    '                        imperial.impact.x,w,h,mGraphics.zoomLevel);',
+    '                        impactX,w,h,mGraphics.zoomLevel);'
+))
+
+change(game, 'Char.cs', (
+    '''        private void PaintBodyCore(mGraphics g, int cx, int cy, int cdir, int cf, bool isPaintBag)''',
+    '''        // A second, screen-space body for the staged sword scene. The normal
+        // world painter also writes body metrics and plays effects; do neither here.
+        internal void PaintDuelSwordBody(mGraphics g, int x, int y, int direction, int pose)
+        {
+            var parts = GameScr.parts;
+            if (parts == null || CharInfo == null || (uint)pose >= CharInfo.Length) return;
+            var frame = CharInfo[pose];
+            int sign = direction < 0 ? -1 : 1;
+            int transform = sign < 0 ? 2 : 0;
+            int anchor = sign < 0 ? 24 : 0;
+            for (int i = 0; i < 3; ++i)
+            {
+                int id = i == 0 ? head : i == 1 ? leg : body;
+                if ((uint)id >= parts.Length) continue;
+                var part = parts[id]?.pi;
+                var row = frame[i];
+                if (part == null || (uint)row[0] >= part.Length || part[row[0]] == null) continue;
+                var art = part[row[0]];
+                SmallImage.drawSmallImage(g, art.id, x + sign * (row[1] + art.dx),
+                    y - row[2] + art.dy, transform, anchor);
+            }
+        }
+
+        private void PaintBodyCore(mGraphics g, int cx, int cy, int cdir, int cf, bool isPaintBag)'''
+))
+
+change(game, 'LocalTeleportSwordVisual.cs', (
+    '''        internal static void Paint(mGraphics g, Char player, Mob target, float age, int direction, bool impactConfirmed = true, bool stationary = false)
+        {
+            var brush = new Brush(g);
+            if (player == null || target == null || age < 0f || age >= Restore) return;''',
+    '''        internal static void Paint(mGraphics g, Char player, Mob target, float age, int direction, bool impactConfirmed = true, bool stationary = false) =>
+            PaintScene(g, player, target, null, age, direction, impactConfirmed, stationary);
+
+        internal static void PaintDuel(mGraphics g, Char player, Char target, float age, int direction, bool impactConfirmed, bool stationary) =>
+            PaintScene(g, player, null, target, age, direction, impactConfirmed, stationary);
+
+        private static void PaintScene(mGraphics g, Char player, Mob target, Char rival, float age, int direction, bool impactConfirmed, bool stationary)
+        {
+            var brush = new Brush(g);
+            if (player == null || (target == null && rival == null) || age < 0f || age >= Restore) return;'''
+), (
+    '''            targetScreenX = foeX - left;
+            targetScreenY = surface - top - Mathf.Max(20, target.h);
+            target.DescribeTeleportCut(-dir, out int neckX, out int neckUp, out int bodyHalf);''',
+    '''            int neckX, neckUp, bodyHalf;
+            if (rival == null)
+            {
+                targetScreenX = foeX - left;
+                targetScreenY = surface - top - Mathf.Max(20, target.h);
+                target.DescribeTeleportCut(-dir, out neckX, out neckUp, out bodyHalf);
+            }
+            else
+            {
+                bool lien = HongLien.Worn(rival);
+                neckX = 0;
+                neckUp = lien ? 40 : Mathf.Clamp(rival.ch * 7 / 10, 14, 48);
+                bodyHalf = lien ? 23 : Mathf.Clamp(rival.ch / 3, 9, 22);
+            }'''
+), (
+    '''                    PaintLeaningCaster(g, player, heroX, heroY, dir, pose, atlasPose, crossing ? step : -1, lean);
+                target.PaintTeleportSwordBody(g, foeX + recoil, surface, -dir);
+                if (visibleHero && (heroX - foeX) * dir >= 0)
+                    PaintLeaningCaster(g, player, heroX, heroY, dir, pose, atlasPose, crossing ? step : -1, lean);''',
+    '''                    PaintLeaningCaster(g, player, heroX, heroY, dir, pose, atlasPose, crossing ? step : -1, lean, rival != null);
+                if (rival == null) target.PaintTeleportSwordBody(g, foeX + recoil, surface, -dir);
+                else PaintCaster(g, rival, foeX + recoil, surface, -dir, 0, 0, -1, true);
+                if (visibleHero && (heroX - foeX) * dir >= 0)
+                    PaintLeaningCaster(g, player, heroX, heroY, dir, pose, atlasPose, crossing ? step : -1, lean, rival != null);'''
+), (
+    'private static void PaintCaster(mGraphics g, Char player, int x, int feet, int dir, int pose, int atlasPose, int step)',
+    'private static void PaintCaster(mGraphics g, Char player, int x, int feet, int dir, int pose, int atlasPose, int step, bool duel)'
+), (
+    '            player.paintCharBody(g, x, feet, dir, pose, false);',
+    '            if (duel) player.PaintDuelSwordBody(g, x, feet, dir, pose);\n            else player.paintCharBody(g, x, feet, dir, pose, false);'
+), (
+    'private static void PaintLeaningCaster(mGraphics g, Char p, int x, int y, int dir, int pose, int atlasPose, int step, float lean)',
+    'private static void PaintLeaningCaster(mGraphics g, Char p, int x, int y, int dir, int pose, int atlasPose, int step, float lean, bool duel)'
+), (
+    '                PaintCaster(g, p, x, y, dir, pose, atlasPose, step);',
+    '                PaintCaster(g, p, x, y, dir, pose, atlasPose, step, duel);'
+))
+
+new = game / 'PkSwordVisuals.cs'
+code = r'''using System;
+using UnityEngine;
+
+namespace Game1
+{
+    ''' + marker + r'''
+    internal static class PkSwordVisuals
+    {
+        private static readonly SwordVolleyEffect Volley = new SwordVolleyEffect();
+
+        internal static bool Handles(int id) => id == 10 || id == LocalTraining.TeleportSwordId ||
+            id == LocalTraining.ImperialSwordSkillId;
+
+        // Presentation clock only: native formations retain their stages while
+        // their strike coincides with the existing PvP resolver. Never infer a
+        // hit from the nominal windup (e.g. the opponent can dodge or block).
+        internal static float AgeSeconds(PkVfxCue c, float nativeImpact)
+        {
+            if (c.ImpactAge >= 0) return nativeImpact + c.ImpactAge * .001f;
+            if (c.Age <= 0 || c.Windup <= 0) return 0f;
+            return nativeImpact * Mathf.Min(.999f, c.Age / (float)c.Windup);
+        }
+
+        private static bool Renderable(PkVfxCue c) => Handles(c.Id) && c.Map == TileMap.mapID &&
+            c.Caster != null && c.Target != null && !ReferenceEquals(c.Caster, c.Target) && c.Age >= 0 &&
+            Event.current != null && Event.current.type == EventType.Repaint;
+
+        private static int Direction(PkVfxCue c) =>
+            c.TargetX == c.CasterX ? (c.Caster.cdir < 0 ? -1 : 1) : (c.TargetX > c.CasterX ? 1 : -1);
+
+        internal static bool Paint(mGraphics g, PkVfxCue c)
+        {
+            if (!Renderable(c)) return false;
+            // Teleport Slash has a dedicated late pass so the normal combat
+            // controls and the health HUD are still painted above it.
+            if (c.Id == LocalTraining.TeleportSwordId) return true;
+
+            bool hit = c.ImpactAge >= 0 && c.Hit;
+            int tx = g.getTranslateX(), ty = g.getTranslateY();
+            int w = GameCanvas.w, h = GameCanvas.h, z = mGraphics.zoomLevel;
+            if (c.Id == 10)
+            {
+                float age = AgeSeconds(c, SwordVolleyEffect.ImpactTime);
+                Volley.Start(0f, new Vector2(c.TargetX, c.TargetY - Mathf.Max(12f, c.Target.ch * .5f)));
+                Volley.Paint(age, tx, ty, w, h, z, hit);
+                return true;
+            }
+
+            float time = AgeSeconds(c, ImperialSwordVisual.Impact);
+            if (time >= ImperialSwordVisual.End) return true;
+            var origin = new Vector2(c.CasterX + tx, c.CasterY + ty);
+            var sky = new Vector2(TileMap.pxw * .5f + tx, Mathf.Max(32, c.CasterY - 106) + ty);
+            var strike = new Vector2(c.TargetX + tx, c.TargetY + ty - 15);
+            int direction = Direction(c);
+            if (time < ImperialSwordVisual.Impact)
+            {
+                Vector2 flight;
+                if (time < ImperialSwordVisual.Ascent)
+                    flight = Vector2.Lerp(origin, sky, Mathf.SmoothStep(0f, 1f, time / ImperialSwordVisual.Ascent));
+                else if (time < ImperialSwordVisual.Dive)
+                    flight = sky;
+                else
+                {
+                    float u = Mathf.InverseLerp(ImperialSwordVisual.Dive, ImperialSwordVisual.Impact, time);
+                    flight = Vector2.Lerp(sky, strike + new Vector2(-14 * direction, 15), u * u);
+                }
+                ImperialSwordVisual.Ascend(flight, time, z);
+            }
+            ImperialSwordVisual.PaintForeground(time, origin - new Vector2(0, 18), sky - new Vector2(0, 18),
+                strike, direction, w, h, z, hit);
+            return true;
+        }
+
+        internal static void PaintBackdrop(mGraphics g, PkVfxCue c)
+        {
+            if (c.Id != LocalTraining.ImperialSwordSkillId || !Renderable(c)) return;
+            float age = AgeSeconds(c, ImperialSwordVisual.Impact);
+            ImperialSwordVisual.PaintSky(age, GameCanvas.w, GameCanvas.h, mGraphics.zoomLevel);
+            LocalTraining.PaintImperialShore(g, age, c.TargetX, c.TargetY);
+        }
+
+        internal static void PaintOverlay(mGraphics g, PkVfxCue c)
+        {
+            if (c.Id != LocalTraining.TeleportSwordId || !Renderable(c)) return;
+            float age = AgeSeconds(c, LocalTraining.SwordImpactAt);
+            int direction = Direction(c);
+            bool stationary = c.TargetX < 42 || c.TargetX > TileMap.pxw - 42;
+            LocalTeleportSwordVisual.PaintDuel(g, c.Caster, c.Target, age, direction,
+                c.ImpactAge >= 0 && c.Hit, stationary);
+        }
+    }
+}
+'''
+if new.exists() and marker not in new.read_text(encoding='utf-8'):
+    raise ValueError('Existing file would be overwritten: ' + str(new))
+new.write_text(code, encoding='utf-8')
+meta = new.with_suffix('.cs.meta')
+meta_text = 'fileFormatVersion: 2\nguid: 62432838b22248248851ecc9249e8ed9\n'
+if meta.exists() and meta.read_text(encoding='utf-8') != meta_text:
+    raise ValueError('Existing Unity metadata would be overwritten: ' + str(meta))
+meta.write_text(meta_text, encoding='utf-8')
+
+NRO_R43_SWORDS
+
+python3 - <<'NRO_R43_BEAMS'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def patch(n, changes):
+ f=p/(n+'.cs'); b=f.read_bytes(); old=b.decode('utf-8-sig'); s=old.replace('\r\n','\n')
+ for a,c in changes:
+  if s.count(c)==1: continue
+  if s.count(a)!=1: raise RuntimeError(f'{n} anchor {a[:80]!r} count: {s.count(a)}')
+  s=s.replace(a,c,1)
+ if s!=old.replace('\r\n','\n'):
+  f.write_bytes((b'\xef\xbb\xbf' if b.startswith(b'\xef\xbb\xbf') else b'')+(s.replace('\n','\r\n') if b'\r\n' in b else s).encode('utf-8'))
+patch('mGraphics', [('''		public int getClipX()''','''        // Native VFX can temporarily crop world-space sprites without resetting the camera transform.
+        internal readonly struct VisualClip
+        {
+            internal readonly int x,y,w,h,tx,ty;
+            internal readonly bool active;
+            internal VisualClip(int x,int y,int w,int h,int tx,int ty,bool active)
+            {this.x=x;this.y=y;this.w=w;this.h=h;this.tx=tx;this.ty=ty;this.active=active;}
+        }
+        internal VisualClip IntersectVisualClip(int x,int y,int w,int h)
+        {
+            var state=new VisualClip(clipX,clipY,clipW,clipH,clipTX,clipTY,isClip);
+            int z=zoomLevel, left=x*z+translateX, top=y*z+translateY;
+            int right=left+w*z,bottom=top+h*z;
+            if(isClip)
+            {
+                left=System.Math.Max(left,clipX+clipTX);top=System.Math.Max(top,clipY+clipTY);
+                right=System.Math.Min(right,clipX+clipTX+clipW);bottom=System.Math.Min(bottom,clipY+clipTY+clipH);
+            }
+            clipTX=translateX;clipTY=translateY;clipX=left-translateX;clipY=top-translateY;
+            clipW=System.Math.Max(0,right-left);clipH=System.Math.Max(0,bottom-top);isClip=true;
+            return state;
+        }
+        internal void RestoreVisualClip(VisualClip state)
+        {
+            clipX=state.x;clipY=state.y;clipW=state.w;clipH=state.h;
+            clipTX=state.tx;clipTY=state.ty;isClip=state.active;
+        }
+
+		public int getClipX()''')])
+patch('Effect_End', [('''		private void pnt_Skill_Kamex10(mGraphics g)
+		{
+			if (fra_skill != null)
+			{
+				if (LocalTraining.IsPlaying && charUse.me && w > 0)
+				{
+					int glow = h / 2 + 4;
+					g.setColor(0x6DA4FF, 0.28f);
+					g.fillRect(x, y - glow, w, glow * 2);
+				}
+				g.setClip(x, y - h / 2, w, h);
+				Fill_Rect_Img(g, fra_skill[0], fra_skill[1], fra_skill[2], nFrame[f], x, y, vMax);
+				GameCanvas.resetTransGameScr(g);
+				if (dir == -1 && fra_skill[0] != null)
+				{
+					fra_skill[0].drawFrame(nFrame[f], x + w - fra_skill[0].frameWidth, y - fra_skill[0].frameHeight / 2 - 1, 2, 0, g);
+				}
+			}
+		}''','''		private void pnt_Skill_Kamex10(mGraphics g)
+		{
+            if(fra_skill!=null)
+                PaintKameBand(g,fra_skill,nFrame[f],x,y,w,h,vMax,dir,
+                    LocalTraining.IsPlaying&&charUse.me,false);
+		}
+
+        // Shared with the offline-PK visual adapter. No Effect_End, movement callbacks or attack target.
+        internal static void PaintKameBand(mGraphics g,FrameImage[] f,int frame,int x,int y,
+            int w,int h,int distance,int dir,bool glow,bool preserveClip)
+        {
+            if(glow&&w>0)
+            {
+                int pad=h/2+4;
+                g.setColor(0x6DA4FF,.28f);g.fillRect(x,y-pad,w,pad*2);
+            }
+            var clip=default(mGraphics.VisualClip);
+            if(preserveClip)clip=g.IntersectVisualClip(x,y-h/2,w,h);
+            else g.setClip(x,y-h/2,w,h);
+            try{Fill_Rect_Img(g,f[0],f[1],f[2],frame,x,y,distance,dir);}
+            finally
+            {
+                if(preserveClip)g.RestoreVisualClip(clip);
+                else GameCanvas.resetTransGameScr(g);
+            }
+            if(dir==-1&&f[0]!=null)
+                f[0].drawFrame(frame,x+w-f[0].frameWidth,y-f[0].frameHeight/2-1,2,0,g);
+        }'''),('''		private void Fill_Rect_Img(mGraphics g, FrameImage head, FrameImage body, FrameImage foot, int frame, int x, int y, int w)''','''		private static void Fill_Rect_Img(mGraphics g, FrameImage head, FrameImage body, FrameImage foot, int frame, int x, int y, int w, int dir)''')])
+cs=r'''using M=System.Math;
+namespace Game1
+{
+    // The paid duel supplies a read-only clock and validated visual snapshots for its two fighters.
+    // Never call PlayerDart.update, Char.setAttack/SetSkillPaint_NEW, or register an Effect_End.
+    internal static class PkBeamVisuals
+    {
+        private const int SuperMs=470;
+        private static readonly FrameImage[] Super=new FrameImage[5];
+        private static readonly string[] SuperKeys={"Skills_24_0_0","Skills_24_0_1","Skills_24_0_2","Skills_24_0_3","Skills_24_0_4"};
+        private static int superZoom=-1;
+        internal static bool Handles(int id)=>id==1||id==3||id==24;
+        private static int Direction(PkVfxCue c)=>c.TargetX==c.CasterX?(c.Caster?.cdir<0?-1:1):(c.TargetX<c.CasterX?-1:1);
+        private static bool Air(PkVfxCue c)=>!TileMap.tileTypeAt(c.CasterX,c.CasterY,2);
+        private static int Clamp(int x,int lo,int hi)=>M.Max(lo,M.Min(hi,x));
+        private static int Wind(PkVfxCue c)=>M.Max(1,c.Windup);
+        private static int Time(PkVfxCue c)=>c.ImpactAge>=0?Wind(c)+c.ImpactAge:M.Min(Wind(c),M.Max(0,c.Age));
+        private static int AnimTime(int age)=>age/40;
+        private static SkillInfoPaint[] Rows(PkVfxCue c,out SkillPaint config,out int launch)
+        {
+            config=null;launch=-1;
+            var all=GameScr.sks;int n=c.Skill?.sprite??-1;
+            if(all==null||(uint)n>=(uint)all.Length||(config=all[n])==null)return null;
+            var rows=Air(c)?config.skillfly:config.skillStand;
+            if(rows==null||rows.Length==0)return null;
+            for(int i=0;i<rows.Length;i++)if(rows[i]?.arrowId>=100){launch=i;break;}
+            return rows;
+        }
+        private static int Lead(PkVfxCue c,SkillInfoPaint[] rows,int launch)
+        {
+            // Keep native charge-to-release proportion; fit projectile flight within the existing duel clock.
+            int duration=Wind(c);
+            return Clamp(duration*(launch+2)/(rows.Length+4),duration/2,duration*4/5);
+        }
+        private static int PoseRow(PkVfxCue c,SkillInfoPaint[] rows,int launch)
+        {
+            int t=Time(c),lead=M.Max(1,Lead(c,rows,launch));
+            return t<lead?Clamp(t*launch/lead,0,launch):M.Min(rows.Length-1,launch+(t-lead)/60);
+        }
+        internal static bool TryPose(PkVfxCue c,out int pose,out int direction)
+        {
+            direction=Direction(c);pose=0;
+            if(!Handles(c.Id)||c.Map!=TileMap.mapID||c.Age<0)return false;
+            if(c.Id==24)
+            {
+                if(c.ImpactAge>=SuperMs)return false;
+                bool air=Air(c);bool firing=c.ImpactAge>=0;
+                pose=air?(firing||c.Age*7<Wind(c)*6?31:30):(firing||c.Age*7<Wind(c)*6?20:19);
+                return true;
+            }
+            var rows=Rows(c,out _,out int launch);
+            if(launch<0||c.ImpactAge>120)return false;
+            pose=rows[PoseRow(c,rows,launch)]?.status??-1;
+            return (uint)pose<33;
+        }
+        private static bool NativeEffect(mGraphics g,int id,int frame,int x,int y,int direction,bool loop=false)
+        {
+            var table=GameScr.efs;int row=id-1;
+            if(table==null||(uint)row>=(uint)table.Length)return false;
+            var all=table[row]?.arrEfInfo;
+            if(all==null||all.Length==0||frame<0||!loop&&frame>=all.Length)return false;
+            var a=all[frame%all.Length];
+            if(a!=null&&a.idImg>0)
+                SmallImage.drawSmallImage(g,a.idImg,x+direction*a.dx,y+a.dy,direction<0?2:0,mGraphics.HCENTER|mGraphics.VCENTER);
+            return true;
+        }
+        private static void CastEffects(mGraphics g,SkillInfoPaint[] rows,int count, int row, int age,int x,int y,int dir)
+        {
+            // Char.updateSkillPaint starts the most recent active effect in each track;
+            // offline normal Kame keeps only track 0 to avoid three simultaneous rays.
+            for(int track=0;track<count;track++)
+            for(int i=row;i>=0;i--)
+            {
+                var r=rows[i];if(r==null)continue;
+                int id=track==0?r.effS0Id:track==1?r.effS1Id:r.effS2Id;
+                if(id<=0)continue;
+                int dx=track==0?r.e0dx:track==1?r.e1dx:r.e2dx;
+                int dy=track==0?r.e0dy:track==1?r.e1dy:r.e2dy;
+                NativeEffect(g,id,AnimTime(age)+(row-i),x+dir*dx,y+dy,dir);
+                break;
+            }
+        }
+        private static void DartHead(mGraphics g,short[][] frames,int age,int angle,int flip,int x,int y)
+        {
+            if(frames==null||frames.Length==0)return;
+            var row=frames[AnimTime(age)%frames.Length];if(row!=null&&(uint)angle<(uint)row.Length)
+                Sprite(g,row[angle],x,y,flip);
+        }
+        private static void Sprite(mGraphics g,int id,int x,int y,int flip)
+        {if(id>0)SmallImage.drawSmallImage(g,id,x,y,flip,mGraphics.HCENTER|mGraphics.VCENTER);}
+        private static int Ramp(int t,int span)
+        {
+            t=Clamp(t,0,span);
+            // Native darts accelerate from their initial speed before settling into a straight flight.
+            return (int)((long)t*(45+55*t/span)/span);
+        }
+        private static void Masenko(mGraphics g,DartInfo d,int ax,int ay,int bx,int by,int t,int span)
+        {
+            int direction=MonsterDart.findDirIndexFromAngle(360-Res.angle(bx-ax,by-ay));
+            int face=MonsterDart.TRANSFORM[direction],frame=MonsterDart.FRAME[direction];
+            int last=M.Min(5,M.Max(d.tail?.Length??0,d.tailBorder?.Length??0));
+            for(int j=last-1;j>=0;j--)
+            {
+                int q=Ramp(t-(j+1)*20,span),x=ax+(bx-ax)*q/100,y=ay+(by-ay)*q/100;
+                Sprite(g,At(d.tailBorder,j),x,y,0);Sprite(g,At(d.tail,j),x,y,0);
+                if(d.xdPercent>0&&((t/20+j*17)%100)<d.xdPercent)
+                    Sprite(g,At((t/20&1)==0?d.xd1:d.xd2,j),x,y,0);
+            }
+            int u=Ramp(t,span),px=ax+(bx-ax)*u/100,py=ay+(by-ay)*u/100;
+            DartHead(g,d.headBorder,t,frame,face,px,py);DartHead(g,d.head,t,frame,face,px,py);
+        }
+        private static int At(short[] a,int i)=>a!=null&&(uint)i<(uint)a.Length?a[i]:0;
+        private static FrameImage SuperImage(int i)
+        {
+            if(superZoom!=mGraphics.zoomLevel)
+            {superZoom=mGraphics.zoomLevel;System.Array.Clear(Super,0,Super.Length);}
+            var f=Super[i];if(f!=null)return f;
+            return Super[i]=mSystem.getFraImage(SuperKeys[i])??new FrameImage(9+i);
+        }
+        private static void SuperFrame(mGraphics g,int i,int frame,int x,int y,int dir,int anchor)
+        {
+            var f=SuperImage(i);
+            if(f.imgFrame!=null&&f.nFrame>0)f.drawFrame(frame%f.nFrame,x,y,dir<0?2:0,anchor,g);
+        }
+        private static bool PaintSuper(mGraphics g,PkVfxCue c,int dir)
+        {
+            if(c.ImpactAge<0)
+            {
+                int step=AnimTime(c.Age);
+                SuperFrame(g,0,step/3%3,c.CasterX,c.CasterY+13,dir,mGraphics.BOTTOM|mGraphics.HCENTER);
+                SuperFrame(g,1,step/4,c.CasterX-3*dir,c.CasterY,dir,mGraphics.VCENTER|mGraphics.HCENTER);
+                return true;
+            }
+            int t=c.ImpactAge;if(t>=SuperMs+6*40)return true;
+            for(int i=2;i<5;i++)if(SuperImage(i).imgFrame==null||Super[i].frameWidth<=0)return false;
+            var head=Super[2];var body=Super[3];var foot=Super[4];
+            int aim=Clamp(c.CasterX+dir*(TileMap.pxw/2),0,M.Max(0,TileMap.pxw-1));
+            int distance=M.Abs(aim-c.CasterX),w=M.Min(distance,head.frameWidth+(AnimTime(t)+1)*M.Max(20,distance/5));
+            if(w<=0)return true;
+            int y=c.CasterY-3,x=dir<0?c.CasterX-w-10:c.CasterX+10;
+            int frame=t<SuperMs?AnimTime(t)/3%2:2+M.Min(1,AnimTime(t-SuperMs)/3);
+            // Match the PvE beam and bloom exactly, without cloning a Char or altering target range.
+            if(t<SuperMs)SuperFrame(g,0,3+AnimTime(t)/3%4,c.CasterX,c.CasterY+13,dir,mGraphics.BOTTOM|mGraphics.HCENTER);
+            Effect_End.PaintKameBand(g,SuperBand(head,body,foot),frame,x,y,w,head.frameHeight,distance,dir,true,true);
+            return true;
+        }
+        private static readonly FrameImage[] Band=new FrameImage[3];
+        private static FrameImage[] SuperBand(FrameImage head,FrameImage body,FrameImage foot)
+        {Band[0]=head;Band[1]=body;Band[2]=foot;return Band;}
+        internal static bool Paint(mGraphics g,PkVfxCue c)
+        {
+            if(!Handles(c.Id)||c.Map!=TileMap.mapID||c.Age<0)return false;
+            int dir=Direction(c);
+            if(c.Id==24)return PaintSuper(g,c,dir);
+            var rows=Rows(c,out SkillPaint asset,out int launch);if(launch<0)return false;
+            var row=rows[launch];int age=Time(c),lead=Lead(c,rows,launch);
+            // Impact sprites come from the original skill's own NR_effect row. Misses keep only the cast.
+            if(c.ImpactAge>=0)
+            {
+                if(c.Hit)NativeEffect(g,asset.effectHappenOnMob,AnimTime(c.ImpactAge),c.TargetX,
+                    c.TargetY-M.Max(16,(c.Target?.ch??32)/2),1);
+                return true;
+            }
+            CastEffects(g,rows,c.Id==1?1:3,PoseRow(c,rows,launch),0,c.CasterX,c.CasterY,dir);
+            if(age<lead)return true;
+            int ax=c.CasterX+(row.adx-10)*dir,ay=c.CasterY+row.ady;
+            int bx=c.TargetX-10*dir,by=c.TargetY-M.Max(16,(c.Target?.ch??32)/2);
+            int step=age-lead,span=M.Max(1,Wind(c)-lead);
+            if(c.Id==1)
+            {
+                int t=Ramp(step,span);
+                ImperialSwordVisual.SingleRay(ax,ay,ax+(bx-ax)*t/100,ay+(by-ay)*t/100,
+                    g.getTranslateX(),g.getTranslateY(),mGraphics.zoomLevel);
+            }
+            else
+            {
+                var darts=GameScr.darts;int i=row.arrowId-100;
+                if(darts==null||(uint)i>=(uint)darts.Length||darts[i]==null)return false;
+                Masenko(g,darts[i],ax,ay,bx,by,step,span);
+            }
+            return true;
+        }
+    }
+}
+'''
+source=p/'PkBeamVisuals.cs'; meta=p/'PkBeamVisuals.cs.meta'; metaValue='fileFormatVersion: 2\nguid: cd25c1edc73b47f7a1bb3c5d78680ec4\n'
+for f,s in [(source,cs),(meta,metaValue)]:
+ if not f.exists():f.write_text(s,encoding='utf-8')
+ elif f.read_text()!=s:raise RuntimeError(f'independent conflicting {f}')
+
+NRO_R43_BEAMS
+
+python3 - <<'NRO_R43_AURA'
+"""R43: reuse the real player's four non-projectile visual layers in paid PvP."""
+from pathlib import Path
+G=Path("Assets/Scripts/Assembly-CSharp/Game1")
+
+def edit(name,*updates):
+    p=G/(name+".cs")
+    raw=p.read_bytes()
+    s=raw.decode("utf-8").replace("\r\n","\n")
+    for old,new in updates:
+        if s.count(new)==1: continue
+        if s.count(old)!=1: raise RuntimeError((name,s.count(old),old[:125]))
+        s=s.replace(old,new,1)
+    out=s.replace("\n","\r\n" if b"\r\n" in raw else "\n").encode("utf-8")
+    if raw!=out:p.write_bytes(out)
+
+edit("OfflineLivingDuel",
+('''        internal static bool WagerActive=>Active&&instance.Wagered;''','''        internal static bool WagerActive=>Active&&instance.Wagered;
+
+        // Paint reads only the same paid duel and exact scene character. No
+        // visual status feeds back into wallet, combat, cooldowns, HP, or KI.
+        internal static bool TryWagerAuraSnapshot(Char actor,out Ai20Fighter fighter,out long clock)
+        {
+            fighter=null;clock=0;
+            var d=instance;
+            if(actor==null||!WagerActive||d.suspended||d.countdown>0||d.bout.Finished||
+                d.map!=TileMap.mapID||!d.OwnsWagerContext()||!LocalTraining.IsPlaying||
+                !LocalTraining.WorldReady||Char.ischangingMap||actor.cHP<=0||actor.isTeleport)
+                return false;
+            if(ReferenceEquals(d.local,actor))fighter=d.bout.Player;
+            else if(ReferenceEquals(d.avatar,actor))fighter=d.bout.Rival;
+            if(fighter==null||fighter.hp<=0)return false;
+            clock=d.bout.Clock;return true;
+        }'''))
+
+edit("LocalTraining",
+('''            economy.CollectHudItems(hud);
+            if (HasShield(player))''','''            economy.CollectHudItems(hud);
+            float visibleShield = ShieldVisualRemaining(player);
+            if (visibleShield > 0f)'''),
+('''                hud.Add(icon, OfflineTimerHud.EffectMs(shieldUntil - Focus.Clock));''','''                hud.Add(icon, OfflineTimerHud.EffectMs(visibleShield));'''),
+('''        internal static bool HasShield(Char player)''','''        private static float ShieldVisualRemaining(Char player)
+        {
+            if (OfflineLivingDuel.WagerActive)
+                return OfflineLivingDuel.TryWagerAuraSnapshot(player,out var source,out long clock)
+                    ? PkAuraVisuals.ShieldMs(source,clock)*.001f : 0f;
+            return HasShield(player) ? shieldUntil-Focus.Clock : 0f;
+        }
+
+        internal static bool HasShield(Char player)'''),
+('''            Char player = Char.myCharz();
+            if (HasShield(player))
+            {
+                LocalShieldVisual.Paint(player.cx + graphics.getTranslateX(),''','''            Char player = Char.myCharz();
+            if (OfflineLivingDuel.TryWagerAuraSnapshot(player,out var source,out long clock))
+                PkAuraVisuals.PaintPlayerPassive(graphics,player,source,clock);
+            else if (!OfflineLivingDuel.WagerActive && HasShield(player))
+            {
+                LocalShieldVisual.Paint(player.cx + graphics.getTranslateX(),'''),
+('''        internal static void PaintInstinctLayer(mGraphics g, bool front)
+        {
+            if (!InstinctVisible) return;
+            Char p = Char.myCharz();''','''        internal static void PaintInstinctLayer(mGraphics g, bool front)
+        {
+            Char p = Char.myCharz();
+            if (OfflineLivingDuel.WagerActive)
+            {
+                if(PkAuraVisuals.TryPlayerInstinctTiming(p,out float paidAge,out float paidLeft))
+                    SwordVolleyEffect.PaintInstinct(new Vector2(p.cx+g.getTranslateX(),p.cy+p.fy+g.getTranslateY()),
+                        paidAge,paidLeft,mGraphics.zoomLevel,front,GameCanvas.w,GameCanvas.h);
+                return;
+            }
+            if (!InstinctVisible) return;'''),
+('''            bool melee = now < meleeAuraUntil && player.cHP > 0 && !Flying;
+            PaintInstinctLayer(g,true);
+            if (melee) SwordVolleyEffect.PaintRedAura(new Vector2(player.cx+g.getTranslateX(),player.cy+g.getTranslateY()),
+                now,meleeAuraUntil-now,mGraphics.zoomLevel);
+
+            if (melee)
+            {
+                int foot = player.cy, mid = player.cx;
+                for (int i = 0; i < 22; i++)
+                {
+                    float phase = Mathf.Repeat(now * 4.8f + i * .137f, 1f);
+                    float angle = i * 2.399963f + now * .7f;
+                    int x = mid + Mathf.RoundToInt(Mathf.Cos(angle) * (12f + phase * 13f));
+                    int y = foot - Mathf.RoundToInt(5f + phase * 47f);
+                    g.setColor(i % 3 == 0 ? 0xFF4732 : 0x990012, 1f - phase * .65f);
+                    g.fillRect(x, y, 2 + i % 3, 4 + i % 7);
+                }
+            }''','''            bool melee = !OfflineLivingDuel.WagerActive && now < meleeAuraUntil && player.cHP > 0 && !Flying;
+            PaintInstinctLayer(g,true);
+            if (melee) PkAuraVisuals.PaintKaioken(g,player.cx,player.cy,now,meleeAuraUntil-now);'''))
+
+edit("Char",
+('''            bool silver = me && isPaintBag && statusMe != 14 && LocalTraining.SilverForm &&
+                GameScr.parts != null && GameScr.parts.Length > 2411;
+            if (me && isPaintBag && (statusMe == 1 || statusMe == 6) && skillPaint == null)
+                LocalTraining.InstinctPose(ref cf);''','''            bool paid = me && isPaintBag && statusMe != 14 && OfflineLivingDuel.WagerActive;
+            float paidAge=0f;
+            bool paidInstinct=paid&&PkAuraVisuals.TryPlayerInstinctTiming(this,out paidAge,out _);
+            bool silver = me && isPaintBag && statusMe != 14 &&
+                (paid ? paidInstinct && PkAuraVisuals.SilverAt(paidAge) : LocalTraining.SilverForm) &&
+                GameScr.parts != null && GameScr.parts.Length > 2411;
+            if (me && isPaintBag && (statusMe == 1 || statusMe == 6) && skillPaint == null)
+            {
+                if(paid)
+                {
+                    if(paidInstinct) PkAuraVisuals.InstinctFrame(paidAge,ref cf);
+                }
+                else LocalTraining.InstinctPose(ref cf);
+            }'''))
+
+source='''using UnityEngine;
+using M=System.Math;
+
+namespace Game1
+{
+    // Uses existing effects and parts, and has no gameplay or save callbacks.
+    internal static class PkAuraVisuals
+    {
+        private const int Solar=6,Kaioken=9,Shield=19,Ultra=27;
+        private const int KaiokenMs=720;
+        private static int sleepSeconds;
+        private static string sleepText;
+        internal static bool Handles(int id)=>id==Solar||id==Kaioken||id==Shield||id==Ultra;
+
+        internal static long ShieldMs(Ai20Fighter f,long clock)=>
+            f!=null&&f.hp>0&&f.shieldUntil>clock ? f.shieldUntil-clock : 0;
+        internal static bool TryInstinctTiming(Ai20Fighter f,long clock,out float age,out float left)
+        {
+            age=left=0f;
+            if(f==null||f.hp<=0||f.formSkill!=Ultra||f.transformUntil<=clock)return false;
+            Ai20Skill skill=f.Skill(Ultra);
+            if(skill==null)return false;
+            long length=1000L*M.Max(5,M.Min(120,skill.damage));
+            long remaining=M.Min(f.transformUntil-clock,length);
+            age=(length-remaining)*.001f;left=remaining*.001f;
+            return true;
+        }
+        internal static bool TryPlayerInstinctTiming(Char p,out float age,out float left)
+        {
+            age=left=0f;
+            if(p==null||!p.me||!OfflineLivingDuel.TryWagerAuraSnapshot(p,out var f,out long clock))return false;
+            if(TryInstinctTiming(f,clock,out age,out left))return true;
+            // A native Ultra active before entry is inherited by the live bout
+            // timer. No duplicate state or rendering of other forms.
+            return f.formSkill < 0 && f.transformUntil > clock &&
+                LocalTraining.TryInheritedWagerInstinct(f.transformUntil-clock,out age,out left);
+        }
+        internal static bool SilverAt(float age) => age >= .39f;
+        internal static void InstinctFrame(float age,ref int frame)
+        {
+            if(frame>=0&&frame<=1&&age>=.08f&&age<.98f)
+                frame=age<.39f?19:age<.72f?18:24;
+        }
+
+        internal static void PaintPlayerPassive(mGraphics g,Char player,Ai20Fighter f,long clock)
+        {
+            if(g==null||player==null||!player.me||player.cHP<=0||player.isTeleport||
+                f==null||f.id!="player")return;
+            long left=ShieldMs(f,clock);
+            if(left>0)LocalShieldVisual.Paint(player.cx+g.getTranslateX(),player.cy+g.getTranslateY(),
+                mGraphics.zoomLevel,left*.001f);
+        }
+
+        internal static int SolarSeconds(Ai20Fighter target,long clock,int skillMs,int impactAge,bool landed)
+        {
+            if(!landed||target==null||target.hp<=0||impactAge<0||skillMs<=impactAge||
+                target.stunUntil<=clock||target.boundUntil>clock)return 0;
+            long left=M.Min(target.stunUntil-clock,(long)skillMs-impactAge);
+            return (int)M.Min(int.MaxValue,(left+999L)/1000);
+        }
+
+        internal static bool Paint(mGraphics g, PkVfxCue c)
+        {
+            if(g==null||c.Caster==null||!c.Caster.me||!Handles(c.Id))return false;
+            if(c.Id==Kaioken)
+            {
+                if(c.ImpactAge<0||c.ImpactAge>=KaiokenMs||c.Caster.cHP<=0||c.Caster.isTeleport)
+                    return false;
+                PaintKaioken(g,c.Caster.cx,c.Caster.cy,c.Clock*.001f,(KaiokenMs-c.ImpactAge)*.001f);
+                return true;
+            }
+            if(c.Id==Solar&&c.Target!=null&&c.Skill!=null&&
+                OfflineLivingDuel.TryWagerAuraSnapshot(c.Target,out var target,out long clock))
+            {
+                int left=SolarSeconds(target,clock,c.Skill.damage,c.ImpactAge,c.Hit);
+                if(left<=0)return false;
+                if(left!=sleepSeconds){sleepSeconds=left;sleepText="Zz "+left+"s";}
+                int bob=(int)(3*Mathf.Sin(clock*.005f));
+                var font=mFont.tahoma_7b_white;
+                if(font==null)return false;
+                font.drawString(g,sleepText,c.Target.cx,c.Target.cy-M.Max(24,c.Target.ch)-29+bob,
+                    mFont.CENTER,mFont.tahoma_7b_blue);
+                return true;
+            }
+            // The original shield and Ultra render continuously via their
+            // existing layer order; don't draw a second texture on impact.
+            return false;
+        }
+
+        internal static void PaintKaioken(mGraphics g,int x,int y,float now,float left)
+        {
+            SwordVolleyEffect.PaintRedAura(new Vector2(x+g.getTranslateX(),y+g.getTranslateY()),now,left,mGraphics.zoomLevel);
+            for(int i=0;i<22;i++)
+            {
+                float phase=Mathf.Repeat(now*4.8f+i*.137f,1f);
+                float angle=i*2.399963f+now*.7f;
+                int px=x+Mathf.RoundToInt(Mathf.Cos(angle)*(12f+phase*13f));
+                int py=y-Mathf.RoundToInt(5f+phase*47f);
+                g.setColor(i%3==0?0xFF4732:0x990012,1f-phase*.65f);
+                g.fillRect(px,py,2+i%3,4+i%7);
+            }
+        }
+    }
+}
+'''
+
+edit("LocalTraining",
+('''        internal static bool SilverForm => InstinctVisible && Focus.Clock-formStarted >= .39f;''','''        internal static bool SilverForm => InstinctVisible && Focus.Clock-formStarted >= .39f;
+
+        internal static bool TryInheritedWagerInstinct(long remainingMs,out float age,out float left)
+        {
+            age=left=0f;
+            if(remainingMs<=0||!InstinctVisible)return false;
+            float now=Focus.Clock;
+            age=now-formStarted;left=global::System.Math.Min(transformedUntil-now,remainingMs*.001f);
+            return left>0f;
+        }'''))
+
+p=G/"PkAuraVisuals.cs"; meta=p.with_suffix(".cs.meta")
+for f,value in ((p,source),(meta,"fileFormatVersion: 2\nguid: 56eb21b9bd4a4c2eb5fecd3ae0716928\n")):
+    if f.exists() and f.read_text()!=value:raise RuntimeError("Existing different file "+str(f))
+    if not f.exists():f.write_text(value,encoding="utf-8")
+
+NRO_R43_AURA
