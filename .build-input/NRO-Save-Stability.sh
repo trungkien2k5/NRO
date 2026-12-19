@@ -23504,3 +23504,1365 @@ replacement = """        // UIKit reads the supported mask before managed code o
 """ + anchor
 patch_one(editor, [(anchor, replacement)])
 NRO_LANDSCAPE_PY
+
+# Physical native podium and preserved lower queue in both tournament maps.
+patch --binary --batch --forward --fuzz=0 -p1 <<'CUP_GROUND_35'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/NroArenaArt.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/NroArenaArt.cs
+@@ -23,11 +23,43 @@
+         // Also used by the match spectator. This does not load the lower court.
+         internal static Texture2D Backdrop => Read(ref pavilion, ref hallRead, "BundledGameData/NroTournamentHall");
+ 
++        // Map 52 keeps its original world, buildings and waypoints. Re-use two cropped
++        // panels of the built-in art for a dais above the registration courtyard.
++        internal static void PaintAnnex(mGraphics g)
++        {
++            if (!LocalTraining.IsPlaying || !NroCupGround.HasAnnex(TileMap.mapID, TileMap.tileID, TileMap.size,
++                TileMap.tmw, TileMap.tmh, TileMap.types)) return;
++            const int x = NroCupGround.AnnexDeckStart, y = NroCupGround.AnnexDeckY;
++            const int width = NroCupGround.AnnexDeckEnd - x, lobby = NroCupGround.AnnexLobbyY, lip = 26;
++            int z = mGraphics.zoomLevel, ox = g.getTranslateX(), oy = g.getTranslateY();
++            if (x + ox + width <= 0 || x + ox >= GameCanvas.w || lobby + oy <= 0 || y + oy >= GameCanvas.h) return;
++            Texture2D top = Backdrop;
++            Texture2D baseTier = Read(ref court, ref courtRead, "BundledGameData/NroTournamentCourt");
++            if (top == null || baseTier == null)
++            {
++                // Keep the solid edge visible even if a build is missing the textures.
++                g.setColor(0x575D64);g.fillRect(x, y + lip, width, lobby - y - lip);
++                g.setColor(0xDABF94);g.fillRect(x, y, width, lip);
++                g.setColor(0x78603F);g.fillRect(x, y + lip - 3, width, 3);
++                return;
++            }
++            Color old = GUI.color;
++            try
++            {
++                GUI.color = Color.white;
++                GUI.DrawTextureWithTexCoords(new Rect((x + ox)*z, (y + lip + oy)*z, width*z, (lobby-y-lip)*z),
++                    baseTier, new Rect(.08f, .54f, .84f, .46f));
++                GUI.DrawTextureWithTexCoords(new Rect((x + ox)*z, (y + oy)*z, width*z, lip*z),
++                    top, new Rect(.28f, .08f, .44f, .19f));
++            }
++            finally { GUI.color = old; }
++        }
++
+         internal static bool TryPaint(mGraphics g)
+         {
+             // No asset loads on other maps. In case a future map revises its actual
+             // dimensions/collision, fall back to its own tiles rather than mask it.
+-            if (!LocalTraining.IsPlaying || TileMap.mapID != 129 || TileMap.pxw != 768 || TileMap.pxh != 552)
++            if (!LocalTraining.IsPlaying || TileMap.mapID != NroCupGround.Main || TileMap.pxw != 768 || TileMap.pxh != 552)
+                 return false;
+             Texture2D top = Backdrop;
+             Texture2D baseTier = Read(ref court, ref courtRead, "BundledGameData/NroTournamentCourt");
+CUP_GROUND_35
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/NroCupGround.cs' <<'CUP_GROUND_35_NEW'
+namespace Game1
+{
+    // The ring/lobby coordinates are game-world pixels (feet), never viewport pixels.
+    // Both IDs remain valid venues for saved tournaments. The main hall already has
+    // its deck; the old hall needs a walkable deck above its untouched lobby/exit.
+    internal static class NroCupGround
+    {
+        internal const int Main = 129;
+        internal const int Annex = 52;
+        internal const int AnnexDeckStart = 240;
+        internal const int AnnexDeckEnd = 528; // Exclusive, like a native tile span.
+        internal const int AnnexDeckY = 216;
+        internal const int AnnexLobbyY = 336;
+        private const int MainDeckStart = 192, MainDeckEnd = 576, MainDeckY = 264;
+        private const int TileSize = 24, Solid = 2, AnnexWidth = 32, AnnexHeight = 20, AnnexTileset = 9;
+
+        internal static bool IsVenue(int map) => map == Main || map == Annex;
+
+        // Half-tile cushion on each side; fighters' feet stay over the solid deck.
+        internal static int Left(int map) => map == Main ? MainDeckStart + TileSize / 2
+            : map == Annex ? AnnexDeckStart + TileSize / 2 : -1;
+        internal static int Right(int map) => map == Main ? MainDeckEnd - TileSize / 2
+            : map == Annex ? AnnexDeckEnd - TileSize / 2 : -1;
+
+        internal static int Top(int map, int x)
+        {
+            if (map == Main) return x >= MainDeckStart && x < MainDeckEnd ? MainDeckY : 288;
+            if (map == Annex) return x >= AnnexDeckStart && x < AnnexDeckEnd ? AnnexDeckY : AnnexLobbyY;
+            return -1;
+        }
+
+        // Both lobbies share a level, continuous native floor across the inner columns.
+        internal static int Lobby(int map, int x) => map == Main ? 408 : map == Annex ? AnnexLobbyY : -1;
+
+        // Avoid both Ghi danh sprite anchors and all portal bounds.
+        internal static int WaitingX(int map) => IsVenue(map) ? 384 : -1;
+
+        private static bool AnnexShape(int map, int tileSet, int cellSize, int width, int height, int[] masks) =>
+            map == Annex && tileSet == AnnexTileset && cellSize == TileSize && width == AnnexWidth && height == AnnexHeight
+            && masks != null && masks.Length >= width * height;
+
+        private static int First(int width) => (AnnexDeckY / TileSize) * width + AnnexDeckStart / TileSize;
+        private static int End(int width) => (AnnexDeckY / TileSize) * width + AnnexDeckEnd / TileSize;
+
+        internal static bool InstallAnnex(int map, int tileSet, int cellSize, int width, int height, int[] tileIds, int[] masks)
+        {
+            if (!AnnexShape(map, tileSet, cellSize, width, height, masks) || tileIds == null || tileIds.Length < width * height)
+                return false;
+            int first = First(width), end = End(width);
+            // Do not turn future authored scenery or special collision into a deck.
+            // Preflight the whole span first so a failure never leaves a partial platform.
+            for (int i = first; i < end; i++)
+                if (tileIds[i] != 0 || (masks[i] & ~Solid) != 0) return false;
+            for (int i = first; i < end; i++) masks[i] |= Solid;
+            return true;
+        }
+
+        internal static bool HasAnnex(int map, int tileSet, int cellSize, int width, int height, int[] masks) =>
+            AnnexShape(map, tileSet, cellSize, width, height, masks)
+            && (masks[First(width)] & masks[End(width) - 1] & Solid) != 0;
+    }
+}
+CUP_GROUND_35_NEW
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/NroCupGround.cs.meta' <<'CUP_GROUND_35_NEW'
+fileFormatVersion: 2
+guid: d2a93b1d48e1466ca6c527b4ae602eb8
+MonoImporter:
+  serializedVersion: 2
+  defaultReferences: []
+  executionOrder: 0
+  externalObjects: {}
+CUP_GROUND_35_NEW
+patch --binary --batch --forward --fuzz=0 -p1 <<'CUP_GROUND_35'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/TileMap.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/TileMap.cs
+@@ -281,6 +281,8 @@
+ 						setTile(i, tileIndex[num][j], tileType[num][j]);
+ 					}
+ 				}
++				if (LocalTraining.IsPlaying)
++					NroCupGround.InstallAnnex(mapID, tileId, size, tmw, tmh, maps, types);
+ 			}
+ 			catch (Exception)
+ 			{
+@@ -421,6 +423,7 @@
+ 				((ItemMap)GameScr.vItemMap.elementAt(i)).paintAuraItemEff(g);
+ 			}
+ 			if (arenaArt) return;
++			NroArenaArt.PaintAnnex(g);
+ 			for (int j = GameScr.gssx; j < GameScr.gssxe; j++)
+ 			{
+ 				for (int k = GameScr.gssy; k < GameScr.gssye; k++)
+CUP_GROUND_35
+
+# World-ranked arena: use real stage, native controls and lower queue on both saved venues.
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Char.cs
+@@ -2743,7 +2743,7 @@
+ 					if (cmtoChar)
+ 					{
+ 						GameScr.cmtoX = cx - GameScr.gW2;
+-						GameScr.cmtoY = cy - GameScr.gH23;
++						GameScr.cmtoY = me ? NroRingWorld.CameraY(cy-GameScr.gH23) : cy-GameScr.gH23;
+ 						if (!GameCanvas.isTouchControl)
+ 						{
+ 							GameScr.cmtoX += GameScr.gW6 * cdir;
+@@ -5726,7 +5726,7 @@
+ 				if (cmtoChar)
+ 				{
+ 					GameScr.cmtoX = cx - GameScr.gW2;
+-					GameScr.cmtoY = cy - GameScr.gH23;
++					GameScr.cmtoY = me ? NroRingWorld.CameraY(cy-GameScr.gH23) : cy-GameScr.gH23;
+ 					if (!GameCanvas.isTouchControl)
+ 					{
+ 						GameScr.cmtoX += GameScr.gW6 * cdir;
+@@ -6326,7 +6326,10 @@
+ 				}
+ 				else
+ 				{
+-					paintCharBody(g, cx, cy + fy, cdir, cf, isPaintBag: true);
++					int bodyFrame=cf,face=cdir;
++                    if(me)NroRingWorld.AttackFrame(ref bodyFrame,ref face);
++                    paintCharBody(g, cx, cy + fy, face, bodyFrame, isPaintBag: true);
++                    if(me)NroRingWorld.PlayerFx(g,this);
+ 				}
+ 				if (isLockAttack)
+ 				{
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -3543,6 +3543,7 @@
+ 
+ 		public void doUseHP()
+ 		{
++            if(NroRingWorld.Captures){OfflineEconomy.Message("Đấu bằng bộ chỉ số của trận, không dùng đậu trong túi.");return;}
+ 			if (Char.myCharz().stone || Char.myCharz().blindEff || Char.myCharz().holdEffID > 0)
+ 			{
+ 				return;
+@@ -3748,6 +3749,7 @@
+ 
+ 		public void doFire(bool isFireByShortCut, bool skipWaypoint, bool keepPosition = false, bool trainingCast = false)
+ 		{
++            if (NroRingWorld.TrySkill(Char.myCharz().myskill)) {auto=0;return;}
+             if (LocalTraining.TeleportSwordCasting) return;
+             if (OfflineLivingWorldUi.IsWorldActor(Char.myCharz().charFocus)) { auto = 0; return; }
+ 			tam++;
+@@ -3873,6 +3875,7 @@
+ 
+ 		public void doSelectSkill(Skill skill, bool isShortcut)
+ 		{
++            if(NroRingWorld.TrySkill(skill)){auto=0;return;}
+ 			if (LocalTraining.TryCastImperialSword(Char.myCharz(), skill)
+                 || LocalTraining.TryCastShield(Char.myCharz(), skill) || LocalTraining.TryCastSleepSkill(Char.myCharz(), skill)
+                 || LocalTraining.TryCastRuntimeSkill(Char.myCharz(), skill))
+@@ -3931,6 +3934,7 @@
+ 
+ 		public void doUseSkill(Skill skill, bool isShortcut)
+ 		{
++            if(NroRingWorld.TrySkill(skill)){auto=0;return;}
+             if (OfflineLivingWorldUi.IsWorldActor(Char.myCharz().charFocus)) { auto = 0; return; }
+ 			if (LocalTraining.TryCastImperialSword(Char.myCharz(), skill)
+                 || LocalTraining.TryCastShield(Char.myCharz(), skill) || LocalTraining.TryCastSleepSkill(Char.myCharz(), skill)
+@@ -3960,6 +3964,7 @@
+ 
+ 		public void doUseSkillNotFocus(Skill skill)
+ 		{
++            if(NroRingWorld.TrySkill(skill)){auto=0;return;}
+ 			if (LocalTraining.TryCastImperialSword(Char.myCharz(), skill)
+                 || LocalTraining.TryCastShield(Char.myCharz(), skill) || LocalTraining.TryCastSleepSkill(Char.myCharz(), skill)
+                 || LocalTraining.TryCastRuntimeSkill(Char.myCharz(), skill))
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
+@@ -20,7 +20,6 @@
+         private static readonly Stack<Unit> pool=new Stack<Unit>(VisibleLimit);
+         private static readonly string[] arenaIds=new string[VisibleLimit];
+         private static readonly Ai20Fighter[] arenaLive=new Ai20Fighter[VisibleLimit];
+-        private static bool RenderCup=> (TileMap.mapID==52||TileMap.mapID==129)&&NroCupUi.IsOpen;
+         private static bool ArenaMap(int id)=>id==52||id==129;
+         private static long Ms(float t)=>(long)(t*1000f);
+         private static VisualActor duelSprite;
+@@ -53,7 +52,7 @@
+             public override void update() { }
+             public override void paint(mGraphics g)
+             {
+-                if (GameScr.notPaint || RenderCup || !isPaint() || ModFunc.AnPlayer || !CanPaint(this)) return;
++                if (GameScr.notPaint || !isPaint() || ModFunc.AnPlayer || !CanPaint(this)) return;
+                 Matrix4x4 matrix=GUI.matrix;
+                 try {
+                     if(unit!=null&&!unit.cup){
+@@ -68,6 +67,10 @@
+                     }
+                     paintCharBody(g,cx,cy,cdir,cf,true);
+                 } finally {GUI.matrix=matrix;}
++                if(unit!=null&&unit.cup&&unit.native!=null){
++                    var s=NroCup.Current;var m=s?.matches[s.boutKind==2?0:1];
++                    if(m!=null)NroRingWorld.Bolt(g,unit.native,unit.profile.Id==m.left?.id?m.right:m.left,s.liveMs-s.boutStartMs);
++                }
+                 if (unit != null){PaintStrike(g,unit);if(unit.native!=null)PaintVitals(g,unit);}
+                 if(unit!=null)OfflineAiChat.PaintBubble(g,unit.sprite.charID,unit.sprite.cx,unit.sprite.cy-54);
+                 mFont.tahoma_7b_white.drawString(g, cName, cx, cy - 39, mFont.CENTER);
+@@ -175,6 +178,7 @@
+             if(!cup&&(u.native==null||u.native.hp<=0)){pool.Push(u);return null;}
+             u.sprite.unit=u;Place(u,x,y);SyncBody(u);
+             GameScr.vCharInMap.addElement(u.sprite);units.Add(u);
++            if(cup)u.poseMs=-1;
+             if(!cup)OfflineLivingWorld.SetPresence(u.sprite,p.Id);
+             return u;
+         }
+@@ -319,7 +323,7 @@
+             // The modal owns its three sprite slots, not a fourth on the map canvas.
+             var s=NroCup.Current;
+             Array.Clear(arenaIds,0,arenaIds.Length);Array.Clear(arenaLive,0,arenaLive.Length);
+-            if(!RenderCup&&NroCup.OwnsArenaProjection(map)){
++            if(NroCup.OwnsArenaProjection(map)){
+                 NroCup.CopyArenaReservations(map,arenaIds);
+                 var m=s?.matches[s.boutKind==2?0:1];
+                 if(m!=null)for(int i=0;i<VisibleLimit;i++){
+@@ -334,20 +338,33 @@
+                 if(u.cup&&Array.IndexOf(arenaIds,u.profile.Id)>=0&&GameScr.vCharInMap.contains(u.sprite))continue;
+                 Remove(u);units.RemoveAt(i);
+             }
+-            int floor=map==129?411:336;
++
+             for(int i=0;i<VisibleLimit;i++){
+                 string id=arenaIds[i];if(id==null)continue;
+                 if(!NroCup.TryArenaPose(id,out var pose))continue;
+                 var f=arenaLive[i];
+-                float x=32+(TileMap.pxw-64)*Mathf.Clamp01(pose.X/960f),y=floor-Mathf.Min(38,pose.Y*.22f);
+-                if(pose.Waiting)y-=12;
++                float x=pose.Waiting?NroCupGround.WaitingX(map):Mathf.Clamp(pose.X,NroCupGround.Left(map),NroCupGround.Right(map));
++                float y=pose.Waiting?NroCupGround.Lobby(map,(int)x):NroCupGround.Top(map,(int)x)-pose.Y;
+                 Unit u=null;for(int j=0;j<units.Count;j++)if(units[j].profile.Id==id){u=units[j];break;}
+-                if(u==null&&units.Count<VisibleLimit){var p=OfflineLivingWorld.ProfileFor(id);if(p!=null)u=Acquire(p,x,y,now,true);}
++                if(u==null&&units.Count<VisibleLimit){var p=OfflineLivingWorld.ProfileFor(id);
++                    if(p!=null){u=Acquire(p,pose.Waiting?x:(i==0?NroCupGround.Left(map):NroCupGround.Right(map)),NroCupGround.Lobby(map,(int)x),now,true);
++                        if(u!=null){u.fromX=u.x;u.fromY=u.y;u.moving=!pose.Waiting;u.scoutDir=pose.Waiting?0:1;}}}
+                 if(u==null)continue;
+-                u.native=f;SyncBody(u);Place(u,x,y);
++                bool changed=u.scoutDir!=(pose.Waiting?0:1);
++                if(changed){u.fromX=u.x;u.fromY=u.y;u.scoutDir=pose.Waiting?0:1;u.arrivedAt=now;u.moving=true;}
++                float route=Mathf.Clamp01((now-u.arrivedAt)/.52f);
++                if(u.moving&&route<1){
++                    float blend=route*route*(3f-2f*route);
++                    Place(u,Mathf.Lerp(u.fromX,x,blend),Mathf.Lerp(u.fromY,y,blend)-Mathf.Sin(route*Mathf.PI)*24f);
++                }else{u.moving=false;Place(u,x,y);}
++                u.native=f;SyncBody(u);
++                if(f!=null&&f.lastSkill>=0&&u.poseMs!=(int)f.lastCastAt){
++                    u.poseMs=(int)f.lastCastAt;
++                    NroRingWorld.ImpactFx(f,Mathf.Clamp(pose.TargetX,NroCupGround.Left(map),NroCupGround.Right(map)),NroCupGround.Top(map,pose.TargetX)-pose.TargetY);
++                }
+                 u.sprite.cdir=pose.Direction;
+                 int skill=pose.NativeSkill;
+-                u.sprite.cf=pose.Pose==3?17:pose.Pose==0?0:SkillFrame(f?.Skill(skill),pose.Pose-1,pose.Pose==1?7:15);
++                u.sprite.cf=u.moving?6:pose.Pose==3?17:pose.Pose==0?0:SkillFrame(f?.Skill(skill),pose.Pose-1,pose.Pose==1?7:15);
+             }
+         }
+ 
+@@ -768,7 +785,7 @@
+             if(activeMap!=map){Reset();map=activeMap;}
+             if(!LocalTraining.Ai20StageVisible(activeMap))return;
+             if(ArenaMap(activeMap)){
+-                if(RenderCup||!NroPortableSaveMenu.BlocksGameplay)ProjectCup(now);
++                ProjectCup(now);
+                 return;
+             }
+             if(LocalTraining.ImperialCasting||LocalTraining.TeleportSwordCasting||NroPortableSaveMenu.BlocksGameplay)return;
+@@ -845,7 +862,7 @@
+                 NativeHurt(u,mob,LocalTraining.DungeonIncoming(global::System.Math.Max(1L,raw-u.native.armor)),now);
+             }
+         }
+-        private static int SkillFrame(Ai20Skill skill,int elapsed,int fallback)
++        internal static int SkillFrame(Ai20Skill skill,int elapsed,int fallback)
+         {
+             if(skill==null||GameScr.sks==null||skill.sprite<0||skill.sprite>=GameScr.sks.Length)return fallback;
+             var rows=GameScr.sks[skill.sprite]?.skillStand;
+@@ -853,7 +870,7 @@
+             int n=rows[global::System.Math.Min(rows.Length-1,elapsed)]?.status??fallback;
+             return Char.CharInfo!=null&&n>=0&&n<Char.CharInfo.Length?n:fallback;
+         }
+-        private static void PaintFx(mGraphics g,VisualActor ch,int id,int x,int y,int elapsed)
++        private static void PaintFx(mGraphics g,Char ch,int id,int x,int y,int elapsed)
+         {
+             var table=GameScr.efs;if(table==null||id<0||id>=table.Length)return;
+             var frames=table[id]?.arrEfInfo;if(frames==null||frames.Length==0)return;
+@@ -865,6 +882,10 @@
+         {
+             var f=u.spar??u.native;if(f==null)return;
+             long now=u.spar!=null?u.poseMs:u.cup?global::System.Math.Max(0,(NroCup.Current?.liveMs??0)-(NroCup.Current?.boutStartMs??0)):Ms(LocalTraining.Focus.Clock);
++            PaintNativeFx(g,u.sprite,f,now);
++        }
++        internal static void PaintNativeFx(mGraphics g,Char ch,Ai20Fighter f,long now)
++        {
+             long age=now-f.lastCastAt;
+             if(f.lastSkill<0||age<0||age>730)return;
+             var skill=f.Skill(f.lastSkill);
+@@ -872,9 +893,9 @@
+             var frames=GameScr.sks[skill.sprite]?.skillStand;if(frames==null||frames.Length==0)return;
+             int i=global::System.Math.Min(frames.Length-1,(int)(age/68));
+             var row=frames[i];if(row==null)return;
+-            if(row.effS0Id>0)PaintFx(g,u.sprite,row.effS0Id,row.e0dx,row.e0dy,i);
+-            if(row.effS1Id>0)PaintFx(g,u.sprite,row.effS1Id,row.e1dx,row.e1dy,i);
+-            if(row.effS2Id>0)PaintFx(g,u.sprite,row.effS2Id,row.e2dx,row.e2dy,i);
++            if(row.effS0Id>0)PaintFx(g,ch,row.effS0Id,row.e0dx,row.e0dy,i);
++            if(row.effS1Id>0)PaintFx(g,ch,row.effS1Id,row.e1dx,row.e1dy,i);
++            if(row.effS2Id>0)PaintFx(g,ch,row.effS2Id,row.e2dx,row.e2dy,i);
+         }
+         private static void PaintVitals(mGraphics g,Unit u)
+         {
+@@ -885,7 +906,7 @@
+ 
+         internal static void PaintLoot(mGraphics g)
+         {
+-            if (!LocalTraining.IsPlaying || RenderCup || map != TileMap.mapID) return;
++            if (!LocalTraining.IsPlaying || map != TileMap.mapID) return;
+             float t = LocalTraining.Focus.Clock;
+             for (int i = 0; i < drops.Count; i++)
+             {
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -69,6 +69,7 @@
+                 PaintRevive(g);
+                 return;
+             }
++            if(OfflineLivingDuel.Active)OfflineLivingDuel.PaintHud(g);else NroRingWorld.Hud(g);
+             dodge.PaintButton(g);
+             if (actors!=null && MenuReady()) actors.PaintDrill(g);
+             if (chainBoss!=null && chainBoss.hp<=0) ResetBossChain();
+@@ -94,7 +95,7 @@
+         internal static long MobInjury(Char target, long damage, Mob bossSource = null)
+         {
+             if (!playing || damage <= 0) return damage;
+-            if (target.me && actors!=null && actors.Practicing) return 0;
++            if (target.me && (NroRingWorld.Captures||actors!=null && actors.Practicing)) return 0;
+             if (target.me)
+             {
+                 economy.RefreshShopBoostStats();
+@@ -2302,6 +2303,7 @@
+ 
+         private static void TrainTick(float now)
+         {
++            if(NroRingWorld.Captures){ClearTrainingWatch();return;}
+             if (NroPortableSaveMenu.BlocksGameplay || !MenuReady())
+             {
+                 ClearTrainingWatch(); // A modal pause is not time spent watching a stalled attack.
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/NroCupBridge.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/NroCupBridge.cs
+@@ -152,8 +152,8 @@
+         }
+         static bool ArenaMap(int map)=>map==52||map==129;
+         static bool Venue(State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;
+-        static bool Present()=>(NroCupUi.IsOpen||NroCupReferee.IsOpen)&&Venue(Current);
+-        static bool InArenaMenu()=>(NroCupUi.IsOpen||NroCupReferee.IsOpen)&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&ArenaMap(TileMap.mapID);
++        static bool Present()=>Venue(Current);
++        static bool InArenaMenu()=>!OfflineLivingDuel.Active&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&ArenaMap(TileMap.mapID);
+         internal static int ArenaRank(string id)
+         {
+             var s=Current;
+@@ -269,6 +269,7 @@
+                 if(!IsUsable(basis))return false;
+                 view=Copy(basis);
+             }
++            if(present&&view.active)NroRingWorld.ReadHuman(view);
+             if(!TickLive(view,utc,ProcessSession,DayKey(utc)>view.day?Roster():null,elapsed,present))return true;
+             bool hard=view.snapshotDay!=basis.snapshotDay||view.day!=basis.day||view.boutSerial!=basis.boutSerial||
+                 view.active!=basis.active||view.running!=basis.running;
+@@ -305,7 +306,7 @@
+         internal static bool BeginDefense(int rival,out string msg)=>Join(rival,true,out msg);
+         static bool Join(int rival,bool defense,out string msg)
+         {
+-            if(!Present()){msg="Hãy ghi danh tại đúng sàn đang thi đấu.";return false;}
++            if(OfflineLivingDuel.Active||!Present()){msg="Hãy ghi danh tại đúng sàn đang thi đấu.";return false;}
+             DateTime utc=DateTime.UtcNow;
+             if(!Prepare(utc,out var w,out var s,out msg))return false;
+             if(s.losses>=MaxLosses){msg="Đã thua đủ 3 trận. Đấu tiếp từ 00:00 giờ Việt Nam.";return false;}
+@@ -445,7 +446,7 @@
+             if(mustSave&&mono<retryAt)return;
+             bool ok=basis.version==4?TickCurrent(utc,elapsed,Present(),true):
+                 (basis.version==1||basis.version==2||basis.version==3)&&GetReady(utc);
+-            if(ok){ForwardReceipt(basis);SendArenaChat(Current);}
++            if(ok){ForwardReceipt(basis);SendArenaChat(Current);NroRingWorld.Observe(Current);}
+             else retryAt=mono+1;
+         }
+     }
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/NroCupReferee.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/NroCupReferee.cs
+@@ -40,11 +40,19 @@
+             buttons.addElement(Choice("Top cao thủ",ShowTop));
+             buttons.addElement(Choice("Hướng dẫn",()=>GameCanvas.startOKDlg(
+                 "Đấu 60 phút, mỗi lượt 45 giây. Chạm tên trong Top cao thủ để thách đấu. Top 15 chỉ đấu cao hơn 1–2 hạng; ngoài Top 15 tối đa 3 hạng. Hạng 1 thủ đài. Thua đủ 3 trận nghỉ đến ngày mai.")));
+-            buttons.addElement(Choice("Thi đấu",NroCupUi.Open));
++            var live=NroCup.Current;
++            if(live==null||!live.running)buttons.addElement(Choice("Bắt đầu thi đấu",StartInWorld));
++            else if(live.queued>=0)buttons.addElement(Choice("Hủy chờ",()=>{NroCup.CancelQueue(out var m);OfflineEconomy.Message(m);}));
++            else buttons.addElement(Choice("Thi đấu",ShowTop));
+             buttons.addElement(Choice("Thưởng",NroCupUi.OpenRewards));
+             if(extra!=null&&extra.size()>0)buttons.addElement(Choice("Khác",()=>GameCanvas.menu.startAt(extra,0)));
+             GameCanvas.menu.startAt(buttons,0);
+             if(npc!=null)speech=ChatPopup.addChatPopup("Đại hội võ thuật Siêu Hạng\nChọn Top cao thủ để xem võ sĩ và thách đấu. Hết lượt đang đánh mới tới người kế tiếp!",100000,npc);
++        }
++        private static void StartInWorld()
++        {
++            if(!NroCup.StartSession(out string msg)){OfflineEconomy.Message(msg);return;}
++            NroRingWorld.ToLobby();OfflineEconomy.Message("Đại hội bắt đầu! Hai võ sĩ lên đài. Chọn Top cao thủ để ghi danh.");
+         }
+         internal static void ShowTop()
+         {
+@@ -53,7 +61,7 @@
+             }
+             if(!NroCup.OpenOrSync()||NroCup.Current==null){OfflineEconomy.Message("Chưa đọc được sổ Đại hội. Hãy thử lại.");return;}
+             var s=NroCup.Current;
+-            if(s.active||s.queued>=0){NroCupUi.Open();return;}
++            if(s.active){OfflineEconomy.Message("Đang đến lượt của bạn trên võ đài.");return;}
+             var panel=GameCanvas.panel;
+             if(panel==null)return;
+             Char.chatPopup=null;
+@@ -168,7 +176,7 @@
+             string msg;bool queued=s.rank==1?NroCup.BeginDefense(index,out msg):NroCup.BeginRanked(index,out msg);
+             if(!queued){OfflineEconomy.Message(msg);return;}
+             var p=GameCanvas.panel;p.cp=null;p.isShow=false;p.isClose=false;Char.chatPopup=null;
+-            NroCupUi.Open(); // Existing live floor displays the saved queue and opens the actual match at the bell.
++            GameCanvas.menu.showMenu=false;NroRingWorld.ToLobby();OfflineEconomy.Message(msg);
+         }
+     }
+ }
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/NroCupRules.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/NroCupRules.cs
+@@ -259,7 +259,8 @@
+             if(m.left.id!=PlayerId)m.left.tier=M.Min(4,m.left.tier+(s.entrants[m.a].training>=75?2:s.entrants[m.a].training>=15?1:0));
+             if(m.right.id!=PlayerId)m.right.tier=M.Min(4,m.right.tier+(s.entrants[m.b].training>=75?2:s.entrants[m.b].training>=15?1:0));
+             m.combatAt=elapsed;
+-            m.left.x=410;m.left.y=0;m.right.x=550;m.right.y=0;
++            int mid=(NroCupGround.Left(s.arenaMap)+NroCupGround.Right(s.arenaMap))/2;
++            m.left.x=mid-69;m.left.y=0;m.right.x=mid+69;m.right.y=0;
+             return true;
+         }
+         static void StartAi(State s)
+@@ -414,6 +415,9 @@
+             if(a==null||b==null||a.hp<=0||b.hp<=0)return;
+             var n=clock/CombatStepMs;
+             uint ra=(uint)Mix(m.seed,n,17),rb=(uint)Mix(m.seed,n,39);
++            bool ranked=s!=null&&s.running;
++            int lo=ranked?NroCupGround.Left(s.arenaMap):40,hi=ranked?NroCupGround.Right(s.arenaMap):ArenaWidth-40;
++            if(ranked){a.x=M.Max(lo,M.Min(hi,a.x));b.x=M.Max(lo,M.Min(hi,b.x));}
+             int leftMove=human?(m.moveUntil>=clock?m.moveAxis:0):Tactic(a,b,clock,m.pendingLeft>=0);
+             Footwork(a,b,leftMove,10,clock);Footwork(b,a,Tactic(b,a,clock,m.pendingRight>=0),9,clock);
+ 
+@@ -432,6 +436,7 @@
+                     Footwork(a,b,direction,56,clock);s.playerInputs++;
+                 }
+             }
++            if(ranked){a.x=M.Max(lo,M.Min(hi,a.x));b.x=M.Max(lo,M.Min(hi,b.x));}
+             if((n&1)==0){Impact(s,m,true,clock,human);Impact(s,m,false,clock,human);}
+             else{Impact(s,m,false,clock,human);Impact(s,m,true,clock,human);}
+             if(a.hp<=0||b.hp<=0)return;
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/NroCupUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/NroCupUi.cs
+@@ -2,22 +2,18 @@
+ using UnityEngine;
+ namespace Game1
+ {
+-    // Read-only live floor plus the player’s queued/ranked controls. Fighters are private
+-    // sprite copies; the cup rules are the sole source for hits, rank and rewards.
++    // Display only. Gameplay is owned by the map even when the player is not looking at this sheet.
+     internal static class NroCupUi
+     {
+         static readonly Color Ink = new Color(.045f,.085f,.13f,1f), Card = new Color(.09f,.16f,.23f,1f),
+             Gold = new Color(.99f,.77f,.34f,1f), Teal = new Color(.23f,.86f,.78f,1f),
+             Red = new Color(1,.44f,.33f,1f), Ice = new Color(.89f,.95f,1f,1f);
+-        static readonly string[] Tabs = {"Xếp hạng", "BXH", "Sàn đấu", "Vô địch", "Thưởng"};
+-        static int skillPage;
++        static readonly string[] Tabs={"BXH mùa","Vô địch","Thưởng"};
+         static GUIStyle text,title,middle,micro,btn,smallBtn;
+         static string notice="";
+-        static int map,day,tab,page,duel=-1; 
+-        static double nextSync, resultUntil;
+-        enum ExitKind { None, Ladder, Close }
+-        static ExitKind exitPrompt;
+-        static bool open,seasonRanks,syncReady;
++        static int map,tab,page;
++        static bool open,syncReady,seasonRanks;
++        static double nextSync;
+         static NroCup.State cachedTable;static NroCup.SeasonRow[] seasonTable;
+         static int[] rankTable;
+         static void CacheRanks(NroCup.State s){
+@@ -29,73 +25,21 @@
+                 c=b.wins.CompareTo(a.wins);return c!=0?c:string.CompareOrdinal(a.id,b.id);
+             });
+         }
+-        static readonly Char[] sprites=new Char[3];
+-        static readonly int[] spriteKeys={-1,-1,-1};
+-        static readonly mGraphics brush=new mGraphics();
+-        internal static bool IsOpen => open;
+-        static bool Arena(int id) => id==52 || id==129;
+-        internal static void Open()
++        internal static bool IsOpen=>open;
++        internal static void Open()=>NroCupReferee.ShowTop();
++        internal static void OpenSeason()=>Sheet(0);
++        internal static void OpenRewards()=>Sheet(2);
++        static void Sheet(int which)
+         {
+-            if (!LocalTraining.IsPlaying || !Arena(TileMap.mapID) || NroPortableSaveMenu.BlocksGameplay ||
+-                !LocalTraining.CanOpenSaveOverlay()) { OfflineEconomy.Message("Hãy dừng giao chiến trước khi mở đấu hạng."); return; }
+-            if (!NroCup.OpenOrSync() || NroCup.Current==null) { OfflineEconomy.Message("Chưa mở được sổ đấu hạng."); return; }
+-            LocalTraining.SyncTrainingClockForOverlay();
+-            var s=NroCup.Current;
+-            map=TileMap.mapID; day=s.day; open=syncReady=true; tab=page=0; nextSync=0; seasonRanks=false;
+-            notice=s.lastNotice ?? ""; ClearStage(); CancelInput();
+-            if(Queued(s))tab=2;
+-            if (s.active && !OtherArena(s) && HasPlayerTape(s)) EnterPlayerStage();
++            if(!LocalTraining.IsPlaying||(TileMap.mapID!=52&&TileMap.mapID!=129)||NroPortableSaveMenu.BlocksGameplay||!LocalTraining.CanOpenSaveOverlay())return;
++            if(!NroCup.OpenOrSync()){OfflineEconomy.Message("Chưa mở được sổ Đại hội.");return;}
++            if(NroCup.Current?.active==true){OfflineEconomy.Message("Đang đến lượt đấu của bạn.");return;}
++            tab=which;map=TileMap.mapID;page=0;notice="";nextSync=0;open=syncReady=seasonRanks=true;
++            LocalTraining.SyncTrainingClockForOverlay();CancelInput();
+         }
+-        internal static void OpenSeason(){Open();if(open&&duel<0&&NroCup.Current?.queued<0){tab=1;seasonRanks=true;page=0;}}
+-        internal static void OpenRewards(){Open();var s=NroCup.Current;if(open&&duel<0&&s!=null&&s.queued<0){tab=4;page=0;}}
+-        static void TopFromOverlay()
+-        {
+-            var s=NroCup.Current;
+-            if(s==null||s.active||s.queued>=0){tab=2;page=0;return;}
+-            Close();NroCupReferee.ShowTop();
+-        }
+-        static void CancelInput(){ if(Main.main!=null) Main.main.CancelInputForSaveOverlay(); }
+-        static void ClearStage(){duel=-1; resultUntil=0; exitPrompt=ExitKind.None; for(int i=0;i<3;i++){sprites[i]=null;spriteKeys[i]=-1;}skillPage=0;}
+-        static void Close(){open=false;cachedTable=null;rankTable=null;seasonTable=null; ClearStage(); LocalTraining.SyncTrainingClockForOverlay(); CancelInput();}
+-        static bool LiveRanked(NroCup.State s) => s!=null && s.active && s.arenaMap==map;
+-        static bool HasPlayerTape(NroCup.State s) => s.matches!=null && s.matches.Length>0 && Ready(s,s.matches[0]);
+-        static void FinishExit(ExitKind kind)
+-        {
+-            if (kind==ExitKind.Close) Close();
+-            else { ClearStage(); tab=page=0; }
+-        }
+-        static void RequestExit(NroCup.State s,ExitKind kind)
+-        {
+-            if (LiveRanked(s)) { exitPrompt=kind; notice=""; return; }
+-            FinishExit(kind);
+-        }
+-        static void ConfirmExit()
+-        {
+-            var kind=exitPrompt;
+-            bool saved=NroCup.Abandon(out string msg);
+-            var current=NroCup.Current;
+-            if (saved || (current!=null && !current.active))
+-            {
+-                notice=msg ?? "";
+-                if(kind==ExitKind.Close && notice.Length>0) OfflineEconomy.Message(notice);
+-                FinishExit(kind);return;
+-            }
+-            // Keep the game on this decision surface until it can persist the forfeited match.
+-            // Cancelling just returns to the same match; neither path exposes opponents.
+-            notice=string.IsNullOrEmpty(msg)?"Chưa lưu được bỏ cuộc. Trận hạng vẫn đang giữ.":msg;
+-        }
+-        static void LeaveWorld()
+-        {
+-            if (LiveRanked(NroCup.Current))
+-            {
+-                bool saved=NroCup.Abandon(out string msg);
+-                if (LocalTraining.IsPlaying)
+-                    OfflineEconomy.Message(saved || !LiveRanked(NroCup.Current) ? msg : "Chưa lưu được bỏ cuộc. Trở lại Đại hội để tiếp tục hoặc bỏ trận.");
+-            }
+-            // A failed abandon keeps the persisted active match. Reopening always restores it;
+-            // input in the new map is not trapped by this overlay.
+-            Close();
+-        }
++        static void TopFromOverlay(){Close();NroCupReferee.ShowTop();}
++        static void CancelInput(){if(Main.main!=null)Main.main.CancelInputForSaveOverlay();}
++        internal static void Close(){if(!open)return;open=false;cachedTable=null;seasonTable=null;rankTable=null;LocalTraining.SyncTrainingClockForOverlay();CancelInput();}
+         static Rect R(float x,float y,float w,float h)=>new Rect(x,y,w,h);
+         static void Fill(Rect r,Color c)
+         {
+@@ -128,31 +72,13 @@
+             smallBtn.wordWrap=true;
+         }
+         static bool Valid(NroCup.State s,int idx) => s.entrants!=null&&idx>=0&&idx<s.entrants.Length&&s.entrants[idx]!=null;
+-        static string Name(NroCup.State s,int idx) => Valid(s,idx)?s.entrants[idx].name:"Chờ đối thủ";
+-        static bool Ready(NroCup.State s,NroCup.Match m) => m!=null&&Valid(s,m.a)&&Valid(s,m.b);
+-        static double Clock=>Time.realtimeSinceStartupAsDouble;
+         internal static void Paint(float width,float height)
+         {
+             if(!open)return;
+-            if(!LocalTraining.IsPlaying||TileMap.mapID!=map){LeaveWorld();return;}
+-            // Gameplay FixedUpdate is paused underneath this modal; keep only the ring clock live.
+-            double now=Clock;
+-            if(now>=nextSync){nextSync=now+.8;syncReady=NroCup.OpenOrSync();}
+             var s=NroCup.Current;
+-            if(s==null){Close();return;}
+-            if(day!=s.day){
+-                day=s.day; ClearStage();page=0;notice=s.lastNotice??"";
+-                if (s.active && !OtherArena(s) && HasPlayerTape(s)) EnterPlayerStage();
+-            }
+-            // Restore a persisted active match, never allow a free exit to another opponent.
+-            if(s.active && !OtherArena(s) && duel!=0 && HasPlayerTape(s)) EnterPlayerStage();
+-            if(duel==0 && !s.active && syncReady && exitPrompt==ExitKind.None){
+-                if(resultUntil<=0){resultUntil=now+3;notice=s.lastNotice??"";}
+-                else if(now>=resultUntil){ClearStage();tab=page=0;}
+-            }
++            if(!LocalTraining.IsPlaying||TileMap.mapID!=map||s==null||s.active){Close();return;}
++            if(Time.realtimeSinceStartupAsDouble>=nextSync){nextSync=Time.realtimeSinceStartupAsDouble+1;syncReady=NroCup.OpenOrSync();}
+             Styles();
+-            // A transient tiny safe-area report (rotation/resume) must not count as an escape
+-            // nor dismiss this overlay. Render again once it has a usable size.
+             float w=Mathf.Min(610,width-8), h=Mathf.Min(409,height-8);
+             if(w<190||h<165)return;
+             float sc=Mathf.Min(1,Mathf.Min(w/397f,h/306f));
+@@ -164,25 +90,13 @@
+             {
+                 GUIUtility.ScaleAroundPivot(new Vector2(sc,sc),Vector2.zero);
+                 Fill(R(0,0,w,h),Ink); Fill(R(0,0,4,h),Gold);
+-                if(Button(R(w-65,6,58,32),"Đóng",exitPrompt==ExitKind.None)){RequestExit(s,ExitKind.Close);return;}
+-                Write(R(13,5,w-83,32),"ĐẠI HỘI VÕ THUẬT   /   MÙA "+s.season,title,Gold);
+-                if(exitPrompt!=ExitKind.None) { PaintExit(w,h);return; }
+-                if(duel>=0) { PaintStage(s,w,h);return; }
++                if(Button(R(w-65,6,58,32),"Đóng")){Close();return;}
++                Write(R(13,5,w-83,32),"ĐẠI HỘI VÕ THUẬT  /  MÙA "+s.season,title,Gold);
+                 float tw=(w-22)/Tabs.Length;
+-                for(int i=0;i<Tabs.Length;i++){
+-                    var r=R(11+i*tw,44,tw-3,34);
+-                    if(Button(r,i==1?"Top cao thủ":Tabs[i],true,true)){
+-                        if(i==1){TopFromOverlay();return;}
+-                        tab=i;page=0;notice="";
+-                    }
+-                    if(tab==i)Fill(R(r.x,r.yMax-3,r.width,3),Teal);
+-                }
+-                if(tab==0) Ladder(s,w,h); else if(tab==1) Rankings(s,w,h); else if(tab==2) LiveFloor(s,w,h);
+-                else if(tab==3) Honors(s,w,h); else Rewards(s,w,h);
+-                if(!syncReady) Write(R(13,h-34,w-26,30),"Chưa đồng bộ được dữ liệu. Các nút thay đổi trận đã khóa.",micro,Red);
+-                else if(!string.IsNullOrEmpty(notice)) Write(R(13,h-34,w-26,30),notice,micro,Gold);
+-            }
+-            finally{GUI.matrix=old;GUI.EndGroup();}
++                for(int i=0;i<Tabs.Length;i++){var r=R(11+i*tw,44,tw-3,34);if(Button(r,Tabs[i],true,true)){tab=i;page=0;}if(tab==i)Fill(R(r.x,r.yMax-3,r.width,3),Teal);}
++                if(tab==0)Rankings(s,w,h);else if(tab==1)Honors(s,w,h);else Rewards(s,w,h);
++                if(!string.IsNullOrEmpty(notice))Write(R(13,h-34,w-26,30),notice,micro,Gold);
++            }finally{GUI.matrix=old;GUI.EndGroup();}
+         }
+         static int Rows(float h) => Mathf.Clamp((int)((h-184)/35),2,6);
+         static void Pager(float w,float y,int length,int rows)
+@@ -191,129 +105,6 @@
+             if(Button(R(w-155,y,40,32),"‹",page>0))page--;
+             Write(R(w-113,y,58,32),(page+1)+"/"+(max+1),middle,Ice);
+             if(Button(R(w-56,y,44,32),"›",page<max))page++;
+-        }
+-        static void EnterPlayerStage()
+-        {
+-            ClearStage();duel=0;
+-
+-        }
+-        static void PaintExit(float w,float h)
+-        {
+-            Fill(R(12,65,w-24,112),Card);
+-            Write(R(20,76,w-40,29),"Rời trận đấu hạng?",middle,Gold);
+-            Write(R(20,111,w-40,28),"Bỏ cuộc tính 1 trận thua và có thể tụt hạng.",middle,Ice);
+-            if(!string.IsNullOrEmpty(notice)) Write(R(19,179,w-38,30),notice,micro,Red);
+-            if(Button(R((w-272)/2,h-58,131,38),"Tiếp tục đấu")) exitPrompt=ExitKind.None;
+-            if(Button(R((w-272)/2+141,h-58,131,38),"Bỏ cuộc")) ConfirmExit();
+-        }
+-        static void Ladder(NroCup.State s,float w,float h)
+-        {
+-            if(OtherArena(s)){HostedElsewhere(s,w,h);return;}
+-            int limit=NroCup.MaxLosses;
+-            Write(R(16,87,Mathf.Min(190,w/2),27),"Hạng của bạn: #"+s.rank,title,Gold);
+-            Write(R(w-161,87,145,27),"Thua hôm nay: "+s.losses+"/"+limit,text,s.losses>=limit?Red:Teal);
+-            if(!s.running){WaitingRoom(s,w,h);return;}
+-            bool blocked=s.losses>=limit;
+-            bool queued=Queued(s);
+-            Write(R(16,116,w-32,26),
+-                queued?"Đã vào hàng chờ · qua Sàn đấu để xem trận đang đánh.":
+-                blocked?"Đã thua 3 trận. Mở đấu lại lúc 00:00 giờ Việt Nam.":
+-                s.rank==1?"Hạng #1 không chủ động thách đấu, chỉ nhận lời thủ hạng.":
+-                s.rank<=15?"Top 15: thách đấu đối thủ cao hơn 1 hoặc 2 hạng.":"Ngoài top 15: thách đấu đối thủ cao hơn tối đa 3 hạng.",
+-                micro,blocked?Red:Ice);
+-            bool defense=s.rank==1;
+-            var rivals=!blocked&&!s.active&&!queued?(defense?NroCup.Defenders():NroCup.Rivals()):null;
+-            CacheRanks(s);
+-            int count=rivals==null?0:rivals.Length;
+-            for(int i=0;i<count&&i<3;i++){
+-                int rival=rivals[i];if(!Valid(s,rival))continue;
+-                float y=138+i*34; int rank=rankTable==null?-1:System.Array.IndexOf(rankTable,rival);
+-                Fill(R(12,y,w-24,32),Card);
+-                Write(R(19,y,70,32),rank<0?"–":"#"+(rank+1),middle,Gold);
+-                Write(R(92,y,w-199,32),Name(s,rival),text,Ice);
+-                if(Button(R(w-113,y,99,32),defense?"Nhận đấu":"Xếp hàng",syncReady)){
+-                    bool accepted=defense?NroCup.BeginDefense(rival,out notice):NroCup.BeginRanked(rival,out notice);
+-                    if(accepted){
+-                        var fresh=NroCup.Current;
+-                        if(fresh!=null && fresh.active && HasPlayerTape(fresh)) EnterPlayerStage();
+-                        else {tab=2;page=0;}
+-                    }
+-                    return;
+-                }
+-            }
+-            if(count==0&&!blocked&&!s.active&&!queued)
+-                Write(R(17,147,w-34,33),defense?"Chưa có AI xin thách đấu.":"Hiện không có đối thủ hợp lệ.",text,Ice);
+-            if(Button(R(13,h-67,138,34),queued?"Xem trong lúc chờ":"Sang sàn đấu",true,true)){tab=2;page=0;}
+-        }
+-
+-        static void WaitingRoom(NroCup.State s,float w,float h)
+-        {
+-            Fill(R(12,122,w-24,105),Card);
+-            Write(R(20,130,w-40,32),s.sessionDay==s.day?"Phiên trước đã kết thúc":"Đại hội chưa bắt đầu",middle,Gold);
+-            Write(R(20,165,w-40,26),"Bắt đầu phiên 60 phút, AI đấu từng lượt 45 giây.",micro,Ice);
+-            Write(R(20,191,w-40,25),"Muốn lên sàn, chọn đối thủ rồi xếp hàng.",micro,Ice);
+-            if(Button(R((w-176)*.5f,h-74,176,40),"Bắt đầu thi đấu",syncReady))
+-            {
+-                if(NroCup.StartSession(out notice)){tab=2;page=0;}
+-            }
+-        }
+-
+-        static bool OtherArena(NroCup.State s)=>s.running&&s.arenaMap!=TileMap.mapID;
+-        static void HostedElsewhere(NroCup.State s,float w,float h){
+-            Fill(R(12,88,w-24,93),Card);
+-            Write(R(18,96,w-36,32),"Phiên đang chạy ở Đại hội "+s.arenaMap,middle,Gold);
+-            Write(R(18,135,w-36,25),"Đến đúng map để xem trực tiếp hoặc ghi danh.",middle,Ice);
+-            Write(R(20,h-75,w-40,31),"Phiên còn "+Duration(NroCup.SessionMs-s.liveMs),middle,Teal);
+-        }
+-        static bool Queued(NroCup.State s)=>s.queued>=0;
+-        static string Duration(int ms)
+-        {
+-            int seconds=(global::System.Math.Max(0,ms)+999)/1000;
+-            return (seconds/60).ToString("00")+":"+(seconds%60).ToString("00");
+-        }
+-        static int MatchMs(NroCup.State s)=>global::System.Math.Max(0,s.liveMs-s.boutStartMs);
+-        static void LiveFloor(NroCup.State s,float w,float h)
+-        {
+-            var m=s.matches!=null&&s.matches.Length>1?s.matches[1]:null;
+-            float top=109,bottom=h-86;
+-            if(OtherArena(s)){HostedElsewhere(s,w,h);return;}
+-            if(!s.running){WaitingRoom(s,w,h);return;}
+-            Write(R(12,82,w*.53f,26),"● TRỰC TIẾP  /  PHIÊN "+s.sessionNo,micro,Teal);
+-            Write(R(w-164,82,155,26),"Phiên còn "+Duration(NroCup.SessionMs-s.liveMs),micro,Gold);
+-            if(s.boutKind==1&&Ready(s,m)){
+-                int ms=MatchMs(s);
+-                PaintNativeRing(s,m,w,top,bottom,ms,true);
+-                Write(R(14,top+42,w-28,18),NroCup.RemainingMatch(),middle,Gold);
+-                var banter=NroCup.LiveBanter(s,out int speaker);
+-                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))
+-                    Banter(w,top+54,speaker==m.a,banter);
+-            }else {
+-                PaintGround(w,top,bottom);
+-                Fill(R(17,top+7,w-34,30),Ink);
+-                Write(R(21,top+7,w-42,30),"Sàn đấu đang đổi lượt…",middle,Ice);
+-            }
+-            int waiting=NroCup.VisibleWaiter(s),remote=NroCup.QueuedRemoteCount(s);
+-            string waitingText=Valid(s,waiting)?"Chờ tại sàn: "+Name(s,waiting):"Chưa có AI chờ cạnh sàn";
+-            Write(R(14,h-91,w-28,19),waitingText+" · "+remote+" AI chờ từ xa",micro,Ice);
+-            bool queued=Queued(s);
+-            if(queued){
+-                string name=Name(s,s.queued);
+-                string seat=s.queuedDefense?"Thủ hạng với ":"Chờ đấu với ";
+-                string status=seat+name+(s.queueWait>0?" · còn "+s.queueWait+" trận":" · sắp lên sàn");
+-                Write(R(15,h-70,w-133,32),status,micro,Teal);
+-                if(Button(R(w-116,h-70,104,34),"Hủy chờ",syncReady,true)) NroCup.CancelQueue(out notice);
+-            } else{
+-                Write(R(15,h-70,w-153,32),"Xem đấu trực tiếp",micro,Teal);
+-                if(Button(R(w-135,h-70,123,34),"Chọn đối thủ",true,true)){TopFromOverlay();}
+-            }
+-        }
+-        static void Banter(float w,float y,bool left,string phrase)
+-        {
+-            float bw=global::System.Math.Min(184f,w*.43f),x=left?17:w-bw-17;
+-            Fill(R(x+1,y+2,bw,20),new Color(.03f,.04f,.07f,.70f));
+-            Fill(R(x,y,bw,19),new Color(.11f,.17f,.23f,.96f));
+-            Fill(R(x,y,2,19),left?Teal:Gold);
+-            Write(R(x+6,y,bw-9,19),phrase,micro,Ice);
+         }
+         static void Rankings(NroCup.State s,float w,float h)
+         {
+@@ -363,208 +154,5 @@
+             if(s.lastPayDay>0)Write(R(16,y,w-32,step),"Lần chốt trước: "+(s.lastPayRank>0?"#"+s.lastPayRank:"Không đủ điều kiện")+" · "+s.lastPayAmount+" ngọc",micro,Ice);
+             if(Button(R(15,h-76,Mathf.Min(298,w-30),37),"Nhận "+s.pending+" ngọc xanh",syncReady&&s.pending>0))NroCup.Claim(out notice);
+         }
+-        static readonly int[] Frames={0,7,15,17};
+-        static void PaintStage(NroCup.State s,float w,float h)
+-        {
+-            if(!HasPlayerTape(s)){ClearStage();return;}
+-            var m=s.matches[0];
+-            bool mine=s.active&&s.boutKind==2;
+-            int ms=MatchMs(s);
+-            float top=49,bottom=h-123;
+-            PaintNativeRing(s,m,w,top,bottom,ms,mine);
+-            if(mine){
+-                Write(R(16,top+39,w-32,19),NroCup.RemainingMatch(),middle,Gold);
+-                var banter=NroCup.LiveBanter(s,out int speaker);
+-                if(!string.IsNullOrEmpty(banter)&&(speaker==m.a||speaker==m.b))Banter(w,top+59,speaker==m.a,banter);
+-            }
+-            string line=!syncReady?"Chưa đồng bộ. Chờ lưu rồi thử lại.":mine?
+-                (string.IsNullOrEmpty(notice)?"Chọn kỹ năng · chạm điều hướng để di chuyển":notice):
+-                m.draw?"Hòa · giữ nguyên hạng":m.walkover?"Trận đã kết thúc do bỏ cuộc hoặc hết giờ":
+-                m.winner>=0?"Chiến thắng: "+Name(s,m.winner):"Không có kết quả";
+-            Write(R(13,bottom+1,w-26,25),line,middle,mine?Ice:Gold);
+-            if(!mine&&!string.IsNullOrEmpty(notice))Write(R(13,bottom+26,w-26,25),notice,micro,Gold);
+-            if(Button(R(12,h-51,77,36),"‹ Trở lại",true,true)){
+-                if(mine) RequestExit(s,ExitKind.Ladder);
+-                else {ClearStage();tab=page=0;}
+-                return;
+-            }
+-            if(!mine)return;
+-            var fighter=NroCup.NativeFighter(m,true);
+-            if(fighter!=null)PaintSkills(fighter,ms,w,h,NroCup.WindupSkill(m,true)>=0);
+-            float step=(w-104)/4, x=92;
+-            if(Button(R(x,h-51,step-4,36),"← Trái",syncReady,true))NroCup.Move(-1,out notice);
+-            x+=step;
+-            if(Button(R(x,h-51,step-4,36),"Dừng",syncReady,true))NroCup.Move(0,out notice);
+-            x+=step;
+-            if(Button(R(x,h-51,step-4,36),"Phải →",syncReady,true))NroCup.Move(1,out notice);
+-            x+=step;
+-            if(Button(R(x,h-51,step-4,36),"Né",syncReady,true))NroCup.Dodge(out notice);
+-        }
+-
+-        // This renderer never executes skills or predicts a hit. Native runtime hp, x and
+-        // cast/damage events are authoritative; easing only smooths positions between samples.
+-        static string Number(long n)
+-        {
+-            if(n<10000)return n.ToString();
+-            if(n<1000000)return (n/1000d).ToString("0.#")+"k";
+-            if(n<1000000000)return (n/1000000d).ToString("0.#")+"tr";
+-            return (n/1000000000d).ToString("0.##")+"t";
+-        }
+-        static string CostText(Ai20Fighter fighter,Ai20Skill skill)
+-        {
+-            if(skill.manaCost<=0)return "0 KI";
+-            return skill.manaType==1?skill.manaCost+"% KI":Ai20Combat.Cost(fighter,skill)+" KI";
+-        }
+-        static void PaintSkills(Ai20Fighter fighter,int ms,float w,float h,bool winding)
+-        {
+-            var set=fighter.skills;
+-            if(set==null||set.Length==0)return;
+-            int n=global::System.Math.Min(set.Length,4);
+-            bool multi=set.Length>n;
+-            skillPage=global::System.Math.Min(skillPage,(set.Length-1)/n);
+-            float left=multi?46:12, right=multi?46:12, step=(w-left-right)/n, row=h-94;
+-            if(multi){
+-                if(Button(R(12,row,29,37),"‹",skillPage>0,true))skillPage--;
+-                if(Button(R(w-41,row,29,37),"›",skillPage<(set.Length-1)/n,true))skillPage++;
+-            }
+-            for(int j=0;j<n;j++){
+-                int i=skillPage*n+j;if(i>=set.Length)break;
+-                Ai20Skill skill=set[i];
+-                if(object.ReferenceEquals(skill,null)||skill.id<0)continue;
+-                long leftMs=global::System.Math.Max(0L,skill.readyAt-ms);
+-                string cost=CostText(fighter,skill);
+-                string detail=leftMs>0?(((leftMs+99)/100)/10d).ToString("0.#")+"s · "+cost:cost;
+-                string caption=Ai20Combat.SkillName(skill.id);
+-                if(string.IsNullOrEmpty(caption))caption="Chiêu "+skill.id;
+-                Rect box=R(left+j*step,row,step-4,37);
+-                if(Button(box,caption+"\n"+detail,syncReady&&!winding&&leftMs==0&&fighter.hp>0&&fighter.stunUntil<=ms&&fighter.ki>=Ai20Combat.Cost(fighter,skill),true)){
+-                    NroCup.Fight(0,skill.id,out notice);
+-                    return;
+-                }
+-            }
+-        }
+-        static float StatRatio(long value,long maximum)=>
+-            maximum<=0?0:Mathf.Clamp01((float)((double)value/maximum));
+-        static void PaintVital(float x,float y,float w,string name,Ai20Fighter f,Color tag)
+-        {
+-            Fill(R(x,y,w,39),Ink); Fill(R(x,y,2,39),tag);
+-            Write(R(x+6,y+1,w-12,15),name,micro,Ice);
+-            float size=(w-14)/2;
+-            Write(R(x+6,y+17,size,14),"HP "+Number(f.hp),micro,Teal);
+-            Write(R(x+11+size,y+17,size,14),"KI "+Number(f.ki),micro,Gold);
+-            Fill(R(x+6,y+32,size,3),Card); Fill(R(x+6,y+32,size*StatRatio(f.hp,f.maxHp),3),Teal);
+-            Fill(R(x+11+size,y+32,size,3),Card); Fill(R(x+11+size,y+32,size*StatRatio(f.ki,f.maxKi),3),Gold);
+-        }
+-        static readonly float[] shownX={0,0},shownY={0,0};
+-        static readonly int[] lastVisualPair={-1,-1};
+-        static int lastVisualSeed;
+-        static double lastVisualAt;
+-        static void PaintNativeRing(NroCup.State s,NroCup.Match m,float w,float top,float bottom,int ms,bool live)
+-        {
+-            PaintGround(w,top,bottom);
+-            var a=NroCup.NativeFighter(m,true);var b=NroCup.NativeFighter(m,false);
+-            if(a==null||b==null){
+-                Write(R(14,top+8,w-28,26),"Đang đồng bộ dữ liệu võ đài…",middle,Ice);
+-                return;
+-            }
+-            float bars=(w-51)*.5f;
+-            PaintVital(16,top+3,bars,Name(s,m.a),a,Teal);
+-            PaintVital(w-16-bars,top+3,bars,Name(s,m.b),b,Gold);
+-            if(Event.current.type!=EventType.Repaint)return;
+-            bool reset=lastVisualSeed!=m.seed||lastVisualPair[0]!=m.a||lastVisualPair[1]!=m.b;
+-            float smooth=reset?1:Mathf.Clamp01((float)(Clock-lastVisualAt)*14f);
+-            lastVisualAt=Clock;lastVisualSeed=m.seed;lastVisualPair[0]=m.a;lastVisualPair[1]=m.b;
+-            shownX[0]=Mathf.Lerp(shownX[0],a.x,smooth);shownX[1]=Mathf.Lerp(shownX[1],b.x,smooth);
+-            shownY[0]=Mathf.Lerp(shownY[0],a.y,smooth);shownY[1]=Mathf.Lerp(shownY[1],b.y,smooth);
+-            float pad=48, ground=top+(bottom-top)*.84f;
+-            float ax=pad+(w-2*pad)*Mathf.Clamp01(shownX[0]/960f),bx=pad+(w-2*pad)*Mathf.Clamp01(shownX[1]/960f);
+-            float ay=ground-Mathf.Clamp(shownY[0]*.22f,0,30),by=ground-Mathf.Clamp(shownY[1]*.22f,0,30);
+-            float size=Mathf.Clamp((bottom-top-46)*.65f,36,79);
+-            int waiter=live?NroCup.VisibleWaiter(s):-1;
+-            if(Valid(s,waiter)&&waiter!=m.a&&waiter!=m.b&&waiter!=NroCup.Mine()){
+-                PaintSprite(s,waiter,2,w*.5f,ground-19,1,0,24);
+-            }
+-            int face=ax<=bx?1:-1;
+-            NativeActor(s,m.a,0,a,b,ax,ay,face,size,ms,live,Teal,bx,by,NroCup.WindupSkill(m,true));
+-            NativeActor(s,m.b,1,b,a,bx,by,-face,size,ms,live,Gold,ax,ay,NroCup.WindupSkill(m,false));
+-        }
+-        static void NativeActor(NroCup.State s,int idx,int slot,Ai20Fighter f,Ai20Fighter opponent,
+-            float x,float y,int face,float size,int now,bool live,Color accent,float enemyX,float enemyY,int windup)
+-        {
+-            long age=f.lastSkill<0?int.MaxValue:now-f.lastCastAt;
+-            long hitAge=opponent.lastDamage<=0||opponent.lastSkill<0?int.MaxValue:now-opponent.lastCastAt;
+-            bool casting=live&&age>=0&&age<720, hurt=live&&hitAge>=0&&hitAge<460;
+-            int frame=!live?0:f.stunUntil>now||hurt?3:casting?(age<120?1:2):windup>=0?1:0;
+-            if(live&&f.shieldUntil>now){
+-                Fill(R(x-size*.30f,y-size*.83f,size*.60f,size*.79f),new Color(.29f,.70f,1,.23f));
+-            }
+-            // Use the recorded event only. A buff or miss cannot emit a fake damage spark.
+-            if(casting&&f.lastDamage>0&&Mathf.Abs(x-enemyX)>size*.8f){
+-                float t=Mathf.Clamp01(age/720f);
+-                Blast(x,enemyX,y-size*.40f,enemyY-size*.40f,.21f+t*.41f,accent);
+-            }
+-            PaintSprite(s,idx,slot,x,y,face,frame,size);
+-            if(live&&windup>=0&&!hurt){
+-                float cap=global::System.Math.Max(17f,y-size*.64f);
+-                Fill(R(x-66,cap,132,17),new Color(.06f,.13f,.20f,.90f));
+-                Write(R(x-63,cap,126,17),"Vận: "+Ai20Combat.SkillName(windup),micro,accent);
+-            }
+-            if(hurt){
+-                float fade=1f-hitAge/460f;
+-                Spark(x,y-size*.57f,fade,accent);
+-                Write(R(x-43,y-size*.88f-8,86,19),"-"+Number(opponent.lastDamage),middle,Red);
+-            }
+-        }
+-        static void PaintGround(float w,float y,float bottom)
+-        {
+-            Rect zone=R(11,y,w-22,bottom-y);
+-            Fill(zone,new Color(.12f,.22f,.30f));
+-            if(Event.current.type!=EventType.Repaint)return;
+-            var bg=NroArenaArt.Backdrop;
+-            if(bg!=null) GUI.DrawTexture(zone,bg,ScaleMode.ScaleAndCrop,false);
+-            else{
+-                Fill(R(11,y+zone.height*.40f,w-22,zone.height*.36f),new Color(.20f,.31f,.39f));
+-                Fill(R(11,y+zone.height*.76f,w-22,zone.height*.24f),new Color(.25f,.36f,.39f));
+-            }
+-            Fill(R(11,bottom-13,w-22,2),Gold);
+-        }
+-        static void Blast(float x,float end,float y,float ey,float t,Color color)
+-        {
+-            if(t<.21f||t>.61f)return;
+-            float p=Mathf.Clamp01((t-.32f)/.26f),a=Mathf.Lerp(x,end,p),b=Mathf.Lerp(y,ey,p);
+-            int dir=end>=x?1:-1;
+-            Fill(R(dir>0?a-21:a,b-2,21,4),color);Fill(R(a-7,b-5,14,10),color);Fill(R(a-4,b-3,8,6),Color.white);
+-        }
+-        static void Spark(float x,float y,float k,Color color)
+-        {
+-            for(int i=0;i<8;i++){float a=i*Mathf.PI/4,r=6+12*k; 
+-                Fill(R(x+Mathf.Cos(a)*r-2,y+Mathf.Sin(a)*r-2,4,4),color);}
+-            Fill(R(x-7*k,y-2,14*k,4),Color.white);Fill(R(x-2,y-7*k,4,14*k),Color.white);
+-        }
+-        static bool Part(int id)=>GameScr.parts!=null&&id>=0&&id<GameScr.parts.Length&&GameScr.parts[id]!=null&&GameScr.parts[id].pi!=null;
+-        static Char Build(NroCup.State s,int idx)
+-        {
+-            var f=s.entrants[idx]; int look=(f.look&int.MaxValue)%9,g=look%3;
+-            int hd=CreateCharScr.hairIDOld[g][look/3],b=Part(f.body)?f.body:CreateCharScr.defaultBody[g],l=Part(f.leg)?f.leg:CreateCharScr.defaultLeg[g];
+-            if(idx==NroCup.Mine()){var p=Char.myCharz();if(p!=null&&Part(p.head)&&Part(p.body)&&Part(p.leg)){hd=p.head;b=p.body;l=p.leg;g=p.cgender;}}
+-            if(!Part(hd)||!Part(l)||!Part(b))return null;
+-            return new Char{ cName=f.name, head=hd,body=b,leg=l,cgender=g,bag=-1,statusMe=1,cHP=100,cHPFull=100};
+-        }
+-        static void PaintSprite(NroCup.State s,int idx,int k,float x,float y,int dir,int pose,float height)
+-        {
+-            if(Event.current.type!=EventType.Repaint)return;
+-            if(spriteKeys[k]!=idx){sprites[k]=Build(s,idx);spriteKeys[k]=idx;}
+-            var sp=sprites[k];Fill(R(x-height*.23f,y-2,height*.46f,4),new Color(.05f,.08f,.13f,.65f));
+-            if(sp==null){
+-                // Parts may still be loading on a stripped mobile build; preserve the duel silhouette.
+-                Color c=k==0?Teal:Gold;float p=height/22;
+-                Fill(R(x-3*p,y-20*p,6*p,5*p),c);Fill(R(x-4*p,y-16*p,8*p,9*p),c);
+-                Fill(R(x-4*p,y-8*p,3*p,8*p),c);Fill(R(x+p,y-8*p,3*p,8*p),c);
+-                Fill(R(dir>0?x:x-8*p,y-14*p,pose==2?8*p:5*p,2*p),Ice);return;
+-            }
+-            int z=global::System.Math.Max(1,mGraphics.zoomLevel);float fac=height/(34f*z);var previous=GUI.matrix;
+-            try{GUIUtility.ScaleAroundPivot(new Vector2(fac,fac),new Vector2(x,y));sp.paintCharBody(brush,Mathf.RoundToInt(x/z),Mathf.RoundToInt(y/z),dir,Frames[Mathf.Clamp(pose,0,3)],false);}
+-            finally{GUI.matrix=previous;}
+-        }
+     }
+ }
+RING35_PATCH
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/NroRingWorld.cs' <<'RING35_NEW'
+using System;
+using UnityEngine;
+using M=System.Math;
+namespace Game1
+{
+    // Projection/input adapter. Persistent HP, inventory and map coordinates are never replaced with arena snapshots.
+    internal static class NroRingWorld
+    {
+        static int map=-1,session=-1,bout=-1,queueMap=-1;
+        static double arriving;static int startX,startY;
+        static long dodgeAt=-10001,castAt=-1;
+        static int hudSerial=-99,hudSec=-1,hudQueued=-2,hudSession=-1,hudMap=-1;
+        static string line="";
+        static bool Here(NroCup.State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;
+        static bool Ranked=>Here(NroCup.Current)&&NroCup.Current.active;
+        internal static bool Captures=>OfflineLivingDuel.Active||Ranked;
+        static int Clamp(int x,int lo,int hi)=>M.Max(lo,M.Min(hi,x));
+        static void ClearPath(Char p){
+            p.currentMovePoint=null;p.endMovePointCommand=null;p.vMovePoints?.removeAllElements();
+            p.cvx=p.cvy=0;p.mobFocus=null;p.charFocus=null;p.npcFocus=null;p.itemFocus=null;
+        }
+        static void Spot(Char p,int x,int y){
+            p.cx=p.cxSend=p.cxFocus=p.xSd=x;p.cy=p.cySend=p.cyFocus=p.ySd=y;p.fy=0;
+        }
+        internal static void ToLobby(){
+            var s=NroCup.Current;var p=Char.myCharz();if(!Here(s)||p==null||s.active)return;
+            int x=NroCupGround.WaitingX(s.arenaMap)+30;ClearPath(p);Spot(p,x,NroCupGround.Lobby(s.arenaMap,x));p.statusMe=1;
+            queueMap=s.arenaMap;
+        }
+        static bool Attached(NroCup.State s)=>Here(s)&&map==s.arenaMap&&session==s.sessionNo&&bout==s.boutSerial;
+        internal static void ReadHuman(NroCup.State s){
+            if(!s.active||!Attached(s)||arriving>0)return;
+            var p=Char.myCharz();var m=s.matches[0];var f=m.left;if(p==null||f==null)return;
+            int elapsed=s.liveMs-s.boutStartMs;
+            int x=Clamp(f.stunUntil>elapsed?f.x:p.cx,NroCupGround.Left(map),NroCupGround.Right(map));
+            int floor=NroCupGround.Top(map,x);
+            int y=Clamp(f.stunUntil>elapsed?floor-f.y:p.cy,12,floor);
+            if(x!=p.cx||p.cy!=y){p.cvx=p.cvy=0;Spot(p,x,y);}
+            f.x=x;f.y=floor-y;f.direction=p.cdir;
+            m.moveAxis=0;m.moveUntil=0; // Native movement has already advanced this Char.
+        }
+        internal static void Observe(NroCup.State s){
+            if(!Here(s)){map=queueMap=-1;return;}
+            var p=Char.myCharz();if(p==null)return;
+            if(!s.active){
+                if(map>=0){map=-1;ToLobby();if(!string.IsNullOrEmpty(s.lastNotice))OfflineEconomy.Message(s.lastNotice);}
+                if(s.queued>=0&&queueMap!=s.arenaMap)ToLobby();
+                if(s.queued<0)queueMap=-1;
+                return;
+            }
+            var m=s.matches[0];var f=m.left;var e=m.right;if(f==null||e==null)return;
+            double now=Time.realtimeSinceStartupAsDouble;
+            if(!Attached(s)){
+                map=s.arenaMap;session=s.sessionNo;bout=s.boutSerial;castAt=-1;dodgeAt=f.dodgeAt;
+                startX=p.cx;startY=p.cy;arriving=now+.45;ClearPath(p);p.statusMe=1;
+                NroCupUi.Close();
+                if(NroCupReferee.Owns(GameCanvas.panel)){GameCanvas.panel.cp=null;GameCanvas.panel.isShow=false;GameCanvas.panel.isClose=false;}
+                if(GameCanvas.menu!=null)GameCanvas.menu.showMenu=false;Char.chatPopup=null;
+                OfflineEconomy.Message("Đến lượt bạn! Đánh bằng nút chiêu trên bản đồ.");
+            }
+            int x=Clamp(f.x,NroCupGround.Left(map),NroCupGround.Right(map));int y=NroCupGround.Top(map,x)-f.y;
+            if(now<=arriving||arriving>0){
+                float t=Mathf.Clamp01(1f-(float)((arriving-now)/.45));
+                float b=t*t*(3f-2f*t);
+                Spot(p,Mathf.RoundToInt(Mathf.Lerp(startX,x,b)),Mathf.RoundToInt(Mathf.Lerp(startY,y,b)-Mathf.Sin(t*Mathf.PI)*22));
+                p.cdir=x<=e.x?1:-1;
+                if(t>=1)arriving=0;
+            }
+            if(f.dodgeAt!=dodgeAt){dodgeAt=f.dodgeAt;Spot(p,x,y);}
+            if(f.lastSkill>=0&&f.lastCastAt!=castAt){castAt=f.lastCastAt;ImpactFx(f,e.x,NroCupGround.Top(map,e.x)-e.y);}
+            if(p.charFocus==null||LivingWorldActors.IdFor(p.charFocus.charID)!=e.id)
+                for(int i=0;i<GameScr.vCharInMap.size();i++){var c=GameScr.vCharInMap.elementAt(i) as Char;
+                    if(c!=null&&LivingWorldActors.IdFor(c.charID)==e.id){p.charFocus=c;p.mobFocus=null;p.npcFocus=null;break;}}
+        }
+        internal static bool TrySkill(Skill skill)
+        {
+            if(!Captures)return false;
+            if(skill?.template==null)return true;
+            Char.myCharz().myskill=skill;
+            if(OfflineLivingDuel.Active)OfflineLivingDuel.Fight(skill.template.id);
+            else if(arriving<=Time.realtimeSinceStartupAsDouble)NroCup.Fight(0,skill.template.id,out _);
+            return true;
+        }
+        internal static bool TryDodge(Char p)
+        {
+            if(!Captures)return false;
+            if(OfflineLivingDuel.Active)OfflineLivingDuel.Dodge();
+            else if(arriving<=Time.realtimeSinceStartupAsDouble)NroCup.Dodge(out _);
+            return true;
+        }
+        static bool Human(out NroCup.Match m,out int ms){
+            var s=NroCup.Current;m=null;ms=0;if(!Here(s)||!s.active)return false;
+            m=s.matches[0];ms=s.liveMs-s.boutStartMs;return m.left!=null&&m.right!=null;
+        }
+        internal static void AttackFrame(ref int frame,ref int face){
+            if(OfflineLivingDuel.Active){OfflineLivingDuel.AttackFrame(ref frame,ref face);return;}
+            if(!Human(out var m,out int ms))return;var f=m.left;
+            long age=ms-f.lastCastAt;int id=m.pendingLeft>=0?m.pendingLeft:f.lastSkill;
+            if(id<0||m.pendingLeft<0&&(age<0||age>450))return;
+            face=f.x<=m.right.x?1:-1;
+            frame=LivingWorldActors.SkillFrame(f.Skill(id),m.pendingLeft>=0?0:(int)(age/65),m.pendingLeft>=0?7:15);
+        }
+        internal static void PlayerFx(mGraphics g,Char ch){
+            if(OfflineLivingDuel.Active){OfflineLivingDuel.PlayerFx(g,ch);return;}
+            if(!Human(out var m,out int ms))return;LivingWorldActors.PaintNativeFx(g,ch,m.left,ms);
+            Bolt(g,m.left,m.right,ms);
+        }
+        // Here a projectile is a visual of an already resolved actual skill, not another hit emitter.
+        internal static void Bolt(mGraphics g,Ai20Fighter a,Ai20Fighter b,long ms){
+            if(a==null||b==null||a.lastSkill<0||!NroCupGround.IsVenue(TileMap.mapID))return;
+            long dt=ms-a.lastCastAt;var sk=a.Skill(a.lastSkill);
+            if(dt<0||dt>260||sk==null||sk.dx<90||Ai20Combat.Support(sk.id))return;
+            int ex=b.x,ey=NroCupGround.Top(TileMap.mapID,ex)-b.y-22,sx=a.x,sy=NroCupGround.Top(TileMap.mapID,sx)-a.y-22;
+            int x=sx+(ex-sx)*(int)dt/260,y=sy+(ey-sy)*(int)dt/260;
+            int tail=M.Max(0,(int)dt-90);
+            g.setColor(0x399eea);g.drawLine(sx+(ex-sx)*tail/260,sy+(ey-sy)*tail/260,x,y);
+            g.setColor(0xfff4a6);g.fillRect(x-2,y-2,4,4);
+        }
+        internal static void ImpactFx(Ai20Fighter f,int x,int y){
+            if(f==null||f.lastSkill<0)return;
+            if(f.lastDamage>0)GameScr.startFlyText("-"+NroCombatLabels.Dotted(f.lastDamage),x,y-29,0,-2,f.critical?mFont.FATAL:mFont.RED);
+            var sk=f.Skill(f.lastSkill);if(sk==null)return;
+            if(Ai20Combat.Support(sk.id))SoundMn.gI().gong();else if(sk.dx>90)SoundMn.gI().traidatKame();else SoundMn.gI().charPunch(false,.09f);
+        }
+        internal static int CameraY(int nativeY){
+            var s=NroCup.Current;
+            if(!Here(s)||!s.running||s.active)return nativeY;
+            var p=Char.myCharz();if(p==null||p.cy<NroCupGround.Lobby(s.arenaMap,p.cx)-18)return nativeY;
+            int top=NroCupGround.Top(s.arenaMap,NroCupGround.WaitingX(s.arenaMap));
+            // Frame both tiers when possible, without affecting horizontal navigation or non-arena maps.
+            return Clamp(MinCamera(nativeY,top-53),0,M.Max(0,GameScr.cmyLim));
+        }
+        static int MinCamera(int nativeY,int upper)=>M.Min(nativeY,M.Max(upper,Char.myCharz().cy-GameScr.gH+12));
+        internal static void Hud(mGraphics g){
+            var s=NroCup.Current;if(!Here(s)||!s.running||s.matches==null)return;
+            int sec=M.Max(0,(NroCup.BoutMs-s.liveMs+s.boutStartMs+999)/1000);
+            var m=s.matches[s.boutKind==2?0:1];
+            if(m?.left==null||m.right==null)return;
+            if(hudSec!=sec||hudSession!=s.sessionNo||hudMap!=s.arenaMap||hudSerial!=s.boutSerial||hudQueued!=s.queued){
+                hudSession=s.sessionNo;hudMap=s.arenaMap;hudSec=sec;hudSerial=s.boutSerial;hudQueued=s.queued;
+                line=s.entrants[m.a].name+"  •  "+sec+"s  •  "+s.entrants[m.b].name+(s.queued>=0?"   |   Chờ lên đài":"");
+            }
+            int x=GameCanvas.w/2,y=GameCanvas.h<200?28:43;
+            mFont.tahoma_7b_white.drawString(g,line,x,y,mFont.CENTER,mFont.tahoma_7b_dark);
+            Bar(g,x-57,y+12,m.left,0x50d38b);Bar(g,x+3,y+12,m.right,0xee964b);
+            if(s.active){var f=m.left;g.setColor(0x253245);g.fillRect(x-57,y+16,54,2);g.setColor(0x44b5ed);
+                g.fillRect(x-57,y+16,f.maxKi<=0?0:(int)(54d*f.ki/f.maxKi),2);}
+        }
+        static void Bar(mGraphics g,int x,int y,Ai20Fighter f,int c){
+            g.setColor(0x253245);g.fillRect(x,y,54,3);g.setColor(c);
+            g.fillRect(x,y,f.maxHp<=0?0:(int)(54d*f.hp/f.maxHp),3);
+        }
+    }
+}
+
+RING35_NEW
+cat > 'Assets/Scripts/Assembly-CSharp/Game1/NroRingWorld.cs.meta' <<'RING35_NEW'
+fileFormatVersion: 2
+guid: 380528d5bf0c4ad98a866485ff9a0b21
+RING35_NEW
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDodge.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDodge.cs
+@@ -81,6 +81,7 @@
+ 
+         private void TryStart(Char player)
+         {
++            if(NroRingWorld.TryDodge(player))return;
+             float now = LocalTraining.Focus.Clock;
+             if (Time.realtimeSinceStartup < readyAt || !CanMove(player)) return;
+             bool left = GameCanvas.keyHold[Main.isPC ? 23 : 4] || GameCanvas.keyHold[1];
+RING35_PATCH
+patch --batch --forward --fuzz=0 -p1 <<'RING35_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorldUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorldUi.cs
+@@ -26,6 +26,7 @@
+ 
+         internal static bool TryHandleTouch(Char actor)
+         {
++            if(NroRingWorld.Captures&&IsWorldActor(actor)){NroRingWorld.TrySkill(Char.myCharz().myskill);return true;}
+             if (!IsWorldActor(actor)) return false;
+             OfflineAiInteraction.Open(actor);
+             return true;
+RING35_PATCH
+
+# In-world human/AI practice. No changes to the player save schema or inventory.
+python3 - <<'NRO_PRACTICE_WORLD_PY'
+from pathlib import Path as P
+D=P('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(f, old, new, n=1):
+    p=D/f; s=p.read_bytes(); lf=s.replace(b'\r\n',b'\n').decode()
+    if new in lf: return
+    if lf.count(old)!=n: raise SystemExit('practice patch anchor mismatch: '+str(f)+' '+repr(old[:65]))
+    s2=lf.replace(old,new);p.write_bytes(s2.replace('\n','\r\n' if b'\r\n' in s else '\n').encode())
+
+edit('NroCupRules.cs','            internal void Step(int ms)', '''            // Coordinates are sampled from the real player and leased resident.
+            // Unlike the deterministic offscreen cup simulator, no virtual ring
+            // clamps, player automovement or duplicate transforms may run here.
+            internal void Sample(int px,int py,int rx,int ry)
+            {
+                Player.x=px;Player.y=py;Rival.x=rx;Rival.y=ry;
+                Player.direction=px<=rx?1:-1;Rival.direction=-Player.direction;
+            }
+            internal int ChaseDirection()=>Tactic(Rival,Player,Clock,match.pendingRight>=0);
+            internal bool DodgeWorld(int dir)=>!Finished&&Ai20Combat.TryDodge(Player,dir,Clock);
+            internal void StepWorld(int ms)
+            {
+                if(Finished||ms<=0||ms>250)return;
+                Clock=M.Min(Limit,Clock+ms);
+                while(match.combatAt+CombatStepMs<=Clock&&!Finished){
+                    int t=match.combatAt+=CombatStepMs,n=t/CombatStepMs;
+                    uint ra=(uint)Mix(match.seed,n,17),rb=(uint)Mix(match.seed,n,39);
+                    if(match.pendingLeft>=0&&!Ai20Combat.Support(match.pendingLeft))
+                        Ai20Combat.ReactToWarning(Rival,2L*match.leftCue,match.leftCue,match.leftImpact,t,rb);
+                    if((n&1)==0){Impact(input,match,true,t,true);Impact(input,match,false,t,true);}
+                    else{Impact(input,match,false,t,true);Impact(input,match,true,t,true);}
+                    if(Player.hp<=0||Rival.hp<=0){Verdict(match);break;}
+                    if(match.pendingRight<0)WindUp(match,false,Ai20Combat.Decide(Rival,Player,t,rb),t,rb);
+                    if(match.pendingLeft<0&&match.skillIntent>=0){
+                        WindUp(match,true,match.skillIntent,t,ra);match.skillIntent=-1;
+                    }
+                }
+                if(!Finished&&Clock>=Limit)Verdict(match);
+            }
+
+            internal void Step(int ms)''')
+
+edit('LivingWorldActors.cs','        private static void SyncBody(Unit u)', '''        internal static bool LeasePractice(string id,Char ch,Ai20Fighter fighter)
+        {
+            if(!(ch is VisualActor v)||v.unit==null||fighter==null)return false;
+            var u=v.unit;
+            if(u.profile?.Id!=id||u.cup||u.departed||u.travelAt>0||u.spar!=null||u.native==null||u.native.hp<=0)return false;
+            Release(u);u.attacking=false;u.plannedSkill=-1;u.spar=fighter;
+            u.poseMs=0;u.hitAt=-10000;u.decisionAt=0;ch.cf=0;ch.statusMe=1;return true;
+        }
+        internal static bool HoldsPractice(string id,Char ch,Ai20Fighter f)=>ch is VisualActor v&&v.unit!=null&&
+            v.unit.profile?.Id==id&&ReferenceEquals(v.unit.spar,f)&&map==TileMap.mapID;
+        internal static void ReleasePractice(string id,Char ch,Ai20Fighter f)
+        {
+            if(!(ch is VisualActor v)||v.unit==null||v.unit.profile?.Id!=id||!ReferenceEquals(v.unit.spar,f))return;
+            var u=v.unit;u.spar=null;u.attacking=false;u.hitAt=u.effectUntil=0;
+            u.decisionAt=LocalTraining.Focus.Clock+.2f;
+            // A private bout must never store its temporary health or skill clocks.
+            u.native=OfflineLivingWorld.World?.SnapshotActor(id,Ms(LocalTraining.Focus.Clock));SyncBody(u);
+            ch.cf=0;ch.statusMe=1;
+        }
+        internal static void SettlePractice(Char ch,int ms)
+        {
+            if(ch is VisualActor v&&v.unit!=null&&v.unit.moving)Move(v.unit,ms*.001f);
+        }
+        internal static void MovePractice(Char ch,NroCup.NativePractice bout,Char player,int deltaMs)
+        {
+            if(!(ch is VisualActor v)||v.unit==null||!ReferenceEquals(v.unit.spar,bout.Rival))return;
+            var u=v.unit;var f=bout.Rival;int t=bout.Clock;
+            u.poseMs=t;ch.cHP=f.hp;ch.cHPFull=f.maxHp;ch.cMP=f.ki;ch.cMPFull=f.maxKi;
+            int side=player.cx>=ch.cx?1:-1;
+            if(f.stunUntil>t||f.hp<=0){ch.cf=17;return;}
+            if(f.dodgeAt>=0&&u.hitAt!=f.dodgeAt){
+                u.hitAt=f.dodgeAt;u.moving=false;
+                if(BeginStep(u,ch.cx-side*56,ch.cy))u.stepDuration=.14f;
+            }
+            if(u.moving){Move(u,deltaMs*.001f);return;}
+            ch.cdir=side;
+            long age=t-f.lastCastAt;
+            if(bout.RivalWindup>=0){ch.cf=SkillFrame(f.Skill(bout.RivalWindup),0,7);return;}
+            if(f.lastSkill>=0&&age>=0&&age<270){ch.cf=SkillFrame(f.Skill(f.lastSkill),(int)(age/68),15);return;}
+            ch.cf=0;
+            if(t<u.decisionAt)return;u.decisionAt=t+150;
+            int step=bout.ChaseDirection();
+            int dx=global::System.Math.Abs(player.cx-ch.cx),dy=global::System.Math.Abs(player.cy-ch.cy);
+            bool reachable=false;
+            for(int i=0;i<f.skills.Length;i++){
+                var sk=f.skills[i];
+                if(!Ai20Combat.Support(sk.id)&&sk.dx>=dx&&sk.dy>=dy&&Ai20Combat.Ready(f,sk,t)){reachable=true;break;}
+            }
+            if(!reachable&&(dy>12||dx>25))step=side;
+            if(step!=0){
+                int gx=step==side?player.cx:ch.cx+step*72;
+                BeginStep(u,gx,step==side?player.cy:ch.cy);
+            }
+        }
+        private static void SyncBody(Unit u)''')
+edit('LivingWorldActors.cs','if(ProjectSparring(u,now))continue;','if(OfflineLivingDuel.Owns(u.profile.Id)||ProjectSparring(u,now))continue;',2)
+edit('LivingWorldActors.cs','if(damage<=0||u.native==null||u.native.hp<=0)return;','if(damage<=0||u.native==null||u.native.hp<=0||OfflineLivingDuel.Owns(u.profile.Id))return;')
+edit('OfflineDodge.cs','        private static int Sweep(Char player, int from, int to)','''        internal static void PracticeStep(Char player,int dir)
+        {
+            if(!CanMove(player))return;
+            int next=Sweep(player,player.cx,player.cx+dir*Distance);
+            Halt(player);player.cx=player.cxSend=player.cxFocus=player.xSd=next;player.cdir=dir;
+        }
+        private static int Sweep(Char player, int from, int to)''')
+edit('Ai20Parties.cs','bool InSpar(string id){if(data.spars==null)return false;', 'bool InSpar(string id){if(OfflineLivingDuel.Owns(id))return true;if(data.spars==null)return false;')
+edit('OfflineLivingWorld.cs','        internal static void RecordDuelResult(string id,bool playerWon,bool draw=false)','''        internal static void CancelPractice(string id){if(duelCandidate==id)duelCandidate=null;}
+        internal static void RecordDuelResult(string id,bool playerWon,bool draw=false)''')
+edit('../../NroPortableSaveMenu.cs','Game1.OfflineLivingWorldUi.IsOpen ||\n        Game1.OfflineLivingDuel.Active;', 'Game1.OfflineLivingWorldUi.IsOpen; // Practice remains on the native game canvas.')
+edit('../../NroPortableSaveMenu.cs','if (instance == null) return false;','if (instance == null || Game1.OfflineLivingDuel.Active) return false;')
+
+edit('OfflineAiInteraction.cs','internal static bool HasModal() => NroPortableSaveMenu.BlocksGameplay ||','internal static bool HasModal() => OfflineLivingDuel.Active || NroPortableSaveMenu.BlocksGameplay ||')
+edit('OfflineAiInteraction.cs','// The duel already has its own live invitation and explicit acceptance.', '// This deliberate challenge enters the live countdown if the selected AI accepts.')
+
+(D/'OfflineLivingDuel.cs').write_text('using System;\nusing UnityEngine;\n\nnamespace Game1\n{\n    // A human/AI spar leases an existing map resident; HP, KI and cooldowns\n    // belong to this exchange only. The map, native controls and camera stay live.\n    internal sealed class OfflineLivingDuel : MonoBehaviour\n    {\n        internal const int CountdownMs=5000;\n        static OfflineLivingDuel instance;\n        OfflineLivingWorld.Profile opponent;\n        NroCup.NativePractice bout;\n        Char local,avatar;\n        int map,countdown;\n        float fraction;\n        bool suspended,skipFrame;\n        string[] prepare;\n        int labelAt=-1;\n        string label;\n        internal static bool Active=>instance!=null && instance.bout!=null;\n        internal static bool Owns(string id)=>id!=null && Active && id==instance.opponent.Id;\n\n        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]\n        static void Install(){\n            if(instance!=null)return;\n            var obj=new GameObject("NRO-OfflineLivingDuel");\n            DontDestroyOnLoad(obj);instance=obj.AddComponent<OfflineLivingDuel>();\n        }\n\n        internal static bool TryOpen(OfflineLivingWorld.Profile p,out string message){\n            message="Đối thủ đang bận hoặc đã rời map.";\n            if(instance==null||Active||p==null||p.IsPlayer||string.IsNullOrEmpty(p.Id)||!LocalTraining.IsPlaying||\n                !LocalTraining.WorldReady||Char.ischangingMap||NroPortableSaveMenu.BlocksGameplay||!LocalTraining.CanOpenSaveOverlay())return false;\n            var cup=NroCup.Current;\n            if(NroCup.OwnsArenaProjection(TileMap.mapID)||cup!=null&&cup.running&&(cup.active||cup.queued>=0)||\n                OfflineLivingWorld.World?.IsArenaMember(p.Id)==true){message="Hãy kết thúc lượt Đại hội trước khi đấu luyện.";return false;}\n            var player=Char.myCharz();\n            if(player==null||player.isDie||player.cHP<=0||!LivingWorldActors.TryGetAvatar(p.ActorId,out var ch))return false;\n            var b=NroCup.NativePractice.Open(p.Id);\n            if(b==null||!LivingWorldActors.LeasePractice(p.Id,ch,b.Rival))return false;\n            instance.opponent=p;instance.avatar=ch;instance.local=player;instance.map=TileMap.mapID;\n            instance.countdown=CountdownMs;instance.fraction=0;instance.suspended=false;instance.skipFrame=true;\n            instance.labelAt=-1;instance.bout=b;\n            b.Sample(player.cx,player.cy,ch.cx,ch.cy);\n            if(instance.prepare==null)instance.prepare=new[]{"","Đấu luyện: 1","Đấu luyện: 2","Đấu luyện: 3","Đấu luyện: 4","Đấu luyện: 5"};\n            if(GameCanvas.menu!=null)GameCanvas.menu.showMenu=false;\n            if(GameCanvas.panel2!=null&&GameCanvas.panel2.isShow)GameCanvas.panel2.hide();\n            if(GameCanvas.panel!=null&&GameCanvas.panel.isShow)GameCanvas.panel.hide();\n            GameCanvas.endDlg();Main.main?.CancelInputForSaveOverlay();\n            player.mobFocus=null;player.npcFocus=null;player.itemFocus=null;player.charFocus=ch;\n            message="";return true;\n        }\n\n        bool InPlace()=>LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&TileMap.mapID==map&&\n            local!=null&&ReferenceEquals(local,Char.myCharz())&&local.cHP>0&&!local.isDie&&\n            LivingWorldActors.HoldsPractice(opponent.Id,avatar,bout.Rival);\n\n        void Close(bool finish){\n            if(bout==null)return;\n            var b=bout;string id=opponent.Id;\n            if(local!=null&&ReferenceEquals(local.charFocus,avatar))local.charFocus=null;\n            LivingWorldActors.ReleasePractice(id,avatar,b.Rival);\n            bout=null;opponent=null;local=null;avatar=null;\n            if(finish){\n                OfflineLivingWorld.RecordDuelResult(id,b.Won,b.Tie);\n                OfflineEconomy.Message(b.Won?"Bạn thắng trận đấu luyện!":b.Tie?"Trận đấu luyện hòa.":"Bạn thua trận đấu luyện.");\n            }else OfflineLivingWorld.CancelPractice(id);\n        }\n        void OnDestroy(){if(ReferenceEquals(instance,this)){Close(false);instance=null;}}\n        void OnApplicationPause(bool paused){suspended=paused;skipFrame=true;}\n\n        void Update(){\n            if(bout==null)return;\n            if(!InPlace()){Close(false);return;}\n            if(suspended||skipFrame){skipFrame=false;return;}\n            float ms=1000f*Mathf.Min(.2f,Time.unscaledDeltaTime)+fraction;\n            int step=(int)ms;fraction=ms-step;\n            int prep=global::System.Math.Min(countdown,step);countdown-=prep;step-=prep;\n            if(prep>0)LivingWorldActors.SettlePractice(avatar,prep);\n            bout.Sample(local.cx,local.cy,avatar.cx,avatar.cy);\n            if(countdown>0||step<=0)return;\n            long a=bout.Player.lastCastAt,b=bout.Rival.lastCastAt;\n            LivingWorldActors.MovePractice(avatar,bout,local,step);\n            bout.Sample(local.cx,local.cy,avatar.cx,avatar.cy);\n            bout.StepWorld(step);\n            if(bout.Player.lastCastAt!=a)Impact(bout.Player,avatar);\n            if(bout.Rival.lastCastAt!=b)Impact(bout.Rival,local);\n            if(bout.Finished)Close(true);\n        }\n\n        static void Impact(Ai20Fighter f,Char target){\n            if(f.lastDamage>0)GameScr.startFlyText("-"+f.lastDamage.ToString("#,0",System.Globalization.CultureInfo.InvariantCulture).Replace(\',\',\'.\'),\n                target.cx,target.cy-40,0,-2,f.critical?mFont.FATAL:mFont.RED);\n            else if(!Ai20Combat.Support(f.lastSkill)&&f.lastSkill!=6)GameScr.startFlyText("Né / chặn",target.cx,target.cy-40,0,-2,mFont.MISS);\n        }\n        internal static void Fight(int id){\n            var d=instance;if(!Active||d.countdown>0||d.suspended||!d.InPlace())return;\n            d.bout.Use(id);\n        }\n        internal static void Dodge(){\n            var d=instance;if(!Active||d.countdown>0||d.suspended||!d.InPlace())return;\n            var p=d.local;\n            int dir=p.cvx!=0?global::System.Math.Sign(p.cvx):p.cdir<0?-1:1;\n            if(d.bout.DodgeWorld(dir))OfflineDodge.PracticeStep(p,dir);\n        }\n\n        internal static void AttackFrame(ref int frame,ref int dir){\n            if(!Active||instance.countdown>0)return;\n            var d=instance;var p=d.bout.Player;\n            long age=d.bout.Clock-p.lastCastAt;\n            if(p.stunUntil>d.bout.Clock){frame=17;return;}\n            int wind=d.bout.PlayerWindup;\n            if(wind<0&&(p.lastSkill<0||age<0||age>350))return;\n            dir=d.avatar.cx>=d.local.cx?1:-1;\n            frame=LivingWorldActors.SkillFrame(p.Skill(wind>=0?wind:p.lastSkill),wind>=0?0:(int)(age/68),wind>=0?7:15);\n        }\n        internal static void PlayerFx(mGraphics g,Char p){\n            if(Active&&instance.countdown==0&&ReferenceEquals(instance.local,p))\n                LivingWorldActors.PaintNativeFx(g,p,instance.bout.Player,instance.bout.Clock);\n        }\n        internal static void PaintHud(mGraphics g){\n            if(!Active||instance.suspended)return;\n            var d=instance;var b=d.bout;int mid=GameCanvas.w/2;\n            int sec=(NroCup.NativePractice.Limit-b.Clock+999)/1000;\n            if(sec!=d.labelAt){d.labelAt=sec;d.label="Đấu luyện · "+d.opponent.Name+" · "+sec+"s";}\n            mFont.tahoma_7b_white.drawString(g,d.countdown>0?d.prepare[(d.countdown+999)/1000]:d.label,mid,22,mFont.CENTER,mFont.tahoma_7b_dark);\n            if(d.countdown>0)return;\n            // Small, read-only world HUD; it owns no touch area.\n            Bar(g,mid-46,36,42,b.Player.hp,b.Player.maxHp,0x45d76d);\n            Bar(g,mid-46,40,42,b.Player.ki,b.Player.maxKi,0x329edf);\n            Bar(g,mid+4,36,42,b.Rival.hp,b.Rival.maxHp,0xf57945);\n            Bar(g,mid+4,40,42,b.Rival.ki,b.Rival.maxKi,0x329edf);\n            if(b.RivalWindup>=0)mFont.tahoma_7b_yellow.drawString(g,Ai20Combat.SkillName(b.RivalWindup),mid,46,mFont.CENTER,mFont.tahoma_7b_dark);\n        }\n        static void Bar(mGraphics g,int x,int y,int w,long v,long max,int color){\n            g.setColor(0x333333);g.fillRect(x,y,w,2);g.setColor(color);\n            int n=Mathf.Clamp((int)(w*(double)v/global::System.Math.Max(1L,max)),0,w);if(n>0)g.fillRect(x,y,n,2);\n        }\n    }\n}\n',encoding='utf-8')
+NRO_PRACTICE_WORLD_PY
+
+# Offline bot appearance and overhead speech; source anchors checked without replacing concurrent gameplay edits.
+python3 - <<'NRO_APPLY_BOT_VISUALS35'
+from pathlib import Path
+import json
+base=Path('Assets/Scripts/Assembly-CSharp/Game1')
+payload=json.loads('{"edits": [["LivingWorldActors.cs", "            internal int tint;", "            internal int tint;\\n            internal int headRow=-1,coatRow=-1;\\n            internal NroAiBodyFit.BoundsCache fit;\\n            internal int crownY;\\n            internal float bodyScale=1f;\\n            internal void SetParts(int h,int b,int l)\\n            {\\n                // Part 651 is the intentionally invisible head of a *whole-body* costume.\\n                // With wearable separate armor, use the native Namek face instead of an empty sprite.\\n                if(h==651 && b!=652)h=32;\\n                head=h;body=b;leg=l;\\n                headRow=NroAiBodyFit.HeadRow(h);coatRow=NroAiBodyFit.CoatRow(b);\\n            }"], ["LivingWorldActors.cs", "                Matrix4x4 matrix=GUI.matrix;", "                fit.Read(head,body,leg,NroAiBodyFit.NeckShift(headRow,coatRow,0));\\n                float size=bodyScale=Mathf.Clamp(NroAiBodyFit.PlayerBodyHeight()/fit.height,.65f,2.75f);\\n                crownY=cy+fit.sole-Mathf.CeilToInt(size*fit.height);\\n                Matrix4x4 matrix=GUI.matrix;"], ["LivingWorldActors.cs", "                        if(fade<1f){\\n                            int zoom=global::System.Math.Max(1,mGraphics.zoomLevel);\\n                            GUIUtility.ScaleAroundPivot(Vector2.one*global::System.Math.Max(.08f,fade),\\n                                new Vector2((cx+g.getTranslateX())*zoom,(cy+g.getTranslateY())*zoom));\\n                        }\\n                    }\\n                    paintCharBody", "                        size*=global::System.Math.Max(.08f,fade);\\n                    }\\n                    if(Mathf.Abs(size-1f)>.001f){\\n                        int zoom=global::System.Math.Max(1,mGraphics.zoomLevel);\\n                        GUIUtility.ScaleAroundPivot(Vector2.one*size,\\n                            new Vector2((cx+g.getTranslateX())*zoom,(cy+fit.sole+g.getTranslateY())*zoom));\\n                    }\\n                    paintCharBody"], ["LivingWorldActors.cs", "unit.sprite.cx,unit.sprite.cy-54", "unit.sprite.cx,crownY-35"], ["LivingWorldActors.cs", "cx, cy - 39, mFont.CENTER", "cx, crownY-17, mFont.CENTER"], ["LivingWorldActors.cs", "cx - 2, cy - 42", "cx - 2, crownY-5"], ["LivingWorldActors.cs", "y=u.sprite.cy-46", "y=u.sprite.crownY-3"], ["LivingWorldActors.cs", "            SmallImage.drawSmallImage(g,f.idImg,ch.cx+(x+f.dx)*ch.cdir,ch.cy+y+f.dy,", "            int dx=(x+f.dx)*ch.cdir,dy=y+f.dy;\\n            // Align the cast to the scaled hand, retaining the stock effect and damage coordinates.\\n            AlignCastOrigin(ch,ref dx,ref dy);\\n            SmallImage.drawSmallImage(g,f.idImg,ch.cx+dx,ch.cy+dy,"], ["LivingWorldActors.cs", "        private static void PaintStrike(mGraphics g,Unit u)", "        private static void AlignCastOrigin(Char ch,ref int x,ref int y)\\n        {\\n            if(!(ch is VisualActor a)||a.unit==null)return;\\n            x=Mathf.RoundToInt(x*a.bodyScale);\\n            y=a.fit.sole+Mathf.RoundToInt((y-a.fit.sole)*a.bodyScale);\\n        }\\n        private static void PaintStrike(mGraphics g,Unit u)"], ["LivingWorldActors.cs", "        private static bool ValidPart(int i) =>\\n            GameScr.parts != null && i >= 0 && i < GameScr.parts.Length && GameScr.parts[i] != null && GameScr.parts[i].pi != null;\\n\\n        private static bool CanPaint(Char actor) =>\\n            ValidPart(actor.head) && ValidPart(actor.body) && ValidPart(actor.leg);", "        internal static int HeadDrop(Char actor,int frame) =>\\n            actor is VisualActor a && a.unit!=null?NroAiBodyFit.NeckShift(a.headRow,a.coatRow,frame):0;\\n        private static bool ValidPart(int i,int kind) =>\\n            GameScr.parts!=null && (uint)i<(uint)GameScr.parts.Length && GameScr.parts[i]?.type==kind && GameScr.parts[i].pi!=null;\\n        private static bool CanPaint(Char a)=>ValidPart(a.head,0)&&ValidPart(a.body,1)&&ValidPart(a.leg,2);\\n        private static bool ApplyLook(VisualActor a,OfflineLivingWorld.Profile p)\\n        {\\n            int look=(p.Look&int.MaxValue)%9,gender=look%3;\\n            int h=ValidPart(p.HeadPart,0)?p.HeadPart:CreateCharScr.hairIDOld[gender][look/3];\\n            int b=ValidPart(p.BodyPart,1)?p.BodyPart:CreateCharScr.defaultBody[gender];\\n            int l=ValidPart(p.LegPart,2)?p.LegPart:CreateCharScr.defaultLeg[gender];\\n            if(!ValidPart(h,0)||!ValidPart(b,1)||!ValidPart(l,2))return false;\\n            a.cgender=gender;a.SetParts(h,b,l);return true;\\n        }"], ["LivingWorldActors.cs", "            int look = (profile.Look & 0x7fffffff) % 9;\\n            int gender = look % 3, hair = look / 3;\\n            int h = ValidPart(profile.HeadPart)?profile.HeadPart:CreateCharScr.hairIDOld[gender][hair];\\n            int b = ValidPart(profile.BodyPart) ? profile.BodyPart : CreateCharScr.defaultBody[gender];\\n            int l = ValidPart(profile.LegPart) ? profile.LegPart : CreateCharScr.defaultLeg[gender];\\n            if (!ValidPart(h) || !ValidPart(b) || !ValidPart(l)) return null;\\n            return new VisualActor\\n            {\\n                charID = profile.ActorId, cName = profile.Name, cgender = gender, head = h, body = b, leg = l,\\n                bag = -1, statusMe = 1, cHP = 5000, cHPFull = 5000, cMP = 5000, cMPFull = 5000,\\n                isShadown = false, tint = profile.BadgeColor\\n            };\\n", "            var a=new VisualActor\\n            {\\n                charID=profile.ActorId,cName=profile.Name,bag=-1,statusMe=1,\\n                cHP=5000,cHPFull=5000,cMP=5000,cMPFull=5000,isShadown=false,tint=profile.BadgeColor\\n            };\\n            return ApplyLook(a,profile)?a:null;\\n"], ["LivingWorldActors.cs", "                var ch=u.sprite;int look=(p.Look&int.MaxValue)%9,gender=look%3;\\n                ch.head=ValidPart(p.HeadPart)?p.HeadPart:CreateCharScr.hairIDOld[gender][look/3];\\n                ch.body=ValidPart(p.BodyPart)?p.BodyPart:CreateCharScr.defaultBody[gender];\\n                ch.leg=ValidPart(p.LegPart)?p.LegPart:CreateCharScr.defaultLeg[gender];\\n                if(!CanPaint(ch)){pool.Push(u);return null;}\\n                ch.cgender=gender;", "                var ch=u.sprite;\\n                if(!ApplyLook(ch,p)){pool.Push(u);return null;}\\n                "], ["LivingWorldActors.cs", "                    if(ValidPart(p.BodyPart))existing.sprite.body=p.BodyPart;\\n                    if(ValidPart(p.LegPart))existing.sprite.leg=p.LegPart;", "                    ApplyLook(existing.sprite,p);"], ["Char.cs", "if (!silver) paintHat_behind(g, cf, cy - CharInfo[cf][2][2] + pb.pi[CharInfo[cf][2][0]].dy);\\n\\t\\t\\t\\tif (!silver && isHead_2Fr(head))\\n\\t\\t\\t\\t{\\n\\t\\t\\t\\t\\tPart part2 = GameScr.parts[getFHead(head)];\\n\\t\\t\\t\\t\\tSmallImage.drawSmallImage(g, part2.pi[CharInfo[cf][0][0]].id, cx + (CharInfo[cf][0][1] + part2.pi[CharInfo[cf][0][0]].dx) * num2, cy - CharInfo[cf][0][2] + part2.pi[CharInfo[cf][0][0]].dy, num, anchor);\\n\\t\\t\\t\\t}\\n\\t\\t\\t\\telse\\n\\t\\t\\t\\t{\\n\\t\\t\\t\\t\\tSmallImage.drawSmallImage(g, ph.pi[CharInfo[cf][0][0]].id, cx + (CharInfo[cf][0][1] + ph.pi[CharInfo[cf][0][0]].dx) * num2, cy - CharInfo[cf][0][2] + ph.pi[CharInfo[cf][0][0]].dy, num, anchor);\\n\\t\\t\\t\\t}\\n\\t\\t\\t\\tSmallImage.drawSmallImage(g, pl.pi[CharInfo[cf][1][0]].id, cx + (CharInfo[cf][1][1] + pl.pi[CharInfo[cf][1][0]].dx) * num2, cy - CharInfo[cf][1][2] + pl.pi[CharInfo[cf][1][0]].dy, num, anchor);\\n\\t\\t\\t\\tSmallImage.drawSmallImage(g, pb.pi[CharInfo[cf][2][0]].id, cx + (CharInfo[cf][2][1] + pb.pi[CharInfo[cf][2][0]].dx) * num2, cy - CharInfo[cf][2][2] + pb.pi[CharInfo[cf][2][0]].dy, num, anchor);\\n\\t\\t\\t\\tif (!silver) paintRedEye(g, cx + (CharInfo[cf][0][1] + ph.pi[CharInfo[cf][0][0]].dx) * num2, cy - CharInfo[cf][0][2] + ph.pi[CharInfo[cf][0][0]].dy, num, anchor);", "int headY=cy+(!me && isPaintBag?LivingWorldActors.HeadDrop(this,cf):0);\\n\\t\\t\\t\\tif (!silver) paintHat_behind(g, cf, cy - CharInfo[cf][2][2] + pb.pi[CharInfo[cf][2][0]].dy);\\n\\t\\t\\t\\tif (!silver && isHead_2Fr(head))\\n\\t\\t\\t\\t{\\n\\t\\t\\t\\t\\tPart part2 = GameScr.parts[getFHead(head)];\\n\\t\\t\\t\\t\\tSmallImage.drawSmallImage(g, part2.pi[CharInfo[cf][0][0]].id, cx + (CharInfo[cf][0][1] + part2.pi[CharInfo[cf][0][0]].dx) * num2, headY - CharInfo[cf][0][2] + part2.pi[CharInfo[cf][0][0]].dy, num, anchor);\\n\\t\\t\\t\\t}\\n\\t\\t\\t\\telse\\n\\t\\t\\t\\t{\\n\\t\\t\\t\\t\\tSmallImage.drawSmallImage(g, ph.pi[CharInfo[cf][0][0]].id, cx + (CharInfo[cf][0][1] + ph.pi[CharInfo[cf][0][0]].dx) * num2, headY - CharInfo[cf][0][2] + ph.pi[CharInfo[cf][0][0]].dy, num, anchor);\\n\\t\\t\\t\\t}\\n\\t\\t\\t\\tSmallImage.drawSmallImage(g, pl.pi[CharInfo[cf][1][0]].id, cx + (CharInfo[cf][1][1] + pl.pi[CharInfo[cf][1][0]].dx) * num2, cy - CharInfo[cf][1][2] + pl.pi[CharInfo[cf][1][0]].dy, num, anchor);\\n\\t\\t\\t\\tSmallImage.drawSmallImage(g, pb.pi[CharInfo[cf][2][0]].id, cx + (CharInfo[cf][2][1] + pb.pi[CharInfo[cf][2][0]].dx) * num2, cy - CharInfo[cf][2][2] + pb.pi[CharInfo[cf][2][0]].dy, num, anchor);\\n\\t\\t\\t\\tif (!silver) paintRedEye(g, cx + (CharInfo[cf][0][1] + ph.pi[CharInfo[cf][0][0]].dx) * num2, headY - CharInfo[cf][0][2] + ph.pi[CharInfo[cf][0][0]].dy, num, anchor);"], ["OfflineAiChat.cs", "private const int RecentCount=8;", "private const int RecentCount=8;\\n        private const float BubbleLifetime=6.2f; // Actor/map speech only: two seconds longer than 4.2s."], ["OfflineAiChat.cs", "until=now+4.2f", "until=now+BubbleLifetime"]], "new": {"NroAiBodyFit.cs": "using System;\\nusing UnityEngine;\\n\\nnamespace Game1\\n{\\n    // All distances are map pixels (not device pixels). Contact tables were sampled from the\\n    // shipped NR_part rig and opaque neck/collar pixels of the x4 loose + packed sprites\\n    // for all 33 native poses. They are not textures and never load an off-map avatar.\\n    internal static class NroAiBodyFit\\n    {\\n        private const int Poses=33;\\n        private static readonly int[] Heads = { 6,9,27,28,29,30,31,32,64,397,418,550,751,769,838,841,858,879,903,916,956,962,975,997,1003,1043,2368,2375 };\\n        private static readonly int[] Coats = { 1,7,10,12,14,16,65,67,69,71,73,75,147,149,151,153,155,157,472,474,476,672,674,676,1105,1110,1115 };\\n        private static readonly byte[] Chin=Convert.FromBase64String(\\"kIyQjJCLkHt8h3uPfIyQlIiMh46UlYOInICMkJSIjpSRkIyUkpCQlHZ2jISPdpCQmICGfo6UlX6InICQkJiAjpSRlJCYoJSUmJCUkIyNlJSUnKSkpJiUlZiMoICUlJykmJSRkIyQjJCLkHt8h3uPfIyQlIeMh46UlYOInICMkJSHjpSRkIyUkpCQlHZ2jISPdpCQmH6Gfo6UlX6InICQkJh+jpSRkIyUjpCKlHZ6hnyMepCQmICKhI6UmH6InICQkJiAjpSUkIySkJCKkoSMhnyOjI6QlpycnI6UmIyInICOkJacjpSUkIyUkpCQlHZ2jISPdpCQmICGfo6UlX6InICQkJiAjpSRkIyQjJCLkH17h3uPe4yQlISLgZGUmYWInICMkJSEkZSVpKCYkpiQmIiIjIGgiJSYnIyYjpuop5CXq22UmJyMm6ijhICDfYB+g2Rkem+IZH+Ah110aoiLlGx8kG1/gIddiIuQgHyJhIiCiWxwfnKAcIWIjYSAfH2EiXR3i22FiI2EfYSFbGhpa2ZlaVhYYVdsWGVmbWRoYWtweGBjd/9lZm1ka3B0kIyTjY+Mk3yAiHuOgI+Pl42QjJKUmYSInP+Pj5eNkpSVZGBwb2xscFFSaF1eUmxsdGViVWNoZVlbb/9sbHRlY2hhkIyZnpaTmZOaj4eMmpWWnayqqZCUlpuHm/+Vlp2skJSSkIyQjY6LkHp9h3uOfYyOlIuNiI+Ul4KInP+MjpSLj5STgHyMjYiIjGlqhHt/aoiIkId6dYKEh3F4jP+IiJCHgoSDfXmAgH96gGhpdmx+aXx/hHZ5cn2Dh3B0iP98f4R2fYODjIiYnJSUmHNxkIiMcZSUnI2BdoiQl3uEmP+UlJyNiJCTjIiQlIyMkHl9iICMfYyMlImNiZCQloGEmP+MjJSJkJCSkIyQlIyMkHd3iICNd4yMlImHfpSUl3+InP+MjJSJlJSTkIyUj5CQlH2BjICQgZCQmI2RjZGUmoWInP+QkJiNkZSWjIiUj5CQlHl9jICMfZCQmI2NiY2QloGEmP+QkJiNjZCSjIiUkJCQlHNyjIGJcpCQmIaCeo6Qk3uEmP+QkJiGjpCPop6UiZCOlHN1inuXdZCQmHyFf5qmonuWqv+QkJh8mqaekIySjpCMkn2BiHuQgY6Qlo6RjpKUmoWInP+OkJaOkpSWg3+EjoCEhH6CgHmIgoCAiIySjIiKk4Z4jP+AgIiMiIqP\\");\\n        private static readonly byte[] Collar=Convert.FromBase64String(\\"joqQjImJkHh4dXGIXoWMlIqMao+KlGJofHWFjJSKj4qQjIiMjIiEkHh4dHCOXISMkIiMaJCMmmBofHWEjJCIkIyWkIyQjIiIjHBwdHBOaYSMlIiEdY6MWm1ofHWEjJSIjoxWkIyQjIiEkHd3dHBSaYSOlIiLdZCMXm1ofHWEjpSIkIxajIiQjIiIj3NzdHCOXISMlIiHaJCMmmBofHWEjJSIkIyWkIyMjIiIj3h4dHCKXISMkIiMaI6MlmBofHWEjJCIjoySkIyQjIiIkHNzdHCMXISMlIiHaJCMmGBofHWEjJSIkIyUkIyQjIiIiHd3dHCMXISOlIiLaJCMmGBofHWEjpSIkIyUjIiMjIiEj3h4dHCOXISMkIiMaJCMmmBofHWEjJCIkIyWkIyQjIiIkHNzdHCMaYSMlIiHdZCMmG1ofHWEjJSIkIyUkIyMjIiIj3h4dHCKXISMkIiMaI6MlmBofHWEjJCIjoySkIyQjIiIiHNzdHBSaYSQlIiHdY6MXm1ofHWEkJSIjoxaj4uMjIiGj3Z2dHCKXISLkIiKaI+MlmBqfnWEi5CIj4ySkY2QjYiFiHV1b2uLXYCMlIiJaZCOl2FofHWAjJSIkI6TjoqMi4SDhmpqdHCIXYSLkIV+aY2GlGFofHWEi5CFjYaQkIyLi35/h3BwZ2OIbYCNj4OEeY6KlHFne3WAjY+DjoqQj4uPi4iCinNzd3OMX3yMk4iHa46ImGNne3V8jJOIjoiUioaHhISEimtrcGx7Xn+Di4R/aomCh2JofHV/g4uEiYKDjYmQioeFkHd3bmpTcIGMlImLfImMX3Rne3KBjJSJiYxbjoqPiIWFi3NzdXGGcoOIk4mHfo6MknZofHKDiJOJjoyOioaEhH99j3l5eXV9c32GiIuNf4eLiXdofHJ9hoiLh4uFj4uQioeAjG5ubmqCXoWNlIaCaomIjmJofHKFjZSGiYiKj4uQiIWBhG5udHCAXoWOlIuCaoSGjGJofHKFjpSLhIaIj4uQiYWBhG5udHCAXomKlImCaoiGjGJofHKJipSJiIaIkIyQi4GEiXZ2bWmLXYSOlIaKaYuEl2Fpff+EjpSGi4STjoqQiYWGkXR0cGyHXYGNlIiIaYuJk2Fpff+BjZSIi4mPkIyQiIKEkXNzcGyLXoSQlIiHaoyNl2JofP+EkJSIjI2T\\");\\n\\n        internal static int HeadRow(int id)=>Array.BinarySearch(Heads,id);\\n        internal static int CoatRow(int id)=>Array.BinarySearch(Coats,id);\\n        internal static int NeckShift(int headRow,int coatRow,int frame)\\n        {\\n            if(headRow<0||coatRow<0||(uint)frame>=Poses)return 0;\\n            int a=Chin[headRow*Poses+frame],b=Collar[coatRow*Poses+frame];\\n            if(a==255||b==255||a>b+2)return 0;\\n            // Join chin to collar with one logical pixel of overlap; never pull an aligned head apart.\\n            return Mathf.Clamp((b-a+6)/4,0,20);\\n        }\\n        internal struct BoundsCache\\n        {\\n            private bool valid;\\n            private int h,b,l,shift,z;\\n            internal int sole, height;\\n            internal void Read(int head,int body,int leg,int headDrop)\\n            {\\n                if(valid&&h==head&&b==body&&l==leg&&shift==headDrop&&z==mGraphics.zoomLevel)return;\\n                valid=true;h=head;b=body;l=leg;shift=headDrop;z=mGraphics.zoomLevel;\\n                int top=9999,foot=-9999;\\n                Add(head,0,headDrop,ref top,ref foot);\\n                Add(leg,1,0,ref top,ref foot);\\n                Add(body,2,0,ref top,ref foot);\\n                if(foot<=top){height=40;sole=0;valid=false;return;}\\n                height=foot-top;sole=foot;\\n            }\\n            private static void Add(int part,int layer,int shift,ref int top,ref int foot)\\n            {\\n                var all=GameScr.parts;\\n                if(all==null||(uint)part>=(uint)all.Length||Char.CharInfo==null)return;\\n                var row=Char.CharInfo[0][layer];var images=all[part]?.pi;\\n                if(images==null||(uint)row[0]>=(uint)images.Length)return;\\n                var anchor=images[row[0]];if(anchor==null)return;\\n                var icon=SmallImage.HudIcon(anchor.id);\\n                if(icon==null||icon.getWidth()<=1||icon.getHeight()<=1)return;\\n                int y=anchor.dy-row[2]+shift;\\n                top=global::System.Math.Min(top,y);foot=global::System.Math.Max(foot,y+icon.getHeight());\\n            }\\n        }\\n        private static BoundsCache hero;\\n        internal static float PlayerBodyHeight()\\n        {\\n            var p=Char.myCharz();\\n            if(p==null)return 40;\\n            float height;\\n            if(HongLien.Worn(p))\\n            {\\n                // Opaque idle body spans 212/222 effective texels of the 67px frame.\\n                // The 110px aura, floor sigil and particles are deliberately excluded.\\n                height=64f;\\n            }\\n            else\\n            {\\n                bool ultra=LocalTraining.SilverForm && GameScr.parts!=null && GameScr.parts.Length>2411;\\n                hero.Read(ultra?2409:p.head,ultra?2410:p.body,ultra?2411:p.leg,0);height=hero.height;\\n            }\\n            return height*(LocalTraining.PorataActive?1.16f:1f);\\n        }\\n    }\\n}\\n", "NroAiBodyFit.cs.meta": "fileFormatVersion: 2\\nguid: afb1822a11c84114ba8e6850ad1cdb68\\n"}}')
+for f,a,b in payload['edits']:
+    p=base/f;s=p.read_text()
+    if s.count(a)!=1: raise ValueError('Unexpected source for '+f+': '+a[:62])
+    p.write_text(s.replace(a,b))
+for f,s in payload['new'].items():
+    p=base/f
+    if p.exists(): raise ValueError('Conflicting file '+f)
+    p.write_text(s)
+NRO_APPLY_BOT_VISUALS35
