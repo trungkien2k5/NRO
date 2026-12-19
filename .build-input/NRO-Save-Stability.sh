@@ -34906,3 +34906,54 @@ for p,data in writes.items():
     p.parent.mkdir(parents=True,exist_ok=True)
     p.write_bytes(data)
 NRO_R48_BIND_WEB
+
+# R49: Ranked play no longer stops at three losses. Keep the count as a statistic.
+python3 - <<'NRO_R49_PY'
+from pathlib import Path
+import sys
+d=Path(sys.argv[1] if len(sys.argv)>1 else ".")/"Assets/Scripts/Assembly-CSharp/Game1"
+def edit(name,pairs):
+ p=d/name; b=p.read_bytes()
+ if all(b.count(y.encode())==1 and (x.encode() in y.encode() or b.count(x.encode())==0) for x,y in pairs if y):
+    if all(b.count(x.encode())==0 for x,y in pairs if not y):return
+ for x,y in pairs:
+    n=b.count(x.encode()); assert n==1,(name,x,n)
+    b=b.replace(x.encode(),y.encode())
+ p.write_bytes(b)
+edit("NroCupRules.cs",[
+ ('internal const int SeasonDays=7, Exchanges=9, MaxLosses=3;', 'internal const int SeasonDays=7, Exchanges=9;'),
+ ('            if(s.losses>=MaxLosses)return "Đã thua đủ 3 trận hôm nay.";\n',''),
+ ('if(s==null||!s.running||s.active||s.queued>=0||s.losses>=MaxLosses)return new int[0];','if(s==null||!s.running||s.active||s.queued>=0)return new int[0];'),
+ ('Hòa: không đổi hạng hoặc lượt thua. Đổi đối thủ hôm nay.', 'Hòa: không đổi hạng, không tính thua. Đổi đối thủ hôm nay.'),
+ ('Lose(s,m);s.lastNotice="Thua · "+s.losses+"/"+MaxLosses+" hôm nay · hạng #"+s.rank+".";','Lose(s,m);s.lastNotice=LossNotice(s);'),
+ ('if(!Eligible(s,s.queued,s.queuedDefense)||s.losses>=MaxLosses){','if(!Eligible(s,s.queued,s.queuedDefense)){'),
+ ('            s.losses=M.Min(MaxLosses,s.losses+1);','            // Daily statistics only: the count does not control eligibility.\n            if(s.losses<int.MaxValue)s.losses++;'),
+ ('            s.lastNotice=reason+" · tính 1 lượt thua ("+s.losses+"/"+MaxLosses+").";',
+  '            s.lastNotice=ForfeitNotice(s,reason);'),
+ ('        static void Snapshot(State s)', '''        static string LossNotice(State s)=>"Thua · hôm nay "+s.losses+" trận · hạng #"+s.rank+".";
+        static string ForfeitNotice(State s,string reason)=>reason+" · tính 1 trận thua (hôm nay: "+s.losses+").";
+        // A v4 save can still contain a historical result message with the old cap.
+        // Render it with the new wording without rewriting the saved ledger.
+        internal static string NoticeText(State s)
+        {
+            string message=s?.lastNotice??"";
+            if(message.StartsWith("Thua · ",StringComparison.Ordinal)&&
+                message.IndexOf("/3 hôm nay · hạng #",StringComparison.Ordinal)>=0)return LossNotice(s);
+            if(message.EndsWith("/3).",StringComparison.Ordinal)){
+                int at=message.LastIndexOf(" · tính 1 lượt thua (",StringComparison.Ordinal);
+                if(at>=0)return ForfeitNotice(s,message.Substring(0,at));
+            }
+            return message;
+        }
+        static void Snapshot(State s)''')])
+edit("NroCupBridge.cs",[
+ ('s.losses<0||s.losses>MaxLosses||s.completed<0||s.rank<1||','s.losses<0||s.completed<0||s.rank<1||'),
+ ('            if(s.losses>=MaxLosses){msg="Đã thua đủ 3 trận. Đấu tiếp từ 00:00 giờ Việt Nam.";return false;}\n',''),
+ ('if(!s.active){msg=s.lastNotice??"";return true;}','if(!s.active){msg=NoticeText(s);return true;}')])
+edit("NroCupReferee.cs",[
+ ('Hạng 1 thủ đài. Thua đủ 3 trận nghỉ đến ngày mai.','Hạng 1 thủ đài. Không giới hạn số trận thua.'),
+ ('if(!s.running&&s.losses<NroCup.MaxLosses&&i!=NroCup.IndexMine(s))','if(!s.running&&i!=NroCup.IndexMine(s))')])
+edit("NroRingWorld.cs",[
+ ('if(map>=0){map=-1;ToLobby();if(!string.IsNullOrEmpty(s.lastNotice))OfflineEconomy.Message(s.lastNotice);}',
+  'if(map>=0){map=-1;ToLobby();string notice=NroCup.NoticeText(s);if(notice.Length>0)OfflineEconomy.Message(notice);}')])
+NRO_R49_PY
