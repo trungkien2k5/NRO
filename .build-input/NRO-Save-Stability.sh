@@ -15609,6 +15609,8 @@ namespace Game1
             public long officialSerial;
             public RankedReceipt receipt;
             public RankedReceipt[] outbox=new RankedReceipt[0];
+            // Display history only; never delivered, never used to qualify or pay out.
+            public RankedReceipt[] recent=new RankedReceipt[0];
         }
         internal static int DayKey(DateTime utc) => (int)((utc.Ticks+7L*Hour)/DayTicks);
         internal static DateTime CutoffUtc(int day) => new DateTime(day*DayTicks+13L*Hour,DateTimeKind.Utc);
@@ -15708,6 +15710,22 @@ namespace Game1
             if(rival<0||rival>=s.entrants.Length||(s.drawMask&(1<<rival))!=0||!ReadyForArena(s,rival))return false;
             int other=Place(s,rival);
             return defense?s.rank==1&&CanChallenge(other,1):CanChallenge(s.rank,other);
+        }
+        internal static string TargetStatus(State s,int rival,int map,DateTime utc)
+        {
+            if(s==null||rival<0||rival>=s.entrants.Length)return "Võ sĩ không còn trong bảng hạng.";
+            if(rival==IndexMine(s))return "Đây là nhân vật của bạn.";
+            if(!ClockAllowed(s,utc))return "Đồng hồ sớm hơn bản lưu.";
+            if(s.losses>=MaxLosses)return "Đã thua đủ 3 trận hôm nay.";
+            if(!s.running)return "Đại hội chưa mở phiên thi đấu.";
+            if(s.arenaMap!=map)return "Hãy đến đúng võ đài đang mở.";
+            if(s.active)return "Đang trong một trận đấu.";
+            if(s.queued>=0)return "Bạn đã có tên trong hàng chờ.";
+            int rank=Place(s,rival);bool defend=s.rank==1;
+            if(!(defend?CanChallenge(rank,1):CanChallenge(s.rank,rank)))
+                return defend?"Hạng 1 nhận thủ hạng trước hạng 2 hoặc 3.":s.rank<=15?"Chỉ thách đấu cao hơn 1–2 hạng.":"Chỉ thách đấu cao hơn 1–3 hạng.";
+            if((s.drawMask&(1<<rival))!=0)return "Đã hòa võ sĩ này hôm nay.";
+            return ReadyForArena(s,rival)?"":"Võ sĩ đang bận hoặc chưa sẵn sàng.";
         }
         internal static int[] Available(State s,bool defense=false)
         {
@@ -16036,6 +16054,11 @@ namespace Game1
             s.receipt=new RankedReceipt{ordinal=++s.officialSerial,map=s.arenaMap,
                 a=s.entrants[m.a].id,b=s.entrants[m.b].id,winner=m.draw?null:s.entrants[m.winner].id,
                 rankA=Place(s,m.a),rankB=Place(s,m.b)};
+            // Keep at most 48 finished bouts for the native Top profile. Empty old saves remain valid.
+            int old=s.recent==null?0:s.recent.Length, keep=M.Min(47,old);
+            var recent=new RankedReceipt[keep+1];
+            if(keep>0)Array.Copy(s.recent,old-keep,recent,0,keep);
+            recent[keep]=s.receipt;s.recent=recent;
             // A complete hour has at most 80 outcomes; even if the shared world were
             // temporarily unavailable, its durable order can be delivered later.
             if(s.outbox==null)s.outbox=new RankedReceipt[0];
@@ -16452,7 +16475,14 @@ namespace Game1
                 if(i<=0||i>=s.entrants.Length||(seen&(1<<i))!=0)return false;
                 seen|=1<<i;
             }
-            if(s.receipt!=null&&!ValidReceipt(s.receipt,s.officialSerial)||s.outbox==null||s.outbox.Length>MaxUndelivered)return false;
+            // Unity's inline field serializer can turn a virgin null receipt into a zero DTO
+            // on the first snapshot/Save JSON round trip. Treat exactly that empty state as none.
+            if(s.outbox==null||s.outbox.Length>MaxUndelivered)return false;
+            if(s.officialSerial==0){
+                var r=s.receipt;
+                if(s.outbox.Length!=0||r!=null&&(r.ordinal!=0||r.map!=0||r.rankA!=0||r.rankB!=0||
+                    !string.IsNullOrEmpty(r.a)||!string.IsNullOrEmpty(r.b)||!string.IsNullOrEmpty(r.winner)))return false;
+            }else if(!ValidReceipt(s.receipt,s.officialSerial)||s.receipt.ordinal!=s.officialSerial)return false;
             long prior=0;
             foreach(var r in s.outbox){
                 if(!ValidReceipt(r,s.officialSerial)||r.ordinal<=prior)return false;
@@ -16481,9 +16511,10 @@ namespace Game1
         static bool Commit(OfflineEconomy w,State s,int award,out string msg)
         {
             msg="Chưa lưu được Đại hội.";
-            if(s?.outbox!=null&&forwardedReceipt>0&&s.outbox.Length>0&&s.outbox[0].ordinal<=forwardedReceipt)
+            if(!IsUsable(s))return false;
+            if(s.outbox!=null&&forwardedReceipt>0&&s.outbox.Length>0&&s.outbox[0].ordinal<=forwardedReceipt)
                 s.outbox=Array.FindAll(s.outbox,r=>r.ordinal>forwardedReceipt);
-            if(!IsUsable(s)||!w.CommitTournament(s,award,out msg))return false;
+            if(!w.CommitTournament(s,award,out msg))return false;
             long previous=basis?.receipt?.ordinal??0;
             walletOwner=w;basis=s;view=null;mustSave=false;
             ForwardReceipt(s);
@@ -16514,8 +16545,8 @@ namespace Game1
         }
         static bool ArenaMap(int map)=>map==52||map==129;
         static bool Venue(State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;
-        static bool Present()=>NroCupUi.IsOpen&&Venue(Current);
-        static bool InArenaMenu()=>NroCupUi.IsOpen&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&ArenaMap(TileMap.mapID);
+        static bool Present()=>(NroCupUi.IsOpen||NroCupReferee.IsOpen)&&Venue(Current);
+        static bool InArenaMenu()=>(NroCupUi.IsOpen||NroCupReferee.IsOpen)&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&ArenaMap(TileMap.mapID);
         internal static int ArenaRank(string id)
         {
             var s=Current;
@@ -16862,6 +16893,14 @@ namespace Game1
             if(Queued(s))tab=2;
             if (s.active && !OtherArena(s) && HasPlayerTape(s)) EnterPlayerStage();
         }
+        internal static void OpenSeason(){Open();if(open&&duel<0&&NroCup.Current?.queued<0){tab=1;seasonRanks=true;page=0;}}
+        internal static void OpenRewards(){Open();var s=NroCup.Current;if(open&&duel<0&&s!=null&&s.queued<0){tab=4;page=0;}}
+        static void TopFromOverlay()
+        {
+            var s=NroCup.Current;
+            if(s==null||s.active||s.queued>=0){tab=2;page=0;return;}
+            Close();NroCupReferee.ShowTop();
+        }
         static void CancelInput(){ if(Main.main!=null) Main.main.CancelInputForSaveOverlay(); }
         static void ClearStage(){duel=-1; resultUntil=0; exitPrompt=ExitKind.None; for(int i=0;i<3;i++){sprites[i]=null;spriteKeys[i]=-1;}skillPage=0;}
         static void Close(){open=false;cachedTable=null;rankTable=null;seasonTable=null; ClearStage(); LocalTraining.SyncTrainingClockForOverlay(); CancelInput();}
@@ -16979,7 +17018,10 @@ namespace Game1
                 float tw=(w-22)/Tabs.Length;
                 for(int i=0;i<Tabs.Length;i++){
                     var r=R(11+i*tw,44,tw-3,34);
-                    if(Button(r,Tabs[i],true,true)){tab=i;page=0;notice="";}
+                    if(Button(r,i==1?"Top cao thủ":Tabs[i],true,true)){
+                        if(i==1){TopFromOverlay();return;}
+                        tab=i;page=0;notice="";
+                    }
                     if(tab==i)Fill(R(r.x,r.yMax-3,r.width,3),Teal);
                 }
                 if(tab==0) Ladder(s,w,h); else if(tab==1) Rankings(s,w,h); else if(tab==2) LiveFloor(s,w,h);
@@ -17109,7 +17151,7 @@ namespace Game1
                 if(Button(R(w-116,h-70,104,34),"Hủy chờ",syncReady,true)) NroCup.CancelQueue(out notice);
             } else{
                 Write(R(15,h-70,w-153,32),"Xem đấu trực tiếp",micro,Teal);
-                if(Button(R(w-135,h-70,123,34),"Chọn đối thủ",true,true)){tab=0;page=0;notice="";}
+                if(Button(R(w-135,h-70,123,34),"Chọn đối thủ",true,true)){TopFromOverlay();}
             }
         }
         static void Banter(float w,float y,bool left,string phrase)
@@ -17132,7 +17174,7 @@ namespace Game1
                     Write(R(w-102,y,90,32),r.points+" điểm",text,Ice);
                 }
                 if(len==0)Write(R(14,96,w-28,36),"Điểm mùa cập nhật sau lần chốt hạng đầu tiên.",middle,Ice);
-                if(Button(R(14,h-75,135,32),"Xem BXH kỳ này",true,true)){seasonRanks=false;page=0;}
+                if(Button(R(14,h-75,135,32),"Top cao thủ",true,true)){TopFromOverlay();}
                 Pager(w,h-75,len,rows);return;
             }
             var ranks=rankTable;if(ranks==null)return;
@@ -22185,3 +22227,934 @@ edit("LivingWorldActors.cs",[
             if(sight){
                 int selected=''')])
 PY_NRO_NATIVE_FINAL_SEAMS
+
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroCupReferee.cs <<'NRO_NATIVE_REFEREE'
+using System;
+using System.Globalization;
+using System.Text;
+
+namespace Game1
+{
+    // Use the same NPC balloon, map-visible Top panel, portrait and detail popup as the online UI.
+    // Only the command callback changes: it resolves a stable local identity in the live ladder.
+    internal static class NroCupReferee
+    {
+        private const string Title="Top cao thủ";
+        private sealed class Row:TopInfo { internal string actor; }
+        private static MyVector board;
+        private static int boardMap=-1,day,season,serial,bout,round;
+        private static long receipt;
+        private static readonly CultureInfo Numbers=CultureInfo.InvariantCulture;
+        private static string Num(long v)=>v.ToString("N0",Numbers).Replace(',','.');
+        private static bool Venue(int map)=>map==52||map==129;
+        private static ChatPopup speech;
+        private static Command Choice(string label,Action action)=>new Command(label,()=>{
+            if(ReferenceEquals(Char.chatPopup,speech))Char.chatPopup=null;
+            speech=null;action();
+        });
+        internal static bool Owns(Panel panel)=>panel!=null&&panel==GameCanvas.panel&&panel.type==15&&board!=null&&
+            ReferenceEquals(panel.vTop,board)&&panel.topName==Title&&board.size()>0&&board.elementAt(0) is Row;
+        internal static bool IsOpen=>Owns(GameCanvas.panel)&&LocalTraining.IsPlaying&&Venue(TileMap.mapID)&&TileMap.mapID==boardMap&&GameCanvas.panel.isShow&&!GameCanvas.panel.isClose;
+        private static string Safe(string value)=>string.IsNullOrEmpty(value)?"Võ sĩ":value.Replace('|',' ').Replace('\n',' ').Replace('\r',' ');
+        internal static void Menu(int npcId,MyVector extra)
+        {
+            var p=Char.myCharz();
+            Npc npc=p?.npcFocus;
+            if(npc?.template==null||npc.template.npcTemplateId!=npcId){
+                npc=null;
+                for(int i=0;i<GameScr.vNpc.size();i++){
+                    var n=GameScr.vNpc.elementAt(i) as Npc;
+                    if(n?.template!=null&&n.template.npcTemplateId==npcId){npc=n;break;}
+                }
+            }
+            var buttons=new MyVector();
+            buttons.addElement(Choice("Top cao thủ",ShowTop));
+            buttons.addElement(Choice("Hướng dẫn",()=>GameCanvas.startOKDlg(
+                "Đấu 60 phút, mỗi lượt 45 giây. Chạm tên trong Top cao thủ để thách đấu. Top 15 chỉ đấu cao hơn 1–2 hạng; ngoài Top 15 tối đa 3 hạng. Hạng 1 thủ đài. Thua đủ 3 trận nghỉ đến ngày mai.")));
+            buttons.addElement(Choice("Thi đấu",NroCupUi.Open));
+            buttons.addElement(Choice("Thưởng",NroCupUi.OpenRewards));
+            if(extra!=null&&extra.size()>0)buttons.addElement(Choice("Khác",()=>GameCanvas.menu.startAt(extra,0)));
+            GameCanvas.menu.startAt(buttons,0);
+            if(npc!=null)speech=ChatPopup.addChatPopup("Đại hội võ thuật Siêu Hạng\nChọn Top cao thủ để xem võ sĩ và thách đấu. Hết lượt đang đánh mới tới người kế tiếp!",100000,npc);
+        }
+        internal static void ShowTop()
+        {
+            if(!LocalTraining.IsPlaying||!Venue(TileMap.mapID)||!LocalTraining.CanOpenSaveOverlay()){
+                OfflineEconomy.Message("Hãy dừng giao chiến trước khi xem bảng hạng.");return;
+            }
+            if(!NroCup.OpenOrSync()||NroCup.Current==null){OfflineEconomy.Message("Chưa đọc được sổ Đại hội. Hãy thử lại.");return;}
+            var s=NroCup.Current;
+            if(s.active||s.queued>=0){NroCupUi.Open();return;}
+            var panel=GameCanvas.panel;
+            if(panel==null)return;
+            Char.chatPopup=null;
+            board=new MyVector();boardMap=TileMap.mapID;
+            panel.vTop=board;panel.topName=Title;
+            Populate(s);panel.setTypeTop(0);panel.cp=null;panel.show();
+        }
+        private static bool PartOk(int id,int slot)
+        {
+            if(Char.CharInfo==null||Char.CharInfo.Length==0||Char.CharInfo[0]==null||slot>=Char.CharInfo[0].Length||Char.CharInfo[0][slot]==null||Char.CharInfo[0][slot].Length==0||GameScr.parts==null||id<0||id>=GameScr.parts.Length||GameScr.parts[id]?.pi==null)return false;
+            int at=Char.CharInfo[0][slot][0];
+            return at>=0&&at<GameScr.parts[id].pi.Length&&GameScr.parts[id].pi[at]!=null;
+        }
+        private static void Populate(NroCup.State s)
+        {
+            board.removeAllElements();
+            foreach(int index in s.ladder){
+                var f=s.entrants[index];bool me=f.id==NroCup.PlayerId;
+                var live=me?Char.myCharz():null;
+                var profile=me?null:OfflineLivingWorld.World?.ProfileById(f.id);
+                int g=live!=null?live.cgender:((f.look&int.MaxValue)%9)%3;g=global::System.Math.Max(0,global::System.Math.Min(g,2));
+                int head=live!=null?live.head:profile?.HeadPart??-1,body=live!=null?live.body:profile?.BodyPart??f.body,leg=live!=null?live.leg:profile?.LegPart??f.leg;
+                if(!PartOk(head,0))head=CreateCharScr.hairIDOld[g][0];
+                if(!PartOk(body,2))body=CreateCharScr.defaultBody[g];
+                if(!PartOk(leg,1))leg=CreateCharScr.defaultLeg[g];
+                int rank=board.size()+1;
+                board.addElement(new Row{actor=f.id,pId=live?.charID??profile?.ActorId??(-20000-index),rank=rank,
+                    headID=head,headICON=PartOk(head,0)?-1:0,body=(short)body,leg=(short)leg,name=Safe(f.name),
+                    info=Reward(rank),info2=""});
+            }
+            day=s.day;season=s.season;serial=s.sessionNo;bout=s.boutSerial;round=s.completed;receipt=s.officialSerial;
+        }
+        private static string Reward(int rank)=>"+"+NroCup.RewardForRank(rank)+" ngọc/ngày";
+        internal static void Refresh(Panel panel)
+        {
+            if(!IsOpen||panel!=GameCanvas.panel||panel.cp!=null||GameCanvas.menu.showMenu)return;
+            var s=NroCup.Current;
+            // No allocation or profile rebuild per frame. A roster is re-read only on a real result, rotation or session change.
+            if(s==null||day==s.day&&season==s.season&&serial==s.sessionNo&&bout==s.boutSerial&&round==s.completed&&receipt==s.officialSerial)return;
+            int offset=panel.cmy;Populate(s);panel.setTabTop();
+            panel.cmy=panel.cmtoY=global::System.Math.Min(offset,panel.cmyLim);panel.selected=-1;
+        }
+        private static int Find(NroCup.State s,string id){
+            if(s?.entrants==null)return -1;
+            for(int i=0;i<s.entrants.Length;i++)if(s.entrants[i].id==id)return i;
+            return -1;
+        }
+        private static void DisplayStats(StringBuilder sb,NroCup.State s,int actor)
+        {
+            string id=s.entrants[actor].id;
+            var world=OfflineLivingWorld.World;
+            var citizen=world?.ReadState(id);
+            long hp,damage,armor;
+            if(id==NroCup.PlayerId&&Char.myCharz()!=null){var c=Char.myCharz();hp=c.cHPFull;damage=c.cDamFull;armor=c.cDefull;}
+            else if(citizen!=null){world.Maxima(citizen,out hp,out _,out damage,out armor,out _);}
+            else {sb.Append("Chưa có chỉ số võ sĩ");return;}
+            sb.Append("HP ").Append(Num(hp)).Append("\n|2|Sức đánh ").Append(Num(damage)).Append("\n|2|Giáp ").Append(Num(armor));
+            int lines=0;long last=long.MaxValue;
+            if(s.recent!=null)for(int i=s.recent.Length-1;i>=global::System.Math.Max(0,s.recent.Length-48)&&lines<3;i--)
+                if(ResultLine(sb,s,s.recent[i],id,ref last))lines++;
+            if(lines==0&&ResultLine(sb,s,s.receipt,id,ref last))lines++;
+            if(lines==0)sb.Append("\n|5|Chưa ghi nhận trận gần đây");
+        }
+        private static bool ResultLine(StringBuilder sb,NroCup.State s,NroCup.RankedReceipt r,string id,ref long last)
+        {
+            if(r==null||r.ordinal<=0||r.ordinal>=last||r.ordinal>s.officialSerial||(r.a!=id&&r.b!=id))return false;
+            int other=Find(s,r.a==id?r.b:r.a);if(other<0)return false;
+            sb.Append("\n|2|").Append(string.IsNullOrEmpty(r.winner)?"Hòa ":r.winner==id?"Hạ ":"Thua ")
+                .Append(Safe(s.entrants[other].name)).Append(" [").Append(r.a==id?r.rankB:r.rankA).Append(']');
+            last=r.ordinal;return true;
+        }
+        internal static bool Select(Panel p,int position,int x,int y)
+        {
+            if(!Owns(p))return false;
+            if(!IsOpen||position<0||position>=board.size())return true;
+            var row=board.elementAt(position) as Row;
+            var s=NroCup.Current;if(s==null||row==null)return true;
+            int i=Find(s,row.actor),rank=Array.IndexOf(s.ladder,i)+1;if(i<0||rank<=0)return true;
+            // Keep the ID, never a list index: another bout can change ranks while the detail popup is visible.
+            row.rank=rank;row.info=Reward(rank);
+            var info=new StringBuilder(195);DisplayStats(info,s,i);
+            var options=new MyVector();
+            string reason=NroCup.TargetStatus(s,i,TileMap.mapID,DateTime.UtcNow);
+            if(string.IsNullOrEmpty(reason)){
+                options.addElement(new Command(s.rank==1?"Nhận thủ hạng":"Thách đấu",()=>Challenge(row.actor)));
+            }else{
+                info.Append("\n|7|").Append(reason);
+                if(!s.running&&s.losses<NroCup.MaxLosses&&i!=NroCup.IndexMine(s))
+                    options.addElement(new Command("Bắt đầu thi đấu",()=>StartAndInspect(row.actor)));
+            }
+            if(options.size()==0)options.addElement(new Command("Quay lại",()=>p.cp=null));
+            row.info2=info.ToString();GameCanvas.menu.startAt(options,x,global::System.Math.Max(y,GameCanvas.h-78));p.addThachDauDetail(row);
+            if(!PartOk(row.headID,0)||!PartOk(row.leg,1)||!PartOk(row.body,2)){p.partID=null;p.idIcon=-1;}
+            return true;
+        }
+        private static void StartAndInspect(string id)
+        {
+            if(!IsOpen)return;
+            if(!NroCup.StartSession(out string msg)){OfflineEconomy.Message(msg);return;}
+            var p=GameCanvas.panel;p.cp=null;Populate(NroCup.Current);p.setTabTop();
+            // Re-evaluate availability/rank without auto-enrolling the player on session start.
+            for(int i=0;i<board.size();i++)if(((Row)board.elementAt(i)).actor==id){p.selected=i;Select(p,i,p.X,p.yScroll);return;}
+        }
+        private static void Challenge(string id)
+        {
+            if(!IsOpen)return;
+            var s=NroCup.Current;int index=Find(s,id);
+            if(s==null||index<0){OfflineEconomy.Message("Võ sĩ không còn trong BXH.");return;}
+            var reason=NroCup.TargetStatus(s,index,TileMap.mapID,DateTime.UtcNow);
+            if(!string.IsNullOrEmpty(reason)){OfflineEconomy.Message(reason);return;}
+            if(!LocalTraining.CanOpenSaveOverlay()){OfflineEconomy.Message("Hãy dừng giao chiến trước khi ghi danh.");return;}
+            string msg;bool queued=s.rank==1?NroCup.BeginDefense(index,out msg):NroCup.BeginRanked(index,out msg);
+            if(!queued){OfflineEconomy.Message(msg);return;}
+            var p=GameCanvas.panel;p.cp=null;p.isShow=false;p.isClose=false;Char.chatPopup=null;
+            NroCupUi.Open(); // Existing live floor displays the saved queue and opens the actual match at the bell.
+        }
+    }
+}
+NRO_NATIVE_REFEREE
+printf '%s\n' 'fileFormatVersion: 2' 'guid: db9439a144c049b59f4558b0d99da445' > Assets/Scripts/Assembly-CSharp/Game1/NroCupReferee.cs.meta
+python3 - <<'PY_NATIVE_CUP_PANEL'
+from pathlib import Path
+root=Path("Assets/Scripts/Assembly-CSharp/Game1")
+def apply(name,edits):
+    f=root/name;s=f.read_text(encoding='utf-8-sig')
+    for a,b in edits:
+        if s.count(a)!=1:raise SystemExit(name+' native cup seam not found: '+a[:70])
+        s=s.replace(a,b,1)
+    f.write_text(s,encoding='utf-8')
+apply("LocalTraining.cs",[('            if ((currentMap.id == 52 || currentMap.id == 129) && npcId == 23)\n                actions.addElement(new Command("Đại hội theo mùa", NroCupUi.Open));\n',''),
+('            if (actions.size() == 0)\n            {\n                GameCanvas.startOKDlg(greeting);',
+'''            if ((currentMap.id == 52 || currentMap.id == 129) && (npcId == 23 || npcId == 22))
+            {
+                actions.addElement(new Command("BXH mùa", NroCupUi.OpenSeason));
+                actions.addElement(new Command("Nói chuyện", () => GameCanvas.startOKDlg(greeting)));
+                NroCupReferee.Menu(npcId,actions);return;
+            }
+            if (actions.size() == 0)
+            {
+                GameCanvas.startOKDlg(greeting);''')])
+apply("Panel.cs",[('''        private void doFireTop()
+        {
+            if (selected >= -1)''','''        private void doFireTop()
+        {
+            if(NroCupReferee.Select(this,selected,X,(selected+1)*ITEM_HEIGHT-cmy+yScroll))return;
+            if (selected >= -1)'''),
+('''            if (type == 15)
+            {
+                Service.gI().sendThachDau(-1);''','''            if (type == 15 && !NroCupReferee.Owns(this))
+            {
+                Service.gI().sendThachDau(-1);'''),
+('        public void update()\n        {','        public void update()\n        {\n            if(type==15)NroCupReferee.Refresh(this);')])
+PY_NATIVE_CUP_PANEL
+
+# Replace only the second duplicate registration desk with the existing native referee (same slots/geometry).
+python3 - <<'PY_EXISTING_REFEREE'
+import json
+from pathlib import Path
+base=Path("Assets/Resources/BundledGameData")
+p=base/"world_catalog.json"; catalog=json.loads(p.read_text(encoding="utf-8-sig"))
+assert any(x["id"]==22 and x["NAME"]=="Trọng tài" for x in json.loads((base/"npc_template.json").read_text())["entries"])
+maps={m["id"]:m for m in catalog["maps"]}
+for map_id in (52,129):
+    desks=[n for n in maps[map_id]["npcs"] if n["typeId"]==23]
+    if len(desks)!=2:raise SystemExit("Không tìm thấy hai bàn ghi danh: "+str(map_id))
+    ref=desks[1];ref["typeId"]=22;ref["avatar"]=1411
+p.write_text(json.dumps(catalog,ensure_ascii=False,separators=(',',':')),encoding="utf-8")
+PY_EXISTING_REFEREE
+
+mkdir -p Assets/Editor
+cat > Assets/Editor/NroCupSaveSmoke.cs <<'NRO_EDITOR_CUP_SAVE'
+#if UNITY_EDITOR
+using System;
+using System.Reflection;
+using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
+using UnityEngine;
+
+// This verifies Unity's own inline serializer on synthetic in-memory data. Never touches a real save.
+internal sealed class NroCupSaveSmoke : IPreprocessBuildWithReport
+{
+    const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    static Type Runtime(string name)
+    {
+        foreach(var asm in AppDomain.CurrentDomain.GetAssemblies()){
+            var t=asm.GetType("Game1."+name,false);if(t!=null)return t;
+        }
+        throw new BuildFailedException("Cup: missing runtime "+name);
+    }
+    static void Expect(bool ok,string msg){if(!ok)throw new BuildFailedException("Cup save smoke: "+msg);}
+    static FieldInfo Field(object a,string name)=>a.GetType().GetField(name,Instance)??throw new MissingFieldException(name);
+    static object Get(object a,string name)=>Field(a,name).GetValue(a);
+    static void Set(object a,string name,object val)=>Field(a,name).SetValue(a,val);
+    static object Call(Type t,string name,params object[] args)=>t.GetMethod(name,Static).Invoke(null,args);
+    public int callbackOrder=>0;
+    public void OnPreprocessBuild(BuildReport report)=>Run();
+    [MenuItem("NRO/Verify Cup save")]
+    public static void Run()
+    {
+        Type cup=Runtime("NroCup"),fighter=cup.GetNestedType("Fighter"),receipt=cup.GetNestedType("RankedReceipt");
+        var roster=Array.CreateInstance(fighter,21);
+        for(int i=0;i<roster.Length;i++){
+            var f=Activator.CreateInstance(fighter);string id=i==0?"player":"wanderer-"+(i-1);
+            Set(f,"id",id);Set(f,"name",id);Set(f,"power",100L+i);roster.SetValue(f,i);
+        }
+        var initial=Call(cup,"Create",new DateTime(2026,12,19,1,0,0,DateTimeKind.Utc),roster);
+        Expect(initial!=null&&(bool)Call(cup,"IsUsable",initial),"fresh roster");
+        var copy=Call(cup,"Copy",initial);Expect((bool)Call(cup,"IsUsable",copy),"first start snapshot");
+        var walletType=Runtime("OfflineEconomy").GetNestedType("Wallet",BindingFlags.NonPublic);
+        var wallet=Activator.CreateInstance(walletType,true);
+        Set(wallet,"gems",121);Set(wallet,"tournament",copy);Set(copy,"pending",300L);
+        var restored=JsonUtility.FromJson(JsonUtility.ToJson(wallet),walletType);var s=Get(restored,"tournament");
+        Expect((int)Get(restored,"gems")==121&&(long)Get(s,"pending")==300L&&(int)Get(s,"rank")==21&&
+            (bool)Call(cup,"IsUsable",s),"wallet saved before first result");
+        var sentinel=JsonUtility.FromJson("{}",receipt);Set(s,"receipt",sentinel);
+        Expect((bool)Call(cup,"IsUsable",s),"empty inline receipt");
+        Set(sentinel,"a","wanderer-0");Expect(!(bool)Call(cup,"IsUsable",s),"partial receipt");
+        Set(sentinel,"a","");Set(s,"officialSerial",3L);Expect(!(bool)Call(cup,"IsUsable",s),"missing earned result");
+        var real=Activator.CreateInstance(receipt);
+        Set(real,"ordinal",3L);Set(real,"a","wanderer-0");Set(real,"b","player");Set(real,"winner","player");
+        Set(real,"rankA",19);Set(real,"rankB",21);Set(real,"map",129);Set(s,"receipt",real);
+        var outbox=Array.CreateInstance(receipt,1);outbox.SetValue(real,0);Set(s,"outbox",outbox);
+        var ranked=Call(cup,"Copy",s);var queued=((Array)Get(ranked,"outbox")).GetValue(0);
+        Expect((bool)Call(cup,"IsUsable",ranked)&&(long)Get(Get(ranked,"receipt"),"ordinal")==3L&&
+            (string)Get(queued,"winner")=="player","saved outstanding official receipt");
+        Set(queued,"winner","not-an-entrant");Expect(!(bool)Call(cup,"IsUsable",ranked),"corrupt outbox");
+        Debug.Log("NRO Cup save smoke passed.");
+    }
+}
+#endif
+NRO_EDITOR_CUP_SAVE
+printf '%s\n' 'fileFormatVersion: 2' 'guid: 15d6b1a526ab4643967318cdb040fbd9' > Assets/Editor/NroCupSaveSmoke.cs.meta
+
+# verified follow-up: APPLY_AUTO
+# Encode blank/tab-indented patch context so Git whitespace checks remain meaningful.
+sed -e 's/^<empty-context>$/ /' -e 's/^<tab-context>/ /' <<'NRO_AUTO_321' | patch --batch --forward --fuzz=0 -p1
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -2041,14 +2041,14 @@
+         }
+<empty-context>
+         private static Skill TrainSkillAt(Char p, Mob target, int x, int y, float now, long ms,
+-            bool ready, bool movement, bool ordinary)
++            bool movement, bool ordinary)
+         {
+             Skill choice = null;
+             foreach (Skill sk in GameScr.onScreenSkill)
+             {
+                 if (sk?.template == null || (sk.template.maxPoint > 0 && sk.point <= 0)) continue;
+                 int id = sk.template.id;
+-                if (id < 0 || (ready && (ms - sk.lastTimeUseThisSkill < sk.coolDown || now < trainRetryUntil[id]))) continue;
++                if (id < 0 || ms - sk.lastTimeUseThisSkill < sk.coolDown || now < trainRetryUntil[id]) continue;
+                 // The bundled Earth Kaioken remains the real learned attack, not a substitute
+                 // for another race, a removed hotbar skill, or a free attack while low on KI.
+                 if (id == 9 && (p.cgender != 0 || !sk.template.isAttackSkill())) continue;
+@@ -2071,13 +2071,33 @@
+             return choice;
+         }
+<empty-context>
++        private static bool TrainHasReadyTravelSkill(Char p, float now, long ms, bool ordinary)
++        {
++            foreach (Skill sk in GameScr.onScreenSkill)
++            {
++                if (sk?.template == null || (sk.template.maxPoint > 0 && sk.point <= 0)) continue;
++                int id = sk.template.id;
++                if (id < 0 || id == 19 || id == 27 || (ordinary && id != 1 && id != 9) ||
++                    (id == 9 && (p.cgender != 0 || !sk.template.isAttackSkill())) ||
++                    ms - sk.lastTimeUseThisSkill < sk.coolDown || now < trainRetryUntil[id]) continue;
++                long cost = sk.template.manaUseType == 1 ? NroSafeStats.PercentOf(p.cMPFull, sk.manaUse) :
++                    sk.template.manaUseType == 2 ? global::System.Math.Max(1L, sk.manaUse) : sk.manaUse;
++                if (cost <= p.cMP) return true;
++            }
++            return false;
++        }
++
+         private static bool TrainPlan(Char p, Mob target, float now, long ms, bool ordinary, out Skill skill,
+             out Vector2Int point)
+         {
+             point = new Vector2Int(p.cx, p.cy);
+-            skill = TrainSkillAt(p, target, p.cx, p.cy, now, ms, true, false, ordinary);
++            skill = TrainSkillAt(p, target, p.cx, p.cy, now, ms, false, ordinary);
+             if (skill != null) return true; // Do not move into melee range for an in-range attack.
+-            bool waitingInRange = TrainSkillAt(p, target, p.cx, p.cy, now, ms, false, true, ordinary) != null;
++            // Cooling skills are not plans. Otherwise a flying/out-of-range mob can pin the trainer
++            // for a whole cooldown while another mob is in Kaioken range. Try nearby alternatives first.
++            // With no affordable, ready offensive skill even a perfect footing cannot help.
++            // Avoid scanning all terrain/skill combinations through every cooldown on busy maps.
++            if (!TrainHasReadyTravelSkill(p, now, ms, ordinary)) return false;
+             int side = p.cx <= target.x ? -1 : 1;
+             int best = int.MaxValue;
+             for (int j = 0; j < 3; j++)
+@@ -2088,30 +2108,46 @@
+                     int y = row * 24;
+                     int score = Mathf.Abs(y - target.y) + j * 3;
+                     if (score >= best || (Mathf.Abs(x - p.cx) <= 3 && Mathf.Abs(y - p.cy) <= 3) ||
+-                        !TrainFooting(x, row) || TrainSkillAt(p, target, x, y, now, ms, waitingInRange, true, ordinary) == null) continue;
+-                    // If already in range for a cooling skill, only re-position for a ready attack.
++                        !TrainFooting(x, row) || TrainSkillAt(p, target, x, y, now, ms, true, ordinary) == null) continue;
+                     point = new Vector2Int(x, y);
+                     best = score;
+                 }
+             }
+-            return waitingInRange || best < int.MaxValue;
++            return best < int.MaxValue;
+         }
+<empty-context>
+         private static bool FindTrainPlan(Char p, float now, long ms, bool ordinary, out Skill choice, out Vector2Int landing)
+         {
+             choice = null;
+             landing = Vector2Int.zero;
+-            if (TrainTarget(trainMob) && TrainPlan(p, trainMob, now, ms, ordinary, out choice, out landing)) return true;
++            bool previous = TrainTarget(trainMob);
++            if (previous && TrainPlan(p, trainMob, now, ms, ordinary, out choice, out landing) && choice != null)
++                return true;
++            Vector2Int previousLanding = landing;
+             Mob best = null;
++            bool attackHere = false;
+             long nearest = long.MaxValue;
+             for (int i = 0; i < GameScr.vMob.size(); i++)
+             {
+                 if (!(GameScr.vMob.elementAt(i) is Mob m) || !TrainTarget(m)) continue;
+                 long dx = (long)m.x - p.cx, dy = (long)m.y - p.cy;
+                 long distance = dx * dx + dy * dy;
+-                if (distance >= nearest || !TrainPlan(p, m, now, ms, ordinary, out Skill planned, out Vector2Int place)) continue;
++                if (attackHere && distance >= nearest) continue;
++                Skill planned;
++                Vector2Int place;
++                if (previous && ReferenceEquals(m, trainMob))
++                {
++                    // This target had no immediate attack; retrieve its landing only once.
++                    place = previousLanding;
++                    planned = null;
++                    if (place.x == p.cx && place.y == p.cy) continue;
++                }
++                else if (!TrainPlan(p, m, now, ms, ordinary, out planned, out place)) continue;
++                bool immediate = planned != null;
++                if (best != null && (attackHere && !immediate || immediate == attackHere && distance >= nearest)) continue;
+                 best = m;
+                 nearest = distance;
++                attackHere = immediate;
+                 choice = planned;
+                 landing = place;
+             }
+@@ -2185,9 +2221,35 @@
+             trainObservedArrow = null;
+         }
+<empty-context>
++        private static MovePoint trainApproach;
++        private static int trainApproachDistance;
++        private static float trainApproachSince, trainApproachSample;
++        private static bool TrainingMoveBusy(Char p, float now)
++        {
++            MovePoint route = p.currentMovePoint;
++            if (route == null) { trainApproach = null; return false; }
++            if (p.endMovePointCommand == null || p.endMovePointCommand.idAction != 8002 ||
++                p.npcFocus != null || (p.charFocus != null && !OfflineLivingWorldUi.IsWorldActor(p.charFocus)))
++            { trainApproach = null; return true; }
++            int d = Mathf.Abs(p.cx - route.xEnd) + Mathf.Abs(p.cy - route.yEnd);
++            if (!ReferenceEquals(route, trainApproach) || now - trainApproachSample > .55f ||
++                d + 2 < trainApproachDistance)
++            {
++                trainApproach = route; trainApproachSince = now; trainApproachDistance = d;
++            }
++            trainApproachSample = now;
++            if (now - trainApproachSince < .9f) return true;
++            // Only discard a stuck legacy attack/loot approach, never complete the command,
++            // grant a drop or hit a target here. The live planner must revalidate all three.
++            trainApproach = null; p.currentMovePoint = null; p.endMovePointCommand = null;
++            p.vMovePoints.removeAllElements(); p.cvx = p.cvy = 0;
++            return false;
++        }
++
+         internal static void ResetTrainingAction()
+         {
+             trainMob = null;
++            trainApproach = null;
+             trainMoveReadyAt = trainIntroUntil = 0;
+             trainOrdinaryAttacks = 0;
+             trainNoOrdinaryPlans = 0;
+@@ -2211,7 +2273,7 @@
+                 ClearTrainingWatch();
+                 return false;
+             }
+-            bool lostProjectileTarget = (p.dart != null || p.arr != null) && p.charFocus == null &&
++            bool lostProjectileTarget = (p.dart != null || p.arr != null) && (p.charFocus == null || OfflineLivingWorldUi.IsWorldActor(p.charFocus)) &&
+                 (p.mobFocus == null || p.mobFocus.hp <= 0 || p.mobFocus.isDie || !actors.Contains(p.mobFocus));
+             if (lostProjectileTarget)
+             {
+@@ -2272,7 +2334,7 @@
+                 currentMap == null || currentMap.id != TileMap.mapID || now < canTravelAt) return;
+             nextTrain = now + .10f;
+             if (p.cHP < p.cHPFull * .45 || p.cMP < p.cMPFull * .18) economy.TryUseQuickBean();
+-            if (TrainingVisualBusy(p, now) || p.currentMovePoint != null) return;
++            if (TrainingVisualBusy(p, now) || TrainingMoveBusy(p, now)) return;
+             if (!TrainTarget(trainMob)) trainMob = null;
+             if (!TrainTarget(p.mobFocus)) p.mobFocus = null;
+             if (TrainPickup(p, now)) return; // Each real drop stays queued on the map until granted.
+@@ -2299,7 +2361,7 @@
+                 trainMoveReadyAt = now + .16f;
+                 return;
+             }
+-            if (choice == null) return; // Keep this target while its reachable skills cool down.
++            if (choice == null) return;
+             p.cdir = trainMob.x >= p.cx ? 1 : -1;
+             p.myskill = choice;
+             int chosenId = choice.template.id;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -2003,7 +2003,7 @@
+<tab-context>				{
+<tab-context>					num = Res.abs(Char.myCharz().cx - Char.myCharz().mobFocus.x) * mGraphics.zoomLevel;
+<tab-context>				}
+-				if (Char.myCharz().mobFocus.status == 1 || Char.myCharz().mobFocus.status == 0 || Char.myCharz().myskill.template.type == 4 || num == -1 || (!trainingCast && num > num2))
++				if (Char.myCharz().mobFocus.status == 1 || Char.myCharz().mobFocus.status == 0 || Char.myCharz().myskill.template.type == 4 || num == -1 || (!trainingCast && !LocalTraining.IsPlaying && num > num2))
+<tab-context>				{
+<tab-context>					if (Char.myCharz().myskill.template.type == 4)
+<tab-context>					{
+NRO_AUTO_321
+
+# verified follow-up: VISIBLE_TRAINING
+# Encode blank/tab-indented patch context so Git whitespace checks remain meaningful.
+sed -e 's/^<empty-context>$/ /' -e 's/^<tab-context>/ /' <<'NRO_VISIBLE_TRAINING' | patch --batch --forward --fuzz=0 -p1
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
+@@ -29,7 +29,9 @@
+         {
+             internal OfflineLivingWorld.Profile profile;
+             internal VisualActor sprite;
+-            internal Mob target;
++            internal Mob target,skip;
++            internal float skipUntil,scoutAt,scoutTurn,restAt;
++            internal int scoutDir,blocked;
+             internal Ai20Fighter native, enemy, spar;
+             internal float sparOrigin,sparGround;
+             internal int poseMs,gateDestination;
+@@ -165,7 +167,9 @@
+                 ch.cf=0;ch.statusMe=1;ch.chatInfo=null;ch.isDie=false;ch.bag=-1;
+             }
+             u.profile=p;u.cup=cup;u.arrivedAt=now;u.decisionAt=now+units.Count*.09f;u.readyAt=now;u.travelAt=0;
+-            u.moving=u.attacking=u.departed=false;u.target=null;u.plannedSkill=-1;
++            u.moving=u.attacking=u.departed=false;u.target=u.skip=null;u.plannedSkill=-1;
++            u.skipUntil=u.scoutAt=0;u.scoutTurn=now+3;u.restAt=now+2;u.blocked=0;
++            u.scoutDir=(p.ActorId&1)==0?1:-1;
+             u.hitAt=u.effectUntil=u.decisionPhase=u.nativeStatsAt=0;
+             u.spar=null;u.gateDestination=-2;u.native=cup?null:OfflineLivingWorld.World?.SnapshotActor(p.Id,Ms(LocalTraining.Focus.Clock));
+             if(!cup&&(u.native==null||u.native.hp<=0)){pool.Push(u);return null;}
+@@ -182,7 +186,7 @@
+             OfflineLivingWorld.RemovePresence(unit.sprite);
+             GameScr.vCharInMap.removeElement(unit.sprite);
+             var player=Char.myCharz();if(player!=null&&player.charFocus==unit.sprite)player.charFocus=null;
+-            unit.sprite.unit=null;unit.sprite.chatInfo=null;unit.target=null;unit.native=null;unit.spar=null;unit.profile=null;
++            unit.sprite.unit=null;unit.sprite.chatInfo=null;unit.target=unit.skip=null;unit.native=null;unit.spar=null;unit.profile=null;
+             if(pool.Count<VisibleLimit)pool.Push(unit);
+         }
+<empty-context>
+@@ -382,6 +386,10 @@
+             toY = Mathf.RoundToInt(u.y);
+             int startX = toX, startRow = toY / Tile;
+             int best = Score(startX, startRow * Tile, wantedX, wantedY);
++            // Ordinary horizontal pursuit on a platform should cost one tile probe, not a full BFS.
++            int sign=wantedX>=startX?1:-1,one=startX+sign*Tile;
++            if (Score(one,startRow*Tile,wantedX,wantedY)<best && SafeFoot(one,startRow) &&
++                Traversable(startX,startRow*Tile,one,startRow*Tile,0)) {toX=one;toY=startRow*Tile;return true;}
+             frontier[0] = new GridNode(startX, startRow, -1, -1);
+             visited.Clear();
+             visited.Add(startRow * TileMap.tmw + startX / Tile);
+@@ -505,7 +513,56 @@
+         }
+<empty-context>
+         private static bool IsFighting(int goal)=>goal==(int)Ai20Goal.Train||goal==(int)Ai20Goal.Hunt||
+-            goal==(int)Ai20Goal.Contest||goal==(int)Ai20Goal.Dungeon;
++            goal==(int)Ai20Goal.Contest||goal==(int)Ai20Goal.Dungeon||goal==(int)Ai20Goal.Party;
++        // Keep affection, parties and chats independent of what the avatar does between interactions.
++        private static bool FieldWork(Ai20Goal goal,bool companion,bool helping,bool field,float age)
++        {
++            if(companion||helping)return true;
++            if(IsFighting((int)goal))return true;
++            if(!field)return false;
++            switch(goal){
++                case Ai20Goal.Rest: case Ai20Goal.Offline: case Ai20Goal.Arena: return false;
++                case Ai20Goal.Chat: return age>=4;
++                default: return age>=1.5f;
++            }
++        }
++        private static int PendingDrops(OfflineLivingWorld.CitizenSave c)
++        {
++            int n=0;if(c?.aiDrops!=null)for(int i=0;i<c.aiDrops.Length;i++)if(c.aiDrops[i]!=0)n++;return n;
++        }
++        private static void Scout(Unit u,float now){
++            if(now<u.scoutAt)return;
++            u.scoutAt=now+.3f;
++            if(now>=u.scoutTurn){u.scoutTurn=now+4+((-u.sprite.charID)%4);u.scoutDir=-u.scoutDir;}
++            int x=Mathf.Clamp(u.sprite.cx+u.scoutDir*3*Tile,36,TileMap.pxw-36);
++            if(BeginStep(u,x,u.sprite.cy))return;
++            u.scoutDir=-u.scoutDir;u.scoutTurn=now+4;u.scoutAt=now+.55f;
++        }
++        // Walk to a real, affordable offensive skill's range. A learned Kame on
++        // cooldown or without KI must not pin a melee actor 120 pixels from its target.
++        private static Ai20Skill Pursuit(Ai20Fighter f,int dy,long ms)
++        {
++            Ai20Skill best=null;long top=long.MinValue;
++            var skills=f.skills;if(skills==null)return null;
++            for(int i=0;i<skills.Length;i++){var k=skills[i];if(k==null||Ai20Combat.Support(k.id)||k.id==6||k.dx<=0||k.dy<0||
++                Ai20Combat.Cost(f,k)>f.ki)continue;
++                long wait=global::System.Math.Max(0,k.readyAt-ms);
++                long score=(dy<=k.dy?1000000:0)+(wait<=350?200000:0)+global::System.Math.Min(220,k.dx)*4-global::System.Math.Min(80000L,wait);
++                if(score>top){top=score;best=k;}}
++            return best;
++        }
++        private static void Exhausted(Unit u,OfflineLivingWorld.Session w,OfflineLivingWorld.CitizenSave c,float now){
++            Release(u);u.readyAt=now+.45f;
++            if(LocalTraining.InDungeon)return;
++            w.SeekRest(c);
++            if(c.map!=c.homeMap){TryDepart(u,now);return;}
++            if(now<u.restAt)return;u.restAt=now+2;
++            // Same home-only recovery cadence as the cold native rest. No combat refill.
++            var f=u.native;long oldHp=f.hp,oldKi=f.ki;
++            f.hp=NroSafeStats.Restore(f.hp,f.maxHp,global::System.Math.Max(1,f.maxHp/50));
++            f.ki=NroSafeStats.Restore(f.ki,f.maxKi,global::System.Math.Max(1,f.maxKi/12));
++            if(f.hp!=oldHp||f.ki!=oldKi){SyncBody(u);w.StoreActor(u.profile.Id,f,Ms(now));}
++        }
+         private static bool TryDepart(Unit u,float now)
+         {
+             if(LocalTraining.InDungeon||u.target!=null)return false;
+@@ -577,7 +634,7 @@
+             if(c==null||f==null||f.hp<=0)return;
+             f.x=ch.cx;f.y=ch.cy;f.direction=ch.cdir;
+             bool companion=LocalTraining.InDungeon?OfflineAiSocial.IsPlayerDungeonParty(u.profile.Id):OfflineAiSocial.IsPlayerParty(u.profile.Id);
+-            if(f.hp<f.maxHp/3&&ms>=f.beanReady){
++            if((f.hp<f.maxHp/3||f.ki<f.maxKi/5)&&ms>=f.beanReady){
+                 f.beanReady=ms+1000;
+                 if(w.ConsumeBean(u.profile.Id,ms)){
+                     // Uses the same capped actual heal/ki carried by the wallet's bean resolver.
+@@ -590,7 +647,11 @@
+                     int retreat=ch.cx<u.target.x?-1:1;Release(u);
+                     BeginStep(u,Mathf.Clamp(ch.cx+retreat*90,42,TileMap.pxw-42),ch.cy);u.readyAt=now+1.15f;
+                 }
++                if(!u.moving)Exhausted(u,w,c,now);
+                 return;
++            }
++            if(!LocalTraining.InDungeon&&c.goal==(int)Ai20Goal.Rest&&c.map==c.homeMap&&(f.hp<f.maxHp||f.ki<f.maxKi)){
++                Exhausted(u,w,c,now);return;
+             }
+             var player=Char.myCharz();
+             bool wantsTalk=!companion&&OfflineLivingWorld.RivalApproaches(u.profile.Id);
+@@ -608,16 +669,18 @@
+             if(SeekDrop(u,now))return;
+             if(now<u.readyAt||ms<f.stunUntil)return;
+             Mob aid=OfflineAiWitness.ProtectionTarget(u.profile.Id);
+-            bool activity=companion||IsFighting(c.goal)||aid!=null;
++            bool field=w.TrainingField(c.map);
++            bool activity=FieldWork((Ai20Goal)c.goal,companion,aid!=null,field,now-u.arrivedAt);
+             if(!activity){Release(u);RefreshNativeStats(u,w,c,f,now,false);return;}
+             bool boss=c.goal==(int)Ai20Goal.Hunt||c.goal==(int)Ai20Goal.Contest;
+-            Mob found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,boss,aid);
+-            if(found==null&&companion&&LocalTraining.InDungeon)
+-                found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,!boss,aid);
++            if(now>=u.skipUntil)u.skip=null;
++            Mob found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,boss,aid??(u.target!=null&&u.target.isBoss==boss?u.target:null),u.skip);
++            if(found==null&&(boss&&field||companion&&LocalTraining.InDungeon))
++                found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,!boss,null,u.skip);
+             if(!ReferenceEquals(u.target,found)){
+-                Release(u);u.target=found;
+-            }
+-            if(found==null||found.hp<=0){RefreshNativeStats(u,w,c,f,now,false);return;}
++                Release(u);u.target=found;u.blocked=0;
++            }
++            if(found==null||found.hp<=0){RefreshNativeStats(u,w,c,f,now,false);if(field&&!companion)Scout(u,now);return;}
+             TargetSnapshot(u,found);
+             ch.cdir=found.x>=ch.cx?1:-1;f.direction=ch.cdir;
+             bool sight=StrikeClear(ch.cx,ch.cy,found);
+@@ -632,11 +695,16 @@
+                     return;
+                 }
+             }
+-            int reach=global::System.Math.Max(36,global::System.Math.Min(120,f.range));
+-            if(global::System.Math.Abs((long)ch.cx-found.x)>reach||
+-                global::System.Math.Abs((long)ch.cy-found.y)>40||
+-                !StrikeClear(ch.cx,ch.cy,found))
+-                BeginStep(u,found.x-ch.cdir*global::System.Math.Min(65,reach-8),found.y);
++            int verticalGap=global::System.Math.Abs(ch.cy-found.y);
++            var chase=Pursuit(f,verticalGap,ms);
++            if(chase==null){Exhausted(u,w,c,now);return;}
++            if(!sight||global::System.Math.Abs((long)ch.cx-found.x)>chase.dx||verticalGap>chase.dy){
++                int stand=global::System.Math.Min(64,global::System.Math.Max(0,chase.dx-Tile));
++                if(BeginStep(u,found.x-ch.cdir*stand,found.y)){u.blocked=0;return;}
++                // An unreachable flyer or ledge cannot own this actor forever. Retry
++                // other living targets; never warp, cut through solids, or invent a kill.
++                if(++u.blocked>=3){u.skip=found;u.skipUntil=now+4;Release(u);u.blocked=0;}
++            }
+         }
+         private static void ResolveStrike(Unit u,float now,long ms)
+         {
+@@ -649,14 +717,14 @@
+             f.x=ch.cx;f.y=ch.cy;TargetSnapshot(u,mob);
+             if(!Ai20Combat.TryCast(f,u.enemy,id,ms,OfflineLivingWorld.Session.Next(c),out long estimate)){ch.cf=0;return;}
+             int sleep=(int)global::System.Math.Max(0,global::System.Math.Min(15000,u.enemy.stunUntil-ms));
+-            bool killed=false;
++            int pending=PendingDrops(c);bool killed=false;
+             if(estimate>0||sleep>0){
+                 if(LocalTraining.AttackFromLiving(ch.charID,mob,ch.cx,ch.cy,estimate,sleep,out long result,out killed))f.lastDamage=result;
+                 else f.lastDamage=0;
+             }
+             ch.cf=SkillFrame(f.Skill(id),3,15);u.effectUntil=now+.42f;
+             SyncBody(u);w.StoreActor(u.profile.Id,f,ms);
+-            if(killed){AddDrop(u,mob.x,mob.y,now);Release(u);}
++            if(killed){if(PendingDrops(c)>pending)AddDrop(u,mob.x,mob.y,now);Release(u);}
+         }
+<empty-context>
+         private static bool ProjectSparring(Unit u,float now)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -153,8 +153,8 @@
+         internal static bool LivingPlayerFocus(Mob mob) => Char.myCharz()?.mobFocus==mob;
+         internal static bool ProtectLivingWorldMob(int template)=>campaign?.ProtectLivingWorldMob(template)==true;
+         internal static bool ProtectLivingBoss(string key)=>campaign?.ProtectLivingBoss(key,TileMap.mapID,dungeons?.Arena==true)==true;
+-        internal static Mob FindLivingTarget(int actorId,int x,int y,bool wantsBoss,Mob preferred=null) =>
+-            CanLivingWorldFight?actors?.FindLivingTarget(actorId,x,y,wantsBoss,preferred):null;
++        internal static Mob FindLivingTarget(int actorId,int x,int y,bool wantsBoss,Mob preferred=null,Mob skip=null) =>
++            CanLivingWorldFight?actors?.FindLivingTarget(actorId,x,y,wantsBoss,preferred,skip):null;
+         internal static void AnnounceLivingBoss(int actorId,Mob mob)
+         {
+             if(CanLivingWorldFight)actors?.AnnounceLivingBoss(actorId,mob);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -661,20 +661,20 @@
+             return !HasQuestPrerequisiteSummons(actor)&&
+                 (mob.hp>1||(!actor.humanClaimed&&!LocalTraining.ProtectLivingBoss(actor.boss?.key)));
+         }
+-        internal Mob FindLivingTarget(int owner,int x,int y,bool wantsBoss,Mob preferred=null)
++        internal Mob FindLivingTarget(int owner,int x,int y,bool wantsBoss,Mob preferred=null,Mob skip=null)
+         {
+             if(!LivingId(owner))return null;
+             float now=LocalTraining.Focus.Clock;
+             Actor best=null;
+             long distance=LivingSearchRadius*LivingSearchRadius+1;
+-            if(preferred!=null&&Contains(preferred)){
++            if(preferred!=null&&preferred!=skip&&Contains(preferred)){
+                 Actor aim=actors[preferred.mobId];
+                 if(LivingEligible(aim,owner,preferred.isBoss,now)&&global::System.Math.Abs((long)preferred.x-x)<=LivingSearchRadius&&
+                    global::System.Math.Abs((long)preferred.y-y)<=LivingVertical)best=aim;
+             }
+             if(best==null){
+                 foreach(Actor candidate in actors){
+-                    if(!LivingEligible(candidate,owner,wantsBoss,now))continue;
++                    if(candidate.mob==skip||!LivingEligible(candidate,owner,wantsBoss,now))continue;
+                     long dx=(long)candidate.mob.x-x,dy=(long)candidate.mob.y-y;
+                     if(global::System.Math.Abs(dx)>LivingSearchRadius||global::System.Math.Abs(dy)>LivingVertical)continue;
+                     long score=dx*dx+4L*dy*dy;if(score>=distance)continue;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs
+@@ -36,7 +36,8 @@
+                 } else if(t>=nextThink[i]){
+                     int interval=10+(int)(Next(c)%51);double previous=nextThink[i];nextThink[i]=t+interval;
+                     if(!IsArenaMember(Ids[i])&&!InSpar(Ids[i])&&c.partyRoute==0){
+-                        if(c.map==active && c.map>=0&&c.dungeonId==0){ConsiderFusion(Ids[i],false);if(c.destination< -1&&c.nextGoalAt<=data.clock)Choose(c,data.clock);ActionsAtMap(c,data.clock,false);}
++                        if(c.hp<=0)Cold(c,0,data.clock,false);
++                        else if(c.map==active && c.map>=0&&c.dungeonId==0){ConsiderFusion(Ids[i],false);if(c.destination< -1&&c.nextGoalAt<=data.clock)Choose(c,data.clock);ActionsAtMap(c,data.clock,false);}
+                         else Cold(c,previous==0?0:c.intervalSec,previous==0?data.clock:M.Max(0,data.clock-c.intervalSec*Second),false);
+                     }
+                     c.intervalSec=interval;
+@@ -111,7 +112,7 @@
+             {
+                 var d=Citizens[c.index];uint r=Next(c);int best=-1,score=-1;
+                 for(int i=0;i<=16;i++){var g=(Ai20Goal)i;int v=(int)(Next(c)%33u);
+-                    if(g==d.Favorite)v+=20;if(g==Ai20Goal.Train)v+=8;
++                    if(g==d.Favorite)v+=20;if(g==Ai20Goal.Train)v+=TrainingField(c.map)?23:8;
+                     if(g==Ai20Goal.Offline)v-=12;if(g==Ai20Goal.Arena&&!NroCup.OwnsArenaProjection(52)&&!NroCup.OwnsArenaProjection(129))v-=16;
+                     if(g==Ai20Goal.Upgrade||g==Ai20Goal.Socket){if(c.gems<5)v-=100;else if(c.gems>=40)v+=7;}
+                     if(g==Ai20Goal.Pickup){if(hasDrop(c))v+=55;else v-=100;}
+@@ -123,6 +124,17 @@
+                     if(v>score){best=i;score=v;}}
+                 if(best<0)best=(int)Ai20Goal.Rest;c.run=best==c.goal?M.Min(6,c.run+1):0;c.lastGoal=c.goal;c.goal=best;
+                 c.nextGoalAt=tick+Second*(45+(long)(r%106));Dirty();
++            }
++            // The world catalog is immutable. Visible decision ticks must not scan all spawns every frame.
++            readonly byte[] fieldFlags=new byte[256];
++            internal bool TrainingField(int id){
++                if(id<0||id>=fieldFlags.Length)return false;
++                if(fieldFlags[id]==0)fieldFlags[id]=(byte)(HasEnemy(Map(id))?2:1);
++                return fieldFlags[id]==2;
++            }
++            internal void SeekRest(CitizenSave c){
++                if(c.goal!=(int)Ai20Goal.Rest){c.goal=(int)Ai20Goal.Rest;c.nextGoalAt=data.clock+18*Second;Dirty();}
++                if(c.map!=c.homeMap&&c.destination < -1)TravelFor(c,c.homeMap,true);
+             }
+             bool TravelFor(CitizenSave c,int wanted,bool visible)
+             {
+NRO_VISIBLE_TRAINING
+
+# verified follow-up: NATIVE_ACHIEVEMENTS
+# Native scrollable achievement book, applied after Referee's local Top panel hooks.
+cat > Assets/Scripts/Assembly-CSharp/Game1/NroAchievementScreen.cs <<'NRO_NATIVE_ACH'
+using System;
+using System.Globalization;
+
+namespace Game1
+{
+    // Uses the game's own left-hand Panel, touch scroller, white ChatPopup and gold Commands.
+    // This is a view onto the existing achievement book. It has no save key or currency of its own.
+    internal static class NroAchievementScreen
+    {
+        internal const int NpcTemplateId=80, AruMap=0, AruX=576;
+        private const string Title="Sổ thành tựu";
+        private sealed class Row : TopInfo
+        {
+            internal NroAchievements.Entry entry;
+            internal string ordinal, status;
+            internal long amount=-1;
+            internal bool claimed;
+            internal int percent;
+        }
+        private static MyVector board;
+        private static NroAchievements.Book book;
+        private static string group, summary, receivedSummary;
+        private static int completed, collected;
+        internal static bool Owns(Panel p) => p!=null && ReferenceEquals(p,GameCanvas.panel) &&
+            p.type==15 && board!=null && ReferenceEquals(p.vTop,board) && p.topName==Title;
+        internal static bool Open => Owns(GameCanvas.panel) && GameCanvas.panel.isShow && !GameCanvas.panel.isClose;
+        private static bool Current(Panel p) => Owns(p) && p.isShow && !p.isClose &&
+            LocalTraining.IsPlaying && TileMap.mapID==AruMap && book!=null &&
+            ReferenceEquals(book,LocalTraining.AchievementWallet?.AchievementBook);
+        internal static int ProgressPercent(long amount,long target) =>
+            amount<=0 || target<=0 ? 0 : amount>=target ? 100 : (int)((decimal)amount*100m/target);
+        private static string Number(long value) => value.ToString("N0",CultureInfo.InvariantCulture).Replace(',','.');
+        internal static string FormatTraining(long millis)
+        {
+            long secs=global::System.Math.Max(0L,millis)/1000L;
+            return Number(secs/60)+"p "+(secs%60).ToString("D2",CultureInfo.InvariantCulture)+"s";
+        }
+
+        internal static void OpenFromNpc()
+        {
+            var p=GameCanvas.panel;
+            if(!LocalTraining.IsPlaying || TileMap.mapID!=AruMap || p==null || NroPortableSaveMenu.BlocksGameplay) return;
+            if(!LocalTraining.CanOpenSaveOverlay()){
+                OfflineEconomy.Message("Hãy rời giao chiến trước khi xem thành tựu.");return;
+            }
+            book=LocalTraining.AchievementWallet?.AchievementBook;
+            if(book==null){OfflineEconomy.Message("Chưa đọc được sổ thành tựu.");return;}
+            LocalTraining.SyncTrainingClockForOverlay();
+            GameCanvas.menu.showMenu=false; Char.chatPopup=null;
+            group=null; Build(p);
+            p.setTypeTop(0);p.cmy=p.cmtoY=0;p.cp=null;p.show();
+        }
+        private static void Build(Panel p)
+        {
+            var list=new MyVector(); int ordinal=0;
+            foreach(var e in NroAchievements.Entries){
+                ordinal++;
+                if(group!=null && group!=e.Group)continue;
+                list.addElement(new Row{ entry=e, rank=ordinal, ordinal=ordinal.ToString(CultureInfo.InvariantCulture), name=e.Title });
+            }
+            board=list;p.vTop=list;p.topName=Title;
+            completed=collected=-1;
+            Refresh(p);
+        }
+        private static void Sync(Row r)
+        {
+            long amount=book.ValueOf(r.entry);bool claimed=book.Claimed(r.entry);
+            if(r.amount==amount && r.claimed==claimed)return;
+            r.amount=amount;r.claimed=claimed;r.percent=ProgressPercent(amount,r.entry.Target);
+            r.status=(claimed?"Đã nhận · ":r.percent==100?"Nhận thưởng · ":"")+r.percent.ToString(CultureInfo.InvariantCulture)+"%";
+        }
+        private static void Refresh(Panel p)
+        {
+            if(book==null || board==null) return;
+            int done=0,claims=0;
+            for(int i=0;i<board.size();i++){
+                var row=(Row)board.elementAt(i);Sync(row);
+                if(row.percent==100)done++;
+                if(row.claimed)claims++;
+            }
+            if(done!=completed || claims!=collected){
+                summary="Hoàn thành: "+done+"/"+board.size();receivedSummary="Đã nhận: "+claims;
+                completed=done;collected=claims;
+            }
+        }
+        internal static bool PaintHeader(Panel p,mGraphics g)
+        {
+            if(!Owns(p))return false;
+            mFont.tahoma_7b_yellow.drawString(g,group??"Tất cả thành tựu",p.X+8,5,mFont.LEFT);
+            mFont.tahoma_7_white.drawString(g,summary,p.X+8,20,mFont.LEFT);
+            mFont.tahoma_7_white.drawString(g,receivedSummary,p.X+8,33,mFont.LEFT);
+            return true;
+        }
+        internal static bool PaintRows(Panel p,mGraphics g)
+        {
+            if(!Owns(p))return false;
+            int h=p.ITEM_HEIGHT, left=p.xScroll, w=p.wScroll;
+            if(h<=0||w<1)return true;
+            g.setClip(left,p.yScroll,w,p.hScroll);
+            // Saved state is only read, and formatted strings rebuilt on changes, not on every painted row.
+            for(int i=global::System.Math.Max(0,p.cmy/h);i<board.size();i++){
+                int y=p.yScroll+i*h-p.cmy;
+                if(y>=p.yScroll+p.hScroll)break;
+                var r=(Row)board.elementAt(i);
+                g.setColor(p.selected==i?0xFFE19B:0xE7DFC2);g.fillRect(left,y,w,h-1);
+                g.setColor(p.selected==i?0xDBA751:0xB59D73);g.fillRect(left,y,23,h-1);
+                mFont.tahoma_7b_dark.drawString(g,r.ordinal,left+11,y+6,mFont.CENTER);
+                mFont.tahoma_7b_green.drawString(g,r.name,left+26,y,mFont.LEFT);
+                mFont.tahoma_7_green2.drawString(g,r.entry.Group,left+26,y+10,mFont.LEFT);
+                (r.percent==100?mFont.tahoma_7b_green:mFont.tahoma_7_blue).drawString(g,r.status,left+w-3,y+10,mFont.RIGHT);
+                int width=global::System.Math.Max(0,w-28);
+                g.setColor(0xBFAF92);g.fillRect(left+25,y+h-3,width,2);
+                if(r.percent>0){g.setColor(r.claimed?0x548663:0x50A453);g.fillRect(left+25,y+h-3,width*r.percent/100,2);}
+            }
+            return true;
+        }
+        internal static void Update(Panel p)
+        {
+            if(!Owns(p)||!p.isShow||p.isClose)return;
+            if(!Current(p)){p.cp=null;p.isShow=false;if(GameCanvas.menu!=null)GameCanvas.menu.showMenu=false;board=null;book=null;return;}
+            if(GameCanvas.gameTick%60==0)Refresh(p);
+        }
+        private static void Filter(Panel p,string next)
+        {
+            if(!Current(p))return;
+            p.cp=null;group=next;Build(p);p.setTabTop();p.cmy=p.cmtoY=0;p.selected=GameCanvas.isTouch?-1:0;
+        }
+        internal static bool Select(Panel p,int position,int x,int y)
+        {
+            if(!Owns(p))return false;
+            if(!Current(p)||position<0||position>=board.size())return true;
+            var r=(Row)board.elementAt(position);
+            Sync(r);
+            var e=r.entry;
+            string value=e.Kind=="training-ms"?FormatTraining(r.amount)+" / "+FormatTraining(e.Target):Number(r.amount)+" / "+Number(e.Target);
+            string status=r.claimed?"Đã nhận thưởng":r.percent==100?"Đủ điều kiện nhận":"Chưa hoàn thành";
+            string text="|0|"+e.Title+"\n|1|"+e.Group+"\n|2|"+e.Detail+"\n|5|Tiến độ: "+value+" ("+r.percent+"%)\n|1|Thưởng: "+NroAchievements.Reward+" Ngọc Xanh\n|2|"+status;
+            var choices=new MyVector();
+            // Capturing the row + wallet blocks doubled taps or commands crossing a character/session/board change.
+            var oldBoard=board;
+            if(!r.claimed && r.percent==100)choices.addElement(new Command("Nhận 100 ngọc",()=>{
+                if(!Current(p)||!ReferenceEquals(board,oldBoard))return;
+                NroAchievements.Claim(e);p.cp=null;Refresh(p);
+            }));
+            choices.addElement(new Command(group==null?"Lọc nhóm":"Tất cả",()=>{if(ReferenceEquals(board,oldBoard))Filter(p,group==null?e.Group:null);}));
+            choices.addElement(new Command("Quay lại",()=>{if(Owns(p))p.cp=null;}));
+            GameCanvas.menu.startAt(choices,x,global::System.Math.Max(y,GameCanvas.h-78));
+            p.partID=null;p.idIcon=-1;p.currItem=null;p.charInfo=null;p.cp=new ChatPopup();p.popUpDetailInit(p.cp,text);
+            return true;
+        }
+    }
+}
+NRO_NATIVE_ACH
+python3 - <<'NRO_ACH_HOOKS'
+from pathlib import Path
+base=Path("Assets/Scripts")
+panel=base/"Assembly-CSharp/Game1/Panel.cs"
+modal=base/"NroPortableSaveMenu.cs"
+def edit(file,pairs):
+    t=file.read_text(encoding="utf-8-sig")
+    for a,b in pairs:
+        if t.count(a)!=1: raise SystemExit("Native achievements: missing or duplicate hook "+str(file)+": "+a[:80])
+        t=t.replace(a,b,1)
+    file.write_text(t,encoding="utf-8")
+edit(panel,[
+    ("if (type == 15 && !NroCupReferee.Owns(this))","if (type == 15 && !NroCupReferee.Owns(this) && !NroAchievementScreen.Owns(this))"),
+    ("if(type==15)NroCupReferee.Refresh(this);","if(type==15){NroCupReferee.Refresh(this);NroAchievementScreen.Update(this);}"),
+    ("if(NroCupReferee.Select(this,selected,X,", "if(NroAchievementScreen.Select(this,selected,X,(selected+1)*ITEM_HEIGHT-cmy+yScroll))return;\n            if(NroCupReferee.Select(this,selected,X,"),
+    ("public void paintTop(mGraphics g)\n        {","public void paintTop(mGraphics g)\n        {\n            if(NroAchievementScreen.PaintRows(this,g)){paintScrollArrow(g);return;}"),
+    ("g.fillRect(X, Y, W - 2, 50);\n            if (LocalBag)","g.fillRect(X, Y, W - 2, 50);\n            if (type==15 && NroAchievementScreen.PaintHeader(this,g)) return;\n            if (LocalBag)")
+])
+edit(modal,[
+    ("SaveOwnsModal => Game1.NroAchievementScreen.BlocksGameplay ||\n        instance", "SaveOwnsModal => instance"),
+    ("(value && (Game1.NroAchievementScreen.BlocksGameplay ||","(value && (Game1.NroAchievementScreen.Open ||"),
+    ("if (BlocksGameplay) return true;\n        if (instance == null)", "if (BlocksGameplay) return true;\n        if (Game1.NroAchievementScreen.Open) return false; // Native panel owns touches, including the normally visible SAVE button.\n        if (instance == null)"),
+    ("if (GUI.Button(ToggleRect(width),", "if (Game1.NroAchievementScreen.Open) return;\n        if (GUI.Button(ToggleRect(width),")
+])
+NRO_ACH_HOOKS
