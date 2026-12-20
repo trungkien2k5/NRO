@@ -36683,3 +36683,657 @@ edit('NroCupReferee.cs','        private static void StartInWorld()', '''       
 
         private static void StartInWorld()''')
 NRO_R57_RANK
+
+# R58: Bot monkey heal and native contact sprites when energy shields block.
+python3 - <<'NRO_R58_COMBAT'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(f,a,b,count=1):
+ p=g/(f+'.cs'); raw=p.read_bytes(); nl=b'\r\n' if b'\r\n' in raw else b'\n'; s=raw.decode('utf8').replace('\r\n','\n')
+ if s.count(a)!=count:raise ValueError((f,a[:160],s.count(a)))
+ p.write_bytes(s.replace(a,b).encode('utf8').replace(b'\n',nl))
+edit('Ai20Combat','''                    // The native form increases max HP without healing current HP.
+                    RefreshMaxHp(a,a.baseMaxHp>0?a.baseMaxHp:a.maxHp,now);''','''                    RefreshMaxHp(a,a.baseMaxHp>0?a.baseMaxHp:a.maxHp,now);
+                    // Only this accepted bot transform refills to the new form maximum.
+                    if(UsesFreeKi(a))a.hp=a.maxHp;''')
+edit('Ai20Combat','''        public int lastSkill=-1,style,comboStrike;''','''        public int lastSkill=-1,style,comboStrike;
+        [NonSerialized] public bool shieldPunch;''')
+edit('Ai20Combat','''            a.lastSkill=id;a.lastCastAt=now;a.lastDamage=0;a.critical=false;''','''            a.lastSkill=id;a.lastCastAt=now;a.lastDamage=0;a.critical=false;a.shieldPunch=false;''')
+edit('Ai20Combat','''            dealt=Receive(b,hit,now);a.lastDamage=dealt;return true;''','''            a.shieldPunch=hit>0&&b.shieldUntil>now&&ContactPunch(id);
+            dealt=Receive(b,hit,now);a.lastDamage=dealt;
+            if(a.shieldPunch)a.critical=false;
+            return true;''')
+edit('Ai20Combat','''        static int Remain(long until,long now)''','''        internal static bool ContactPunch(int id)=>id==0||id==2||id==4||id==9||id==17||id==RankedBasicId;
+        static int Remain(long until,long now)''')
+edit('LivingWorldActors','''        internal static bool TryArenaVisualBody(string id,out Char body)''','''        // For field practice and social spars, use only the existing leased
+        // projection. Never place a spark at simulated arena coordinates.
+        internal static bool TrySparContactBody(Ai20Fighter fighter,out Char body)
+        {
+            body=null;
+            if(fighter==null||map!=TileMap.mapID)return false;
+            if(fighter.id=="player"){body=Char.myCharz();return body!=null;}
+            for(int i=0;i<units.Count;i++)
+            {
+                var u=units[i];
+                if(!u.cup&&!u.departed&&ReferenceEquals(u.spar,fighter))
+                {body=u.sprite;return body!=null;}
+            }
+            return false;
+        }
+
+        internal static bool TryArenaVisualBody(string id,out Char body)''')
+edit('NroRingVfx','''            if (!ranked && !OfflineLivingDuel.OwnsVisualMatch(match)) return;''','''            if(src.shieldPunch&&src.lastSkill==id&&src.lastCastAt==clock)
+            {
+                if(ranked)
+                {
+                    if(LivingWorldActors.TryArenaVisualBody(dst.id,out var defender))
+                        ShieldContact(defender,RankedAsset(src,id)?.effectHappenOnMob??80);
+                }
+                else if(LivingWorldActors.TrySparContactBody(dst,out var defender)&&
+                    (OfflineLivingDuel.OwnsVisualMatch(match)||LivingWorldActors.TrySparContactBody(src,out _)))
+                    ShieldContact(defender,RankedAsset(src,id)?.effectHappenOnMob??80);
+                return;
+            }
+            if (!ranked && !OfflineLivingDuel.OwnsVisualMatch(match)) return;''')
+edit('NroRingVfx','''        private static bool Ready =>''','''        private struct GuardContact{internal int map,actor,asset;internal float born;internal Char defender;}
+        private static readonly GuardContact[] contacts=new GuardContact[6];
+        private static int nextContact;
+        internal static void ShieldContact(Char defender,int asset=80)
+        {
+            if(!Ready||defender==null||defender.cx<GameScr.cmx-32||defender.cx>GameScr.cmx+GameScr.gW+32||
+                defender.cy<GameScr.cmy-32||defender.cy>GameScr.cmy+GameScr.gH+32)return;
+            contacts[nextContact]=new GuardContact{defender=defender,actor=defender.charID,map=TileMap.mapID,
+                asset=asset>0?asset:80,born=Time.realtimeSinceStartup};
+            nextContact=(nextContact+1)%contacts.Length;
+            GameScr.startFlyText("Chặn",defender.cx,defender.cy-defender.ch-7,0,-1,mFont.MISS);
+        }
+
+        private static void PaintShieldContacts(mGraphics g)
+        {
+            for(int i=0;i<contacts.Length;i++)
+            {
+                var v=contacts[i];
+                if(v.defender==null)continue;
+                float age=Time.realtimeSinceStartup-v.born;
+                if(age<0||age>=.42f||v.map!=TileMap.mapID||v.actor!=v.defender.charID)
+                {contacts[i]=default;continue;}
+                int x=v.defender.cx,y=v.defender.cy-M.Max(16,v.defender.ch/2),step=(int)(age*1000f)/42;
+                if(!NativeStrikeFrame(g,v.asset,step,x,y,1,false)&&v.asset!=80)
+                    NativeStrikeFrame(g,80,step,x,y,1,false);
+            }
+        }
+
+        private static bool Ready =>''')
+edit('NroRingVfx','''            PkDuelNativeVisuals.PaintImpacts(g);''','''            PkDuelNativeVisuals.PaintImpacts(g);
+            PaintShieldContacts(g);''')
+edit('LivingWorldActors','''            Ai20Combat.Receive(f,damage,Ms(now));SyncBody(u);''','''            // A native ordinary mob melee contact reaches this branch after
+            // the real attack has been accepted (not at wind-up or across the map).
+            if(f.shieldUntil>Ms(now)&&mob!=null&&!mob.isBoss&&mob.getTemplate()?.dartType==0)
+                NroRingVfx.ShieldContact(u.sprite);
+            Ai20Combat.Receive(f,damage,Ms(now));SyncBody(u);''')
+edit('Mob','''if (p3 == 0)
+					{
+						if (cFocus != null)
+						{
+							var socialVictim=cFocus;''','''if (p3 == 0)
+					{
+						if (cFocus != null)
+						{
+                            if(dame>0&&LocalTraining.HasShield(cFocus))NroRingVfx.ShieldContact(cFocus);
+							var socialVictim=cFocus;''')
+edit('LocalWorldActors','''                    long socialHpBefore=target.cHP;
+                    target.doInjure(mob.dame, 0, false, true, bossSource: mob);''','''                    long socialHpBefore=target.cHP;
+                    if(mob.dame>0&&!mob.isBoss&&mob.getTemplate()?.dartType==0&&LocalTraining.HasShield(target))
+                        NroRingVfx.ShieldContact(target);
+                    target.doInjure(mob.dame, 0, false, true, bossSource: mob);''')
+NRO_R58_COMBAT
+
+# R59: Restore native DCTT 20, preserve Imperial Sword 22.
+python3 - <<'NRO_R59_NATIVE_TELEPORT'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(f,a,b):
+ p=g/(f+'.cs');raw=p.read_bytes();nl=b'\r\n' if b'\r\n' in raw else b'\n';s=raw.decode('utf8').replace('\r\n','\n')
+ if s.count(a)!=1:raise ValueError((f,s.count(a),a[:110]))
+ p.write_bytes(s.replace(a,b,1).encode('utf8').replace(b'\n',nl))
+p=g/'LocalTeleportSword.cs';s=p.read_text(); a=s.index('            int direction = target.x'); b=s.index('            long cost =',a)
+s=s[:a]+s[b:]; a=s.index('            teleportSwordDamage = 0;',s.index('private static bool TryCastTeleportSword')); b=s.index('            return true;',a)
+s=s[:a]+'''            // Original Service.setPos(...,1): client packet effect #173.
+            // If footing is blocked, preserve position but still resolve the cast.
+            if (NativeTeleportFooting(target.x,target.y))
+                player.setPos((short)target.x,(short)target.y,1);
+            else ServerEffect.addServerEffect(173,player.cx,player.cy,1);
+            ApplyLocalHit(target,skill,player);
+            if(target.hp>0)actors.BlindTeleport(target,Ai20Combat.TeleportBlindMs(skill.point)*.001f);
+            player.offlineTeleportCrit=true;
+'''+s[b:];p.write_text(s)
+edit('LocalTraining','''                sword.description = new[] { "Khóa một mục tiêu, chém một nhát rồi lướt ra phía sau. Có thể chí mạng." };''','''                sword.description = new[] { "Dịch chuyển tới mục tiêu, đánh và làm choáng. Đòn tiếp theo chắc chắn chí mạng." };''')
+edit('LocalTraining','''                    level.damage = TeleportSwordDamagePercent;''','''                    level.damage = 200;''')
+edit('LocalTraining','''        private static long CalculateLocalDamage(Char attacker, Skill skill, bool forcedCritical, out bool critical)''','''        internal static bool NativeTeleportFooting(int x,int y) => playing && currentMap!=null &&
+            x>=short.MinValue && x<=short.MaxValue && y>=0 && y<=short.MaxValue &&
+            TrainFooting(x,(y+12)/24);
+
+        private static long CalculateLocalDamage(Char attacker, Skill skill, bool forcedCritical, out bool critical)''')
+edit('LocalTraining','''            critical = forcedCritical || (attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0,100) < attacker.cCriticalFull);
+            return Ai20Combat.Damage(attacker.cDamFull,skill.damage,''','''            bool primed=attacker.offlineTeleportCrit;
+            attacker.offlineTeleportCrit=false;
+            critical = forcedCritical || primed || (attacker.cCriticalFull > 0 && UnityEngine.Random.Range(0,100) < attacker.cCriticalFull);
+            int percent=skill.template?.id==TeleportSwordId?UnityEngine.Random.Range(190,211):skill.damage;
+            return Ai20Combat.Damage(attacker.cDamFull,percent,''')
+edit('Char','''		private sbyte typePos;''','''        internal bool offlineTeleportCrit;
+		private sbyte typePos;''')
+edit('LocalWorldActors','''        internal void PaintSleep(mGraphics g)''','''        internal void BlindTeleport(Mob mob,float seconds)
+        {
+            if(mob==null || mob.hp<=0 || !Contains(mob))return;
+            Sleep(mob,seconds);
+            actors[mob.mobId].teleportBlindUntil=LocalTraining.Focus.Clock+seconds;
+            ServerEffect.addServerEffect(113,mob.x,mob.y,1);
+        }
+
+        internal void PaintSleep(mGraphics g)''')
+edit('LocalWorldActors','''        private sealed class Actor
+        {''','''        private sealed class Actor
+        {
+            public float teleportBlindUntil;''')
+edit('LocalWorldActors','''                if (actor.sleepUntil <= now || mob.hp <= 0 || mob.x < GameScr.cmx - 50''','''                if (actor.teleportBlindUntil>now || actor.sleepUntil <= now || mob.hp <= 0 || mob.x < GameScr.cmx - 50''')
+edit('LocalWorldActors','''                    else actor.target = attacker;
+                    SummonReinforcements(actor, sequential);''','''                    else actor.target = attacker;
+                    SummonReinforcements(actor, sequential);''') if False else None
+edit('Ai20Combat','''        [NonSerialized] public bool shieldPunch;''','''        [NonSerialized] public bool shieldPunch;
+        public bool teleportCrit;''')
+edit('Ai20Combat','''            int pct=id==20?500:s.damage;a.critical=alliedCritical||MonkeyActive(a,now)||roll%100u<(uint)M.Max(0,M.Min(100,a.crit));''','''            bool primed=a.teleportCrit;
+            a.teleportCrit=false;
+            int pct=id==20?190+(int)(roll%21u):s.damage;
+            a.critical=alliedCritical||primed||MonkeyActive(a,now)||roll%100u<(uint)M.Max(0,M.Min(100,a.crit));
+            if(id==20){a.x=b.x;a.y=b.y;}''')
+edit('Ai20Combat','''            if(a.shieldPunch)a.critical=false;
+            return true;''','''            if(a.shieldPunch)a.critical=false;
+            if(id==20){
+                if(dealt>0&&b.hp>0)b.stunUntil=M.Max(b.stunUntil,now+TeleportBlindMs(s.level));
+                a.teleportCrit=true;
+            }
+            return true;''')
+edit('Ai20Combat','''        internal static bool ContactPunch(int id)''','''        internal static int TeleportBlindMs(int level)=>(M.Max(1,M.Min(7,level))+1)*500;
+        internal static bool ContactPunch(int id)''')
+edit('Ai20Combat','''c.counter=a.empowered;foreach''','''c.counter=a.empowered;c.teleportCrit=a.teleportCrit;foreach''')
+# World visual positions are safe catalog/tile coordinates, not simulation coordinates.
+edit('LivingWorldActors','''                else f.lastDamage=0;
+                if(bossCritical''','''                else f.lastDamage=0;
+                if(id==20&&f.lastDamage>0)
+                {
+                    if(LocalTraining.NativeTeleportFooting(mob.x,mob.y))Place(u,mob.x,mob.y);
+                    ServerEffect.addServerEffect(173,ch.cx,ch.cy,1);
+                    if(mob.hp>0)LocalTraining.BlindFromLivingTeleport(mob,Ai20Combat.TeleportBlindMs(f.Skill(id)?.level??1)*.001f);
+                }
+                if(bossCritical''')
+edit('LivingWorldActors','''            result.comboStrike=live.comboStrike;''','''            result.comboStrike=live.comboStrike;result.teleportCrit=live.teleportCrit;''')
+edit('LocalTraining','''        internal static bool BindFromLiving(int actorId,Mob mob,int x,int y) =>''','''        internal static void BlindFromLivingTeleport(Mob mob,float seconds) => actors?.BlindTeleport(mob,seconds);
+        internal static bool BindFromLiving(int actorId,Mob mob,int x,int y) =>''')
+edit('OfflineLivingWorld','''public bool counter;public long formHp;''','''public bool counter,teleportCrit;public long formHp;''')
+edit('NroCupRules','''            if(sk.id==20||sk.id==22||sk.id==10)return 1120;''','''            if(sk.id==20)return CombatStepMs;
+            if(sk.id==22||sk.id==10)return 1120;''')
+edit('NroRingVfx','''            bool ranked = Here(s);
+            if(src.shieldPunch''','''            bool ranked = Here(s);
+            if(id==20)
+            {
+                Char a=null,b=null;
+                bool visible=ranked
+                    ? LivingWorldActors.TryArenaVisualBody(src.id,out a)&&LivingWorldActors.TryArenaVisualBody(dst.id,out b)
+                    : LivingWorldActors.TrySparContactBody(src,out a)&&LivingWorldActors.TrySparContactBody(dst,out b);
+                if(visible)
+                {
+                    ServerEffect.addServerEffect(173,b.cx,b.cy,1);
+                    if(src.lastDamage>0&&dst.hp>0)ServerEffect.addServerEffect(113,b.cx,b.cy,1);
+                    NroRingWorld.ImpactFx(src,b.cx,b.cy);
+                }
+                return;
+            }
+            if(src.shieldPunch''')
+edit('NroRingVfx','''private static bool Sword(int id) => id == 10 || id == 20 || id == 22;''','''private static bool Sword(int id) => id == 10 || id == 22;''')
+edit('PkSwordVisuals','''internal static bool Handles(int id) => id == 10 || id == LocalTraining.TeleportSwordId ||
+            id == LocalTraining.ImperialSwordSkillId;''','''internal static bool Handles(int id) => id == 10 || id == LocalTraining.ImperialSwordSkillId;''')
+edit('Ai20Combat','''a.empowered=c.counter;
+            a.formSkill''','''a.empowered=c.counter;a.teleportCrit=c.teleportCrit;
+            a.formSkill''')
+edit('NroRingVfx','''        private static void PaintPending(mGraphics g,''','''        private static void PaintPending(mGraphics g,''') if False else None
+edit('NroRingVfx','''            var sk = ranked?Ai20Combat.BoutSkill(a,id,true):a.Skill(id);''','''            if(id==20)return; // Orig. relocation and stun are impact effects, not a sword cast.
+            var sk = ranked?Ai20Combat.BoutSkill(a,id,true):a.Skill(id);''')
+from pathlib import Path
+edit('Ai20Combat','''        public bool teleportCrit;''','''        public bool teleportCrit;
+        public long teleportBlindUntil;''')
+edit('Ai20Combat','''                if(dealt>0&&b.hp>0)b.stunUntil=M.Max(b.stunUntil,now+TeleportBlindMs(s.level));''','''                if(dealt>0&&b.hp>0)
+                {
+                    b.teleportBlindUntil=now+TeleportBlindMs(s.level);
+                    b.stunUntil=M.Max(b.stunUntil,b.teleportBlindUntil);
+                }''')
+edit('LocalTraining','''        private static long CalculateLocalDamage(Char attacker, Skill skill, bool forcedCritical, out bool critical)''','''        internal static void RelocateNativeTeleportDuel(Char caster,Char target)
+        {
+            if(caster==null||target==null||!NativeTeleportFooting(target.cx,target.cy))return;
+            caster.currentMovePoint=null;caster.endMovePointCommand=null;
+            caster.vMovePoints?.removeAllElements();caster.cvx=caster.cvy=0;
+            caster.cx=caster.cxSend=caster.xSd=caster.cxFocus=target.cx;
+            caster.cy=caster.cySend=caster.ySd=caster.cyFocus=target.cy;
+        }
+
+        private static long CalculateLocalDamage(Char attacker, Skill skill, bool forcedCritical, out bool critical)''')
+edit('OfflineLivingDuel','''            bool ownCast=bout.Player.lastCastAt!=a,rivalCast=bout.Rival.lastCastAt!=b;''','''            bool ownCast=bout.Player.lastCastAt!=a,rivalCast=bout.Rival.lastCastAt!=b;
+            if(ownCast&&bout.Player.lastSkill==20)LocalTraining.RelocateNativeTeleportDuel(local,avatar);
+            if(rivalCast&&bout.Rival.lastSkill==20)LocalTraining.RelocateNativeTeleportDuel(avatar,local);''')
+edit('OfflineLivingDuel','''            if(!Ai20Combat.BoundByFaction(f,bout.Clock))return;''','''            if(!Ai20Combat.BoundByFaction(f,bout.Clock)&&f.teleportBlindUntil<=bout.Clock)return;''')
+edit('LivingWorldActors','''                var f=u.spar??u.native;''','''                var f=u.spar??u.native;''') if False else None
+edit('NroRingVfx','''                    NroRingWorld.ImpactFx(src,b.cx,b.cy);''','''                    if(src.lastDamage>0)GameScr.startFlyText("-"+NroCombatLabels.Dotted(src.lastDamage),
+                        b.cx,b.cy-29,0,-2,src.critical?mFont.FATAL:mFont.RED);''')
+NRO_R59_NATIVE_TELEPORT
+
+# R60: Detached ranked reservations and native Top 1 auto defense.
+python3 - <<'NRO_R60_ARENA'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(f,a,b):
+ p=g/(f+'.cs');raw=p.read_bytes();nl=b'\r\n' if b'\r\n' in raw else b'\n';s=raw.decode('utf8').replace('\r\n','\n')
+ if s.count(a)!=1:raise ValueError((f,s.count(a),a[:110]))
+ p.write_bytes(s.replace(a,b,1).encode('utf8').replace(b'\n',nl))
+edit('NroCupRules','''public bool active;
+            public string owner;''','''public bool active;
+            public int nextAutoDefenseMs;
+            public string owner;''')
+edit('NroCupRules','''        [Serializable] public sealed class Match
+        {''','''        [Serializable] public sealed class Match
+        {
+            public bool autoDefense;''')
+edit('NroCupRules','''            s.queueWait=s.playerInputs=0;s.queuedDefense=false;s.remote=new int[0];''','''            s.queueWait=s.playerInputs=0;s.queuedDefense=false;s.remote=new int[0];
+            s.nextAutoDefenseMs=0;''')
+edit('NroCupRules','''            return ReadyForArena(s,rival)?"":"Võ sĩ đang bận hoặc chưa sẵn sàng.";''','''            return ReadyForArena(s,rival)?"":"Không đọc được dữ liệu võ sĩ.";''')
+edit('NroCupRules','''            var m=s.matches[s.boutKind==2?0:1];
+            for(int i=0;i<s.remote.Length;i++){''','''            var m=s.matches[s.boutKind==2?0:1];
+            if(s.queued>=0&&s.queued!=m.a&&s.queued!=m.b)return s.queued;
+            for(int i=0;i<s.remote.Length;i++){''')
+edit('NroCupRules','''            return id==PlayerId||OfflineLivingWorld.World?.CanArenaFight(id)==true;''','''            // A ranked booking reserves an arena snapshot, not the bot's
+            // calendar/party/map. Ordinary spar rules still use CanArenaFight.
+            return id==PlayerId||OfflineLivingWorld.World?.ReadState(id)!=null;''')
+edit('NroCupRules','''            m.right=Ai20Combat.Load(s.entrants[m.b].id,elapsed);
+            if(m.left==null''','''            m.right=Ai20Combat.Load(s.entrants[m.b].id,elapsed);
+            if(m.left!=null&&m.left.id!=PlayerId&&m.left.hp<=0)m.left.hp=m.left.maxHp;
+            if(m.right!=null&&m.right.id!=PlayerId&&m.right.hp<=0)m.right.hp=m.right.maxHp;
+            if(m.left==null''')
+edit('NroCupRules','''        static void StartAi(State s)''','''        static bool StartAutoDefense(State s)
+        {
+            if(s.rank!=1||s.queued>=0||s.liveMs<s.nextAutoDefenseMs||
+                SessionMs-s.liveMs<BoutMs+ArenaEntryMs||OfflineLivingDuel.Active)return false;
+            int mine=IndexMine(s);if(mine<0||s.remote==null)return false;
+            // Existing remote queue decides between the eligible #2/#3 challengers.
+            for(int i=0;i<s.remote.Length;i++)
+            {
+                int rival=s.remote[i];
+                if(!CanChallenge(Place(s,rival),1)||!ReadyForArena(s,rival))continue;
+                var m=new Match{a=mine,b=rival,autoDefense=true,fiveSecondBell=true,
+                    seed=Mix(s.day^s.sessionNo,s.boutSerial,Hash(s.entrants[rival].id))};
+                if(!InitNative(s,m))continue;
+                s.matches[1]=m;s.boutKind=1;s.boutStartMs=s.liveMs;
+                s.nextAutoDefenseMs=s.liveMs+120000;
+                s.previousA=mine;s.previousB=rival;
+                Rotate(s,rival);
+                s.lastNotice=s.entrants[rival].name+" tranh Top 1. Bản sao của bạn lên đài.";
+                return true;
+            }
+            return false;
+        }
+
+        static void StartAi(State s)''')
+edit('NroCupRules','''            bool rankedBot=RankedBout(s)&&(!left||!human);''','''            bool rankedBot=RankedBout(s)&&Ai20Combat.UsesFreeKi(source);''')
+edit('NroCupRules','''                int sa=human?m.skillIntent:rankedCombat?Ai20Combat.DecideRankedCombo(a,b,clock,ra):
+                    Ai20Combat.DecideCombo(a,b,clock,ra);
+                if(sa>=0)WindUp(m,true,sa,clock,ra,rankedCombat&&!human);''','''                bool rankedAi=rankedCombat&&Ai20Combat.UsesFreeKi(a);
+                int sa=human?m.skillIntent:rankedAi?Ai20Combat.DecideRankedCombo(a,b,clock,ra):
+                    Ai20Combat.DecideCombo(a,b,clock,ra);
+                if(sa>=0)WindUp(m,true,sa,clock,ra,rankedAi);''')
+edit('NroCupRules','''            var m=s.matches[1];Verdict(m);if(m.winner<0){RememberResult(s,m);return;}
+            int loser=m.winner==m.a?m.b:m.a;''','''            var m=s.matches[1];Verdict(m);if(m.winner<0){
+                if(m.autoDefense)s.lastNotice="Bản sao hòa trận, giữ Top 1.";
+                RememberResult(s,m);return;
+            }
+            int loser=m.winner==m.a?m.b:m.a;
+            if(m.autoDefense)
+            {
+                if(m.winner==m.a)s.lastNotice="Bản sao thắng và giữ Top 1.";
+                else {if(s.losses<int.MaxValue)s.losses++;s.lastNotice="Bản sao thua trận tranh Top 1.";}
+            }''')
+edit('NroCupRules','''                StartAi(s);
+            }
+        }
+        static void Lose''','''                if(!StartAutoDefense(s))StartAi(s);
+            }
+        }
+        static void Lose''')
+edit('NroCupBridge','''            if(m.a>=0&&m.a!=me)three[n++]=s.entrants[m.a].id;''','''            if(m.a>=0&&(m.a!=me||m.autoDefense))three[n++]=s.entrants[m.a].id;''')
+edit('NroCupBridge','''                string.IsNullOrEmpty(id)||id==PlayerId)return false;
+            var m=s.matches[s.boutKind==2?0:1];''','''                string.IsNullOrEmpty(id))return false;
+            var m=s.matches[s.boutKind==2?0:1];
+            if(id==PlayerId&&!m.autoDefense)return false;''')
+# Replace teleporting citizen mutation with a reversible visible reservation.
+p=g/'Ai20Schedule.cs';r=p.read_text();a=r.index('                int old=ring;ring=newRing;');b=r.index('                Array.Copy(arenaIds,priorArena,3);Dirty();',a)
+r=r[:a]+'''                int old=ring;ring=newRing;
+                // Legacy saves could leave a moved citizen in an arena. Only
+                // recover that old record; newly reserved snapshots never touch
+                // a citizen's position, dungeon, route, HP or inventory.
+                for(int i=0;i<citizens.Length;i++){
+                    var c=citizens[i];
+                    if(c.goal!=(int)Ai20Goal.Arena||(c.map!=ring&&c.map!=old)||IsArenaMember(Ids[i]))continue;
+                    int dest=c.beforeArena!=52&&c.beforeArena!=129&&Admit(c,c.beforeArena)?c.beforeArena:FreeNonArena(c);
+                    c.entryMap=c.map;c.map=dest;c.destination=-2;c.beforeArena=-1;
+                    c.goal=(int)Ai20Goal.Rest;
+                }
+'''+r[b:];p.write_text(r)
+edit('Ai20Schedule','''return c!=null&&c.map==map&&
+                (c.dungeonId''','''return c!=null&&c.map==map&&!IsArenaMember(id)&&
+                (c.dungeonId''')
+edit('Ai20Parties','''                    if(sparTicks[j]<=0){sparTicks[j]=t;continue;}''','''                    if(IsArenaMember(r.a)||IsArenaMember(r.b)){sparTicks[j]=t;continue;}
+                    if(sparTicks[j]<=0){sparTicks[j]=t;continue;}''')
+edit('LivingWorldActors','''                if(p!=null&&c!=null&&c.hp>0&&c.map==stage&&c.partyRoute==route&&route>0)partyView[partyCount++]=p;''','''                if(p!=null&&c!=null&&c.hp>0&&c.map==stage&&c.partyRoute==route&&route>0&&!w.IsArenaMember(id))partyView[partyCount++]=p;''')
+edit('LivingWorldActors','''                if(u==null&&units.Count<VisibleLimit){var p=OfflineLivingWorld.ProfileFor(id);''','''                if(u==null&&units.Count<VisibleLimit){var p=id=="player"?ArenaDefenseProfile():OfflineLivingWorld.ProfileFor(id);''')
+edit('LivingWorldActors','''        private static void ProjectCup(float now)''','''        private static OfflineLivingWorld.Profile ArenaDefenseProfile()
+        {
+            var p=Char.myCharz();if(p==null)return null;
+            return new OfflineLivingWorld.Profile("player",p.cName+" · Bản sao","Thủ đài","Đang thi đấu",
+                "Bản sao",Array.Empty<string>(),p.cPower,false,true,0,-20030,p.cgender,TileMap.mapID,p.body,p.leg)
+                {HeadPart=p.head};
+        }
+
+        private static void ProjectCup(float now)''')
+edit('LivingWorldActors','''            if(id=="player"){body=Char.myCharz();return body!=null;}
+            for(int i=0;i<units.Count;i++)''','''            for(int i=0;i<units.Count;i++)''')
+edit('LivingWorldActors','''                if(u.cup&&!u.departed&&u.profile.Id==id){body=u.sprite;return body!=null;}
+            }
+            return false;
+        }
+        internal static bool TryVisualFeet''','''                if(u.cup&&!u.departed&&u.profile.Id==id){body=u.sprite;return body!=null;}
+            }
+            if(id=="player"){body=Char.myCharz();return body!=null;}
+            return false;
+        }
+        internal static bool TryVisualFeet''')
+edit('NroCupRules','''            if(s.active || s.boutKind==2)''','''            if(s.active || s.boutKind==2 || s.boutKind==1&&s.matches[1].autoDefense)''')
+edit('NroCupReferee','''Top 15 chỉ đấu cao hơn 1–2 hạng; ngoài Top 15 tối đa 3 hạng. Hạng 1 thủ đài. Không giới hạn số trận thua.''','''Top 15 chỉ đấu cao hơn 1–2 hạng; ngoài Top 15 tối đa 3 hạng. Khi AI tranh Top 1, bản sao dùng chỉ số hiện tại của bạn để thủ đài. Không giới hạn số trận thua.''')
+edit('NroRingWorld','''            if(f.dodgeAt!=dodgeAt){dodgeAt=f.dodgeAt;Spot(p,x,y);}
+            // Human impacts''','''            if(f.dodgeAt!=dodgeAt){dodgeAt=f.dodgeAt;Spot(p,x,y);}
+            if(f.lastSkill==20&&f.lastCastAt!=castAt){castAt=f.lastCastAt;ClearPath(p);Spot(p,x,y);}
+            // Human impacts''')
+NRO_R60_ARENA
+
+# R61: Ten-second energy shield in ranked bouts only.
+python3 - <<'NRO_R61_SHIELD'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def e(f,a,b):
+ p=g/(f+'.cs');raw=p.read_bytes();nl=b'\r\n' if b'\r\n' in raw else b'\n';s=raw.decode().replace('\r\n','\n');assert s.count(a)==1,(f,a,s.count(a));p.write_bytes(s.replace(a,b).encode().replace(b'\n',nl))
+e('Ai20Combat','Cast(a,b,id,now,roll,false,false,out dealt)','Cast(a,b,id,now,roll,false,false,false,out dealt)')
+e('Ai20Combat','Cast(a,b,id,now,roll,true,false,out dealt)','Cast(a,b,id,now,roll,true,false,false,out dealt)')
+e('Ai20Combat','bool alliedCritical,bool rankedBot,out long dealt)','bool alliedCritical,bool rankedBot,bool rankedMatch,out long dealt)')
+e('Ai20Combat','if(id==19){a.shieldUntil=now+1000L*M.Max(1,s.damage);return true;}','if(id==19){a.shieldUntil=now+(rankedMatch?RankedShieldMs:1000L*M.Max(1,s.damage));return true;}')
+e('Ai20RankedStrike','''            Cast(a,b,id,now,roll,false,true,out dealt);''','''            Cast(a,b,id,now,roll,false,true,true,out dealt);
+        internal const int RankedShieldMs=10000;
+        internal static void CapRankedShield(Ai20Fighter fighter,long clock)
+        {
+            if(fighter!=null&&fighter.shieldUntil>clock+RankedShieldMs)
+                fighter.shieldUntil=clock+RankedShieldMs;
+        }
+        internal static bool TryCastRankedPlayer(Ai20Fighter a,Ai20Fighter b,int id,long now,uint roll,out long dealt)=>
+            Cast(a,b,id,now,roll,false,false,true,out dealt);''')
+e('NroCupRules','''            m.combatAt=elapsed;
+            int mid=''', '''            Ai20Combat.CapRankedShield(m.left,elapsed);
+            Ai20Combat.CapRankedShield(m.right,elapsed);
+            m.combatAt=elapsed;
+            int mid=''')
+e('NroCupRules','''            bool rankedBot=RankedBout(s)&&Ai20Combat.UsesFreeKi(source);
+            bool applied=rankedBot?Ai20Combat.TryCastRanked(source,target,skill,clock,entropy,out _):
+                Ai20Combat.TryCast(source,target,skill,clock,entropy,out _);''','''            bool applied=RankedBout(s)
+                ? (Ai20Combat.UsesFreeKi(source)
+                    ? Ai20Combat.TryCastRanked(source,target,skill,clock,entropy,out _)
+                    : Ai20Combat.TryCastRankedPlayer(source,target,skill,clock,entropy,out _))
+                : Ai20Combat.TryCast(source,target,skill,clock,entropy,out _);''')
+e('NroCupRules','''            if(s!=null&&s.running&&clock<RankedWarmupMs(m))return;''','''            // Also constrain inherited/pre-update shields in existing ranked saves.
+            if(RankedBout(s)){
+                Ai20Combat.CapRankedShield(a,clock);
+                Ai20Combat.CapRankedShield(b,clock);
+            }
+            if(s!=null&&s.running&&clock<RankedWarmupMs(m))return;''')
+NRO_R61_SHIELD
+
+# R62: Offline party tab, dungeon party persistence and one AI action row.
+python3 - <<'NRO_R62_PARTY'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def e(f,a,b):
+ p=g/(f+'.cs');raw=p.read_bytes();nl=b'\r\n' if b'\r\n' in raw else b'\n';s=raw.decode().replace('\r\n','\n');assert s.count(a)==1,(f,a[:110],s.count(a));p.write_bytes(s.replace(a,b).encode().replace(b'\n',nl))
+e('OfflineDungeons','''        internal int ActiveId => current?.id ?? 0;''','''        internal int ActiveId => current?.id ?? 0;
+        internal int PartyRunSerial { get; private set; }''')
+e('OfflineDungeons','''            current = dungeon;
+            // A restored partial route''','''            current = dungeon;
+            PartyRunSerial=PartyRunSerial==int.MaxValue?1:PartyRunSerial+1;
+            // A restored partial route''')
+e('LocalTraining','''        internal static int DungeonId => dungeons?.ActiveId ?? 0;''','''        internal static int DungeonId => dungeons?.ActiveId ?? 0;
+        internal static int DungeonPartyRunSerial => dungeons?.PartyRunSerial ?? 0;
+        internal static bool IsDungeonPartyStage(int map) => InDungeon&&WorldReady&&
+            !Char.ischangingMap&&TileMap.mapID==map&&dungeons.AllowsTravel(map);''')
+e('OfflineAiSocial','''        internal static bool IsPlayerDungeonParty(string id)=>GroupLeader(id)=="player" && B.Get(Index(id)).partyMode==2;''','''        internal static bool IsPlayerDungeonParty(string id)=>IsPlayerParty(id);
+        internal const int MaxPlayerParty=3;
+        internal static int ReadPlayerParty(string[] idsOut)
+        {
+            int n=0;
+            for(int i=0;i<ids.Length&&n<MaxPlayerParty-1;i++)
+            {
+                string id=ids[i];
+                if(id=="player"||!IsPlayerParty(id))continue;
+                if(idsOut!=null&&n<idsOut.Length)idsOut[n]=id;
+                n++;
+            }
+            if(idsOut!=null)for(int i=n;i<idsOut.Length;i++)idsOut[i]=null;
+            return n;
+        }
+        internal static bool CanAddPlayerPartyMember(string id)
+        {
+            if(IsPlayerParty(id))return true;
+            return ReadPlayerParty(null)<MaxPlayerParty-1;
+        }''')
+e('OfflineAiSocial','''                int others=0;for(int j=0;j<Human;j++)if(j!=a&&(w.LegacyAlly(j)||b.Get(j).leader==Human))others++;
+                if(others>=2||!b.Join(a,Human,mode,now))''','''                if(!CanAddPlayerPartyMember(id)||!b.Join(a,Human,mode,now))''')
+e('OfflineLivingWorld','''                if(!TryIndex(id,out int i) || !rivals.SetAlly(i,citizens[i].friend,enabled))return false;''','''                if(!TryIndex(id,out int i) || enabled&&!OfflineAiSocial.CanAddPlayerPartyMember(id) ||
+                    !rivals.SetAlly(i,citizens[i].friend,enabled))return false;''')
+e('Ai20Schedule','''                SparTick(t); if(t>=nextReserve){nextReserve=t+.35;SyncArena();RecoverParty();}''','''                SparTick(t); if(t>=nextReserve){nextReserve=t+.35;SyncArena();RecoverParty();}
+                if(LocalTraining.InDungeon)SyncPlayerParty(TileMap.mapID,LocalTraining.DungeonId);''')
+e('Ai20Schedule','''            internal bool IsVisibleEligible(string id,int map){var c=ReadState(id);return c!=null&&c.map==map&&!IsArenaMember(id)&&
+                (c.dungeonId==0 || OfflineAiSocial.IsDungeonParty(id)&&OfflineAiSocial.GroupLeader(id)=="player"&&LocalTraining.InDungeon&&LocalTraining.DungeonId==c.dungeonId);}''','''            internal bool IsVisibleEligible(string id,int map){
+                var c=ReadState(id);
+                if(c==null||c.map!=map)return false;
+                if(LocalTraining.IsDungeonPartyStage(map)&&c.partyRoute==LocalTraining.DungeonId&&OfflineAiSocial.IsPlayerParty(id))return true;
+                return !IsArenaMember(id)&&c.dungeonId==0;
+            }''')
+e('Ai20Schedule','''Ai20Combat.Store(c,f,nowMs,data.clock);coldFrames[c.index]=null;if(c.hp<=0&&c.reviveAt==0){c.reviveAt=data.clock+15*Second;account.AiCompanionDefeated(c,data.clock);}dirty=true;}''','''Ai20Combat.Store(c,f,nowMs,data.clock);coldFrames[c.index]=null;
+                if(c.hp<=0&&c.reviveAt==0){
+                    c.reviveAt=data.clock+15*Second;account.AiCompanionDefeated(c,data.clock);
+                    if(c.partyRoute==LocalTraining.DungeonId&&LocalTraining.IsDungeonPartyStage(c.map)&&OfflineAiSocial.IsPlayerParty(id))
+                        ArmPartyRevive(c,UnityEngine.Time.realtimeSinceStartupAsDouble,LocalTraining.DungeonPartyRunSerial);
+                }
+                dirty=true;}''')
+p=g/'Ai20Parties.cs';s=p.read_text();a=s.index('            internal void SyncPlayerParty(');b=s.index('            internal void NotePlayerPartyContribution',a)
+s=s[:a]+'''            private readonly string[] playerPartyIds=new string[OfflineAiSocial.MaxPlayerParty-1];
+            private readonly double[] partyReviveAt=new double[20];
+            private readonly int[] partyReviveRun=new int[20];
+            private readonly int[] partyVisitRun=new int[20];
+            private void ArmPartyRevive(CitizenSave c,double now,int run)
+            {
+                if(partyReviveRun[c.index]==run&&partyReviveAt[c.index]>0)return;
+                partyReviveRun[c.index]=run;partyReviveAt[c.index]=now+15d;
+            }
+            internal double PartyReviveRemaining(string id)
+            {
+                var c=ReadState(id);
+                if(c==null||c.hp>0||partyReviveRun[c.index]!=LocalTraining.DungeonPartyRunSerial)return 0;
+                return M.Max(0,partyReviveAt[c.index]-UnityEngine.Time.realtimeSinceStartupAsDouble);
+            }
+            internal void SyncPlayerParty(int map,int route)
+            {
+                if(route<=0||!IsMap(map)||!LocalTraining.IsDungeonPartyStage(map))return;
+                int run=LocalTraining.DungeonPartyRunSerial;if(run<=0)return;
+                double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
+                int count=OfflineAiSocial.ReadPlayerParty(playerPartyIds);
+                for(int i=0;i<citizens.Length;i++){
+                    var c=citizens[i];
+                    if(c.partyRoute>0&&(c.partyRoute!=route||Array.IndexOf(playerPartyIds,Ids[i])<0))ReleasePlayerParty(c);
+                }
+                for(int i=0;i<count;i++){
+                    var c=ReadState(playerPartyIds[i]);if(c==null)continue;
+                    if(c.partyRoute==0){
+                        c.partyBefore=c.map;c.dungeonContribution=0;c.partyRoute=route;Dirty();
+                    }
+                    partyVisitRun[c.index]=run;
+                    if(c.map!=map){c.entryMap=c.map;c.map=map;c.destination=-2;c.goal=(int)Ai20Goal.Party;Dirty();}
+                    if(c.hp>0){partyReviveRun[c.index]=0;partyReviveAt[c.index]=0;continue;}
+                    ArmPartyRevive(c,now,run);
+                    if(now<partyReviveAt[c.index])continue;
+                    // Heal the single persisted member only after the monotonic
+                    // deadline of this active run. Projection supplies the sprite.
+                    Maxima(c,out var hp,out var ki,out _,out _,out _);
+                    c.hp=hp;c.ki=ki;c.reviveAt=0;c.stunMs=0;c.immunityMs=0;c.shieldMs=0;
+                    c.formMs=c.formHpPercent=0;c.formSkill=-1;c.formHp=0;
+                    partyReviveRun[c.index]=0;partyReviveAt[c.index]=0;
+                    coldFrames[c.index]=null;Dirty();
+                }
+            }
+            private void ReleasePlayerParty(CitizenSave c)
+            {
+                partyReviveRun[c.index]=partyVisitRun[c.index]=0;partyReviveAt[c.index]=0;
+                c.partyRoute=0;c.dungeonContribution=0;c.entryMap=c.map;
+                c.map=Admit(c,c.partyBefore)?c.partyBefore:FreeNonArena(c);
+                c.destination=-2;c.nextGoalAt=0;c.partyBefore=-1;Dirty();
+            }
+            void RecoverParty()
+            {
+                if(LocalTraining.InDungeon)return;
+                for(int i=0;i<citizens.Length;i++)if(citizens[i].partyRoute>0)ReleasePlayerParty(citizens[i]);
+            }
+'''+s[b:]; p.write_text(s)
+e('LivingWorldActors','''if(p!=null&&c!=null&&c.hp>0&&c.map==stage&&c.partyRoute==route&&route>0&&!w.IsArenaMember(id))partyView[partyCount++]=p;''','''if(p!=null&&c!=null&&c.hp>0&&c.map==stage&&c.partyRoute==route&&route>0&&partyCount<OfflineAiSocial.MaxPlayerParty-1)partyView[partyCount++]=p;''')
+e('LivingWorldActors','''if(!u.cup&&roster!=null&&IsWanted(u.profile.Id,roster)&&''','''if(!u.cup&&!u.departed&&roster!=null&&IsWanted(u.profile.Id,roster)&&''')
+# Existing native panel slots, drawing and input are reused; stock clan functions
+# are entered only outside this explicit offline tab.
+e('Panel','''            if (LocalTraining.IsPlaying) tabName[0] = mainTabName = mResources.mainTab2;''','''            if (LocalTraining.IsPlaying)
+            {
+                if(offlinePartyTabs==null){
+                    offlinePartyTabs=(string[][])mResources.mainTab2.Clone();
+                    offlinePartyTabs[3]=new[]{"Nhóm"};
+                }
+                tabName[0]=mainTabName=offlinePartyTabs;
+            }
+            else if(ReferenceEquals(mainTabName,offlinePartyTabs))tabName[0]=mainTabName=mResources.mainTab2;''')
+e('Panel','''            updateKeyScrollView();
+            updateKeyClansOption();''','''            updateKeyScrollView();
+            if(!LocalTraining.IsPlaying)updateKeyClansOption();''')
+e('Panel','''if (type != 0 || currentTabIndex != 3 || mainTabName.Length != 5 || selected == -1)''','''if (LocalTraining.IsPlaying || type != 0 || currentTabIndex != 3 || mainTabName.Length != 5 || selected == -1)''')
+e('Panel','''        public void setTabClans()
+        {''','''        private static string[][] offlinePartyTabs;
+        private readonly string[] offlinePartyIds=new string[OfflineAiSocial.MaxPlayerParty-1];
+        private readonly string[] offlinePartyNames=new string[OfflineAiSocial.MaxPlayerParty-1];
+        private float offlinePartyFreshAt;
+        private int offlinePartySize;
+        private void ReadOfflineParty(bool force=false)
+        {
+            if(!force&&UnityEngine.Time.unscaledTime<offlinePartyFreshAt)return;
+            offlinePartyFreshAt=UnityEngine.Time.unscaledTime+.4f;
+            offlinePartySize=OfflineAiSocial.ReadPlayerParty(offlinePartyIds);
+            for(int i=0;i<offlinePartyNames.Length;i++)
+                offlinePartyNames[i]=offlinePartyIds[i]==null?null:OfflineLivingWorld.ProfileFor(offlinePartyIds[i])?.Name;
+        }
+        private void PaintOfflineParty(mGraphics g)
+        {
+            ReadOfflineParty();
+            g.setClip(xScroll,yScroll,wScroll,hScroll);
+            g.translate(0,-cmy);
+            for(int i=0;i<OfflineAiSocial.MaxPlayerParty;i++)
+            {
+                int y=yScroll+i*ITEM_HEIGHT;
+                g.setColor(i==selected?16383818:15196114);
+                g.fillRect(xScroll,y,wScroll-1,ITEM_HEIGHT-1);
+                string name=i==0?Char.myCharz()?.cName:i<=offlinePartySize?offlinePartyNames[i-1]:"Chỗ trống";
+                mFont.tahoma_7b_dark.drawString(g,name??"",xScroll+5,y+2,0);
+                string info=i==0?"Trưởng nhóm · Bạn":i>offlinePartySize?"Bấm bot để mời":"Bấm để quản lý";
+                if(i>0&&i<=offlinePartySize&&LocalTraining.InDungeon){
+                    double left=OfflineLivingWorld.World?.PartyReviveRemaining(offlinePartyIds[i-1])??0;
+                    info=left>0?"Hồi sinh sau "+global::System.Math.Ceiling(left)+"s":"Đi cùng trong phó bản";
+                }
+                mFont.tahoma_7_blue.drawString(g,info,xScroll+5,y+14,0);
+            }
+            paintScrollArrow(g);
+        }
+        private void DoOfflineParty()
+        {
+            int row=selected;
+            ReadOfflineParty(true);
+            if(row<=0||row>offlinePartySize)return;
+            string id=offlinePartyIds[row-1],name=offlinePartyNames[row-1];
+            if(id==null)return;
+            OfflineEconomy.Confirm("Mời "+name+" rời nhóm?",()=>{
+                OfflineAiSocial.TryAction(id,"leave",out string status);
+                OfflineEconomy.Message(status);ReadOfflineParty(true);
+            });
+        }
+        public void setTabClans()
+        {
+            if(LocalTraining.IsPlaying){
+                ReadOfflineParty(true);
+                ITEM_HEIGHT=26;currentListLength=OfflineAiSocial.MaxPlayerParty;
+                cmy=cmtoY=cmx=cmtoX=0;cmyLim=global::System.Math.Max(0,currentListLength*ITEM_HEIGHT-hScroll);
+                selected=GameCanvas.isTouch?-1:0;cSelected=-1;return;
+            }''')
+e('Panel','''        private void paintClans(mGraphics g)
+        {''','''        private void paintClans(mGraphics g)
+        {
+            if(LocalTraining.IsPlaying){PaintOfflineParty(g);return;}''')
+e('Panel','''        private void paintClanInfo(mGraphics g)
+        {''','''        private void paintClanInfo(mGraphics g)
+        {
+            if(LocalTraining.IsPlaying){
+                ReadOfflineParty();
+                SmallImage.drawSmallImage(g,Char.myCharz().avatarz(),25,50,0,33);
+                mFont.tahoma_7b_white.drawString(g,"Nhóm "+(offlinePartySize+1)+"/"+OfflineAiSocial.MaxPlayerParty,61,13,0);
+                mFont.tahoma_7_yellow.drawString(g,"Vào phó bản cùng nhau",61,28,0);
+                return;
+            }''')
+e('Panel','''        private void doFireClanOption()
+        {''','''        private void doFireClanOption()
+        {
+            if(LocalTraining.IsPlaying){DoOfflineParty();return;}''')
+from pathlib import Path
+e('Ai20Parties','''if(c.partyRoute>0&&(c.partyRoute!=route||Array.IndexOf(playerPartyIds,Ids[i])<0))ReleasePlayerParty(c);''','''if(c.partyRoute>0&&(c.partyRoute!=route||partyVisitRun[i]!=run||
+                        Array.IndexOf(playerPartyIds,Ids[i])<0))ReleasePlayerParty(c);''')
+e('Ai20Parties','''                    coldFrames[c.index]=null;Dirty();''','''                    coldFrames[c.index]=null;Dirty();LivingWorldActors.RefreshDungeonParty();''')
+e('LivingWorldActors','''        private static void ReadParty()''','''        internal static void RefreshDungeonParty() => rosterAt=0f;
+        private static void ReadParty()''')
+e('LivingWorldActors','''            if(!unit.cup&&unit.spar==null&&unit.native!=null)
+                OfflineLivingWorld.World?.StoreActor(unit.profile.Id,unit.native,Ms(LocalTraining.Focus.Clock));''','''            if(!unit.cup&&unit.spar==null&&unit.native!=null)
+            {
+                var world=OfflineLivingWorld.World;
+                var saved=world?.ReadState(unit.profile.Id);
+                if(!(unit.native.hp<=0&&saved!=null&&saved.hp>0&&saved.partyRoute>0))
+                    world?.StoreActor(unit.profile.Id,unit.native,Ms(LocalTraining.Focus.Clock));
+            }''')
+p=g/'OfflineAiInteraction.cs';s=p.read_text();a=s.index('            if(!extra)',s.index('internal static void Show'));b=s.index('            OpenNative(options,target);',a)
+s=s[:a]+'''            // The native Menu is a single horizontal strip; on narrow layouts
+            // its existing swipe/selection support reveals whatever is clipped.
+            Add(options,"Nhắn tin",()=>OfflineAiChatUi.OpenPrivate(target));
+            Add(options,p.Friend?"Đã kết bạn":"Kết bạn",()=>Request(target,"friend","kết bạn"));
+            bool grouped=OfflineAiSocial.IsPlayerParty(p.Id);
+            Add(options,grouped?"Rời nhóm":"Mời vào nhóm",()=>Request(target,grouped?"leave":"party",grouped?"rời nhóm":"mời vào nhóm"));
+            Add(options,"Mời đi phó bản",()=>Request(target,"dungeon","mời đi phó bản"));
+            Add(options,"Thách đấu",()=>Request(target,"duel","thách đấu"));
+'''+s[b:];p.write_text(s)
+e('Panel','''            if (type != 0 || mainTabName.Length != 5 || currentTabIndex != 3)''','''            if (LocalTraining.IsPlaying || type != 0 || mainTabName.Length != 5 || currentTabIndex != 3)''')
+from pathlib import Path
+e('LivingWorldActors','''            if(ArenaMap(activeMap)){
+                ProjectCup(now);''','''            if(!LocalTraining.InDungeon&&ArenaMap(activeMap)){
+                ProjectCup(now);''')
+e('NroCupBridge','''static bool Venue(State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;''','''static bool Venue(State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!LocalTraining.InDungeon&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;''')
+e('NroCupBridge','''static bool InArenaMenu()=>!OfflineLivingDuel.Active&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&ArenaMap(TileMap.mapID);''','''static bool InArenaMenu()=>!OfflineLivingDuel.Active&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!LocalTraining.InDungeon&&!Char.ischangingMap&&ArenaMap(TileMap.mapID);''')
+e('NroRingWorld','''static bool Here(NroCup.State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;''','''static bool Here(NroCup.State s)=>s!=null&&LocalTraining.IsPlaying&&LocalTraining.WorldReady&&!LocalTraining.InDungeon&&!Char.ischangingMap&&TileMap.mapID==s.arenaMap;''')
+e('NroRingVfx','''state != null && state.running && state.arenaMap == TileMap.mapID;''','''state != null && state.running && !LocalTraining.InDungeon && state.arenaMap == TileMap.mapID;''')
+NRO_R62_PARTY
