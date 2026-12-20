@@ -36479,3 +36479,207 @@ for f,data in ((p,code),(p.with_suffix('.cs.meta'),b'fileFormatVersion: 2\nguid:
     if f.exists() and f.read_bytes()!=data:raise ValueError(str(f))
     if not f.exists():f.write_bytes(data)
 NRO_R53_NONSWORD
+
+# R55: HUD gate shortcuts and actor-specific interaction guards.
+python3 - <<'NRO_R55_PORTAL_SOCIAL'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def get(name):
+ p=g/(name+'.cs'); b=p.read_bytes()
+ return p,b,b.decode('utf-8-sig').replace('\r\n','\n')
+def emit(p,b,s):
+ n='\r\n' if b'\r\n' in b else '\n'
+ p.write_bytes((b'\xef\xbb\xbf' if b.startswith(b'\xef\xbb\xbf') else b'')+s.replace('\n',n).encode('utf8'))
+def one(s,a,b):
+ if s.count(a)!=1:raise ValueError((a[:140],s.count(a)))
+ return s.replace(a,b,1)
+p,b,s=get('LocalTraining')
+s=one(s,'internal static bool FollowWaypoint(Waypoint waypoint)\n        {','''internal static bool FollowWaypoint(Waypoint waypoint) => FollowWaypoint(waypoint,false);
+        // The HUD shortcuts resolve the same *catalog* exit as a native waypoint,
+        // but queue its real destination without moving or faking proximity first.
+        internal static bool TakeHudPortal(Waypoint waypoint) => waypoint!=null &&
+            pendingMap==null && currentMap!=null && currentMap.id==TileMap.mapID &&
+            currentMap.portals!=null && FollowWaypoint(waypoint,true);
+        private static bool FollowWaypoint(Waypoint waypoint,bool immediate)
+        {''')
+s=one(s,'''            if (portal.Contains(player.cx, player.cy, 16))''','''            if (immediate)
+                return QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
+            if (portal.Contains(player.cx, player.cy, 16))''')
+a=s.index('            if (player==null || player.cHP<=0',s.index('internal static void OpenRosterAi('))
+e=s.index('            if (!LivingWorldActors.TryRosterContact',a)
+s=s[:a]+'''            string reason=AiInteractionBlock(player,true);
+            if(reason!=null){OfflineEconomy.Message(reason);return;}
+'''+s[e:]
+s=one(s,'        private static bool TryRosterLanding(','''        // A safe-save check includes unrelated actors and visual objects. It is not
+        // a test of whether the player is in a fight. Keep save protection separate.
+        internal static string AiInteractionBlock(Char player,bool blink)
+        {
+            if(!IsPlaying || !WorldReady || Char.ischangingMap || Flying || player==null || player.isTeleport)
+                return "Hãy chờ chuyển map xong.";
+            if(player.cHP<=0 || player.isDie || player.statusMe==14 || WaitingForRevive)
+                return "Hãy hồi sinh trước khi tương tác.";
+            if(NroRingWorld.Captures || actors?.Practicing==true)
+                return "Hãy kết thúc trận đấu trước khi tương tác.";
+            if(ImperialCasting || TeleportSwordCasting || runtimeSkill!=null || swordTarget!=null ||
+                player.isPaintNewSkill || player.dart?.isActive==true ||
+                (player.skillPaint!=null && player.mobFocus!=null && player.mobFocus.hp>0 &&
+                 (player.statusMe==Char.A_ATTK || player.statusMe==Char.SKILL_STAND || player.statusMe==Char.SKILL_FALL)) || IsDodging(player))
+                return "Hãy chờ động tác hiện tại kết thúc.";
+            if(player.isFreez || player.sleepEff || player.stone || player.isMabuHold || player.isMafuba || player.isLockMove)
+                return "Nhân vật đang bị khóa hành động.";
+            if(actors!=null && actors.IsFightingHero(player))
+                return "Đang giao chiến. Hãy kết thúc trận rồi thử lại.";
+            if(blink && (player.isFlyUp || player.isStartMount || player.isEndMount ||
+                !TileMap.tileTypeAt(player.cx,player.cy+2,2)))
+                return "Hãy đáp xuống đất trước khi dịch chuyển đến người chơi.";
+            return null;
+        }
+
+        private static bool TryRosterLanding(''')
+emit(p,b,s)
+p,b,s=get('LocalWorldActors')
+s=one(s,'        internal bool HasSaveOverlayThreat =>', '''        internal bool IsFightingHero(Char hero)
+        {
+            if(hero==null)return false;
+            float now=LocalTraining.Focus.Clock;
+            for(int i=0;i<actors.Count;i++)
+            {
+                var a=actors[i];
+                var m=a.mob;
+                if(m==null || m.hp<=0 || m.isDie || !ReferenceEquals(a.target,hero))continue;
+                if(a.engaged || a.warningUntil>now || m.isBusyAttackSomeOne)return true;
+                // A real regular attack on this player advances the per-mob clock.
+                // A stale target, someone else's fight or simple proximity isn't combat.
+                if(a.damage>0 && a.nextAttack>now && Mathf.Abs(m.x-hero.cx)<=72 &&
+                    Mathf.Abs(m.y-hero.cy)<=64)return true;
+            }
+            return false;
+        }
+
+        internal bool HasSaveOverlayThreat =>''')
+emit(p,b,s)
+p,b,s=get('OfflineAiInteraction')
+s=one(s,'''            if(!LocalTraining.CanOpenSaveOverlay())
+            {OfflineEconomy.Message("Trong lúc giao chiến chỉ có thể xem hồ sơ và trang bị.");return false;}''','''            string reason=LocalTraining.AiInteractionBlock(Char.myCharz(),false);
+            if(reason!=null){OfflineEconomy.Message(reason);return false;}''')
+emit(p,b,s)
+p,b,s=get('Mod/XMAP/ManualXmap')
+a=s.index('        private static Char offlinePortalWalker;');e=s.index('        private static bool FollowOfflineDirection(',a)
+s=s[:a]+s[e:]
+a=s.index('            CancelOwnedPortalWalk(player);');e=s.index('\n        }',a)
+s=s[:a]+'''            return best!=null && LocalTraining.TakeHudPortal(best);'''+s[e:]
+emit(p,b,s)
+
+# Keep revalidation under paid duels, but use the same personal-state criterion
+# all the way to the existing confirmation and escrow; never bypass those steps.
+p,b,s=get('OfflineLivingWorld')
+s=one(s,'if(profile==null||!Present(id)||!LocalTraining.CanOpenSaveOverlay()){','if(profile==null||!Present(id)||LocalTraining.AiInteractionBlock(Char.myCharz(),false)!=null){')
+emit(p,b,s)
+p,b,s=get('OfflineLivingDuel')
+s=one(s,'!LocalTraining.WorldReady||Char.ischangingMap||NroPortableSaveMenu.BlocksGameplay||!LocalTraining.CanOpenSaveOverlay())return false;',"""!LocalTraining.WorldReady||Char.ischangingMap||NroPortableSaveMenu.BlocksGameplay)return false;
+            if(wager){
+                string block=LocalTraining.AiInteractionBlock(Char.myCharz(),false);
+                if(block!=null){message=block;return false;}
+            }else if(!LocalTraining.CanOpenSaveOverlay())return false;""")
+emit(p,b,s)
+NRO_R55_PORTAL_SOCIAL
+
+# R56: One-green-gem AI challenge, keep escrowed legacy terms.
+python3 - <<'NRO_R56_WAGER'
+from pathlib import Path
+p=Path('Assets/Scripts/Assembly-CSharp/Game1/OfflineWager.cs')
+s=p.read_text()
+for a,b in [
+('WagerStake=10, WagerPrize=18','WagerStake=1, WagerPrize=1'),
+('r.version==1','(r.version==1||r.version==2)'),
+('"Mỗi bên cần ít nhất 10 Ngọc Xanh."','"Mỗi bên cần ít nhất "+WagerStake+" Ngọc Xanh."'),
+('new WagerReceipt{version=1,token=','new WagerReceipt{version=2,token='),
+('            int p=outcome==WagerResult.Win?WagerPrize:outcome==WagerResult.Refund?WagerStake:0;\n            int b=outcome==WagerResult.Loss?WagerPrize:outcome==WagerResult.Refund?WagerStake:0;','''            // Receipts already debited under the old schedule settle at the old rate.
+            int stake=current.version==1?10:WagerStake;
+            int prize=current.version==1?18:WagerPrize;
+            int p=outcome==WagerResult.Win?prize:outcome==WagerResult.Refund?stake:0;
+            int b=outcome==WagerResult.Loss?prize:outcome==WagerResult.Refund?stake:0;''')]:
+ assert s.count(a)==1,a
+ s=s.replace(a,b)
+p.write_text(s)
+NRO_R56_WAGER
+
+# R57: Reset only the player's ranked placement from the NPC.
+python3 - <<'NRO_R57_RANK'
+from pathlib import Path
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(f,a,b):
+ p=g/f; raw=p.read_bytes(); nl=b'\r\n' if b'\r\n' in raw else b'\n'; s=raw.decode('utf-8').replace('\r\n','\n')
+ assert s.count(a)==1,(f,a)
+ p.write_bytes(s.replace(a,b).replace('\n',nl.decode()).encode('utf-8'))
+edit('NroCupRules.cs','        static bool BeginPlayer(','''        // Do not regenerate the ladder or the season: slide only the human down.
+        internal static bool TryResetPlacement(State s,DateTime utc,out bool changed,out string message)
+        {
+            changed=false;
+            message="Chưa thể đặt lại hạng.";
+            if(!ClockAllowed(s,utc))return false;
+            if(s.active || s.boutKind==2)
+            {
+                message="Hãy kết thúc lượt đấu của bạn trước.";
+                return false;
+            }
+            int me=IndexMine(s),at=me<0||s.ladder==null?-1:Array.IndexOf(s.ladder,me);
+            if(at<0)return false;
+            int last=s.ladder.Length-1;
+            changed=at!=last;
+            if(changed)
+            {
+                Array.Copy(s.ladder,at+1,s.ladder,at,last-at);
+                s.ladder[last]=me;
+                Rank(s);
+            }
+            if(s.queued>=0)
+            {
+                // Only the human's challenge is pending; bot fights continue.
+                if(!Withdraw(s,utc))return false;
+                changed=true;
+                message="Đã về hạng #"+s.rank+" và hủy lượt chờ của bạn.";
+            }
+            else message=(changed?"Đã về hạng #":"Bạn đã ở hạng #")+s.rank+".";
+            return true;
+        }
+
+        static bool BeginPlayer(''')
+edit('NroCupBridge.cs','        static bool InputView(','''        internal static bool ResetPlacement(out string msg)
+        {
+            msg="Vào Đại hội để đặt lại hạng.";
+            if(!InArenaMenu())return false;
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(!TryResetPlacement(s,utc,out bool changed,out msg))return false;
+            if(!changed)return true;
+            // Detached state; the existing atomic wallet commit restores the old
+            // ladder on failure, and award 0 never claims/duplicates any gems.
+            string done=msg;
+            if(!Commit(w,s,0,out msg))return false;
+            msg=done;
+            return true;
+        }
+
+        static bool InputView(''')
+edit('NroCupReferee.cs','            buttons.addElement(Choice("Thưởng",NroCupUi.OpenRewards));','''            buttons.addElement(Choice("Thưởng",NroCupUi.OpenRewards));
+            buttons.addElement(Choice("Về hạng chót",ConfirmResetPlacement));''')
+edit('NroCupReferee.cs','        private static void StartInWorld()', '''        private static void ConfirmResetPlacement()
+        {
+            int map=TileMap.mapID;
+            var wallet=LocalTraining.AchievementWallet;
+            if(wallet==null || !Venue(map))return;
+            Command yes=null;
+            yes=new Command("Về hạng chót",()=>{
+                if(GameCanvas.currentDialog?.left!=yes)return;
+                GameCanvas.endDlg();
+                if(TileMap.mapID!=map || !ReferenceEquals(wallet,LocalTraining.AchievementWallet))return;
+                NroCup.ResetPlacement(out string result);
+                OfflineEconomy.Message(result);
+            });
+            GameCanvas.startYesNoDlg("Về hạng chót để leo lại? Giữ mùa giải, lịch sử và thưởng đã chốt. Nếu đang xếp hàng, lượt chờ của bạn sẽ bị hủy.",
+                yes,new Command("Hủy",()=>{if(GameCanvas.currentDialog?.left==yes)GameCanvas.endDlg();}));
+        }
+
+        private static void StartInWorld()''')
+NRO_R57_RANK
