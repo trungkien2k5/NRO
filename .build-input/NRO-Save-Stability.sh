@@ -45460,3 +45460,1495 @@ aru['npcs'].append({'typeId':id,'x':492,'y':432,'avatar':0,'offlinePlacement':Tr
 e['npcs'].append(dict(model,id=id,name="Vòng Quay May Mắn"))
 for p,v in ((world,w),(entities,e)): p.write_text(json.dumps(v,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
 PY_NRO_R87_NPC
+
+# R88 static-audit fixes.
+nro_r88_patch="$(mktemp)"
+trap 'rm -f -- "$nro_r88_patch"' EXIT
+cat > "$nro_r88_patch" <<'NRO_R88_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Combat.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Combat.cs
+@@ -44,7 +44,7 @@
+             var w=OfflineLivingWorld.World;var c=w?.ReadState(id);return c==null?null:Load(w,c,nowMs);
+         }
+         internal static Ai20Fighter Load(OfflineLivingWorld.Session w,OfflineLivingWorld.CitizenSave c,long nowMs)=>Load(w,c,nowMs,w.Clock);
+-        internal static Ai20Fighter Load(OfflineLivingWorld.Session w,OfflineLivingWorld.CitizenSave c,long nowMs,long logical)
++        internal static Ai20Fighter Load(OfflineLivingWorld.Session w,OfflineLivingWorld.CitizenSave c,long nowMs,long logical,bool resident=false)
+         {
+             w.Maxima(c,out long health,out long mana,out long damage,out long armor,out int crit);
+             var a=new Ai20Fighter{id=OfflineLivingWorld.Ids[c.index],maxHp=health,maxKi=mana,hp=M.Min(c.hp,health),ki=M.Min(c.ki,mana),
+@@ -59,6 +59,8 @@
+             RefreshMaxHp(a,health,nowMs);
+             a.hp=SavedCombatHp(c,a);
+             BuildDeck(a,c,nowMs,elapsed,false);
++            // Ranked and ordinary isolated snapshots retain their existing fresh-pet rule.
++            if(resident&&logical>=c.combatStamp)Ai20Egg.Restore(c,a,nowMs,elapsed);
+             return a;
+         }
+ 
+@@ -429,6 +431,7 @@
+             bool monkey=MonkeyActive(a,now);
+             c.formHp=monkey?a.hp:0L;c.formHpPercent=monkey?a.formHpPercent:0;
+             c.hp=monkey?M.Min(a.hp,a.baseMaxHp):a.hp;c.ki=a.ki;c.combatStamp=logical;
++            Ai20Egg.Store(c,a,now);
+             c.shieldMs=Remain(a.shieldUntil,now);c.stunMs=Remain(a.stunUntil,now);c.formMs=Remain(a.transformUntil,now);
+             c.immunityMs=Remain(a.invulnerableUntil,now);c.dodgeMs=Remain(a.dodgeReady,now);c.dodgeAgeMs=Remain(now,a.dodgeAt);c.formBonus=a.transformBonus;c.formSkill=a.formSkill;c.counter=a.empowered;c.teleportCrit=a.teleportCrit;foreach(var s in a.skills)if(s.id>=0&&s.id<c.cooldowns.Length)
+             c.cooldowns[s.id]=(int)M.Min(int.MaxValue,M.Max(0,s.readyAt-now));}
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Egg.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Egg.cs
+@@ -7,6 +7,7 @@
+     {
+         public long laid,hatch,expires,stamp,strikeAt=-1,damage,hp,maxHp,lastLanded;
+         public int x,y,face=1,strikeX,strikeY;
++        [NonSerialized] internal bool needsAnchor;
+         [NonSerialized] internal long labelFor=-1;
+         [NonSerialized] internal string label;
+     }
+@@ -19,7 +20,7 @@
+         internal static bool Active(Ai20Fighter a,long now)
+         {
+             var e=a?.egg;
+-            return e!=null && a.hp>0 && e.laid>=0 && e.laid<=now &&
++            return e!=null && a.hp>0 && e.laid>=-LifeMs && e.laid<=now &&
+                 e.laid<=long.MaxValue-LifeMs && e.expires==e.laid+LifeMs && now<e.expires &&
+                 e.hatch==e.laid+HatchMs && e.damage>0 && e.hp>0 && e.hp<=e.maxHp;
+         }
+@@ -42,6 +43,30 @@
+             return true;
+         }
+ 
++        internal static void Store(OfflineLivingWorld.CitizenSave c,Ai20Fighter a,long now)
++        {
++            if(!Active(a,now)){c.eggMs=0;c.eggHp=c.eggMaxHp=c.eggDamage=0;return;}
++            var e=a.egg;
++            c.eggMs=(int)M.Min(LifeMs,e.expires-now);
++            c.eggHp=e.hp;c.eggMaxHp=e.maxHp;c.eggDamage=e.damage;
++        }
++        internal static void Restore(OfflineLivingWorld.CitizenSave c,Ai20Fighter a,long now,long elapsed)
++        {
++            var skill=a?.Skill(Skill);
++            if(a==null||a.hp<=0||skill==null||skill.level!=7||c.combatStamp<=0||c.eggMs<=0||
++                c.eggMs>LifeMs||c.eggHp<=0||c.eggHp>c.eggMaxHp||c.eggDamage<=0||
++                elapsed<0||elapsed>=c.eggMs||now<0||now>long.MaxValue-LifeMs)return;
++            long end=now+c.eggMs-elapsed,laid=end-LifeMs;
++            a.egg=new Ai20EggState{laid=laid,hatch=laid+HatchMs,expires=end,stamp=now,
++                hp=c.eggHp,maxHp=c.eggMaxHp,damage=c.eggDamage,needsAnchor=true};
++        }
++        static void Anchor(Ai20Fighter a,long now)
++        {
++            var e=a.egg;if(e==null||!e.needsAnchor)return;
++            int dir=a.direction<0?-1:1;e.face=dir;e.stamp=now;e.needsAnchor=false;
++            e.x=a.x+(now<e.hatch?dir*22:-dir*30);e.y=a.y-(now<e.hatch?4:60);
++        }
++
+         static int Approach(int from,int to,int step)
+         {
+             long delta=(long)to-from;
+@@ -51,6 +76,7 @@
+         {
+             if(!Active(a,now))
+             {if(a?.egg!=null && (a.hp<=0 || now>=a.egg.expires))a.egg=null;return;}
++            Anchor(a,now);
+             var e=a.egg;
+             if(now<=e.stamp || now<e.hatch)return;
+             int stride=(int)M.Max(1,M.Min(38,(now-e.stamp)/8));
+@@ -69,6 +95,7 @@
+         internal static long OnOwnerCast(Ai20Fighter a,int id,long victimHp,int x,int y,long at)
+         {
+             if(!Eligible(id) || !Active(a,at))return 0;
++            Anchor(a,at);
+             var e=a.egg;
+             if(at<e.hatch || at<=e.strikeAt || victimHp<=e.damage)return 0;
+             e.face=x>=e.x?1:-1;e.strikeAt=at;e.strikeX=x;e.strikeY=y;e.lastLanded=0;
+@@ -87,8 +114,9 @@
+             var e=f.egg;
+             // Solo projections can use different logical origins. Anchor the
+             // same pet state to its own rendered fighter without a GameObject.
+-            int x=owner.cx+(int)M.Max(-220,M.Min(220,(long)e.x-f.x));
+-            int y=owner.cy+(int)M.Max(-128,M.Min(30,(long)e.y-f.y));
++            int x=owner.cx+(e.needsAnchor?(now<e.hatch?owner.cdir*22:-owner.cdir*30):
++                (int)M.Max(-220,M.Min(220,(long)e.x-f.x)));
++            int y=owner.cy+(e.needsAnchor?(now<e.hatch?-4:-60):(int)M.Max(-128,M.Min(30,(long)e.y-f.y)));
+             if(now<e.hatch)
+             {
+                 int lift=(int)((e.hatch-now)/170)%3;
+@@ -96,7 +124,7 @@
+                 return;
+             }
+             long age=now-e.strikeAt;
+-            bool strike=e.strikeAt>=e.hatch && age>=0 && age<350;
++            bool strike=e.strikeAt>=0 && e.strikeAt>=e.hatch && age>=0 && age<350;
+             var data=LocalWorldActors.AiEggSprite();
+             if(data?.img!=null && data.frame!=null && data.frame.Length>0)
+             {
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Expeditions.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Expeditions.cs
+@@ -30,7 +30,7 @@
+             {
+                 int i=c.index;long ms=Stamp(tick);
+                 if(coldFrames[i]==null||tick<kitAt[i]||tick-kitAt[i]>=60*Second){
+-                    coldFrames[i]=Ai20Combat.Load(this,c,ms,tick);kitAt[i]=tick;}
++                    coldFrames[i]=Ai20Combat.Load(this,c,ms,tick,true);kitAt[i]=tick;}
+                 var a=coldFrames[i];Maxima(c,out long baseHp,out a.maxKi,out a.damage,out a.armor,out a.crit);
+                 a.gearLifesteal=GearLifesteal(c);a.gearLifestealKnown=true;
+                 Ai20Combat.RefreshMaxHp(a,baseHp,ms);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Hunts.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Hunts.cs
+@@ -19,21 +19,51 @@
+                     if(empty<0&&h.lease<=tick&&h.respawn<=tick)empty=i;}
+                 if(empty<0)return null;return data.hunts[empty]=new Ai20Hunt{map=map,definition=definition,owner=-1};
+             }
++            Ai20Hunt CurrentHunt(int map,int definition)
++            {
++                foreach(var r in data.hunts)if(r!=null&&r.map==map&&r.definition==definition)return r;
++                return null;
++            }
++            int BestPrivateBoss(CitizenSave c,int map,long tick,long hunterHp,long hunterDamage,bool contest)
++            {
++                if(!BossAt(map)||map==52||map==129||map==114)return -1;
++                var all=LocalWorldCatalog.Entities.bosses;
++                bool freeSlot=false;foreach(var h in data.hunts)
++                    if(h==null||h.lease<=tick&&h.respawn<=tick){freeSlot=true;break;}
++                int best=-1;long gap=long.MaxValue;
++                long desired=M.Min(long.MaxValue/2,NroSafeStats.Multiply(hunterDamage,40));
++                for(int j=0;j<all.Length;j++){
++                    var b=all[j];if(!LocalWorldActors.Ai20BossEligible(b,map,0,0,hunterHp))continue;
++                    var hunt=CurrentHunt(map,j);
++                    if(hunt==null&&!freeSlot||hunt!=null&&(tick<hunt.respawn||hunt.owner!=c.index&&hunt.lease>tick&&!contest))continue;
++                    long max=LocalWorldActors.BossFullHp(b,0,hunterHp);
++                    long difference=M.Abs(M.Min(long.MaxValue/2,max)-desired);
++                    if(difference<gap){best=j;gap=difference;}
++                }
++                return best;
++            }
++            void NoPrivateBoss(CitizenSave c,long tick,long hp,long damage,bool contest)
++            {
++                // Try real adjacent open hunting grounds; never move toward a full map or a cooling boss.
++                var gates=Map(c.map)?.portals;
++                for(int i=0;gates!=null&&i<gates.Length;i++){
++                    var gate=gates[i];if(gate==null||gate.mapId==c.map||!Admit(c,gate.mapId)||
++                        BestPrivateBoss(c,gate.mapId,tick,hp,damage,contest)<0)continue;
++                    if(TravelFor(c,gate.mapId,false))return;
++                }
++                c.goal=(int)(TrainingField(c.map)?Ai20Goal.Train:Ai20Goal.Explore);
++                c.nextGoalAt=tick+25*Second;Dirty();
++            }
+             void PrivateHunt(CitizenSave c,long tick,int seconds,bool away)
+             {
+                 // An explicitly instanced expedition has its own escrow. No LocalWorldActors map/quest/boss record can be read, killed or respawned here.
+                 if(seconds<=0||c.map<0||c.map==TileMap.mapID||c.dungeonId>0||c.partyRoute>0||IsArenaMember(Ids[c.index]))return;
+-                // These are the player's curated boss queues, never create a shadow copy of them.
+-                if(c.map==52||c.map==129||c.map==114)return;
+-                var all=LocalWorldCatalog.Entities.bosses;if(all==null||all.Length==0)return;
+-                int best=-1;long gap=long.MaxValue;var challenger=ColdActor(c,tick);
+-                for(int j=0;j<all.Length;j++){var b=all[j];if(!LocalWorldActors.Ai20BossEligible(b,c.map,0,0,challenger.maxHp))continue;
+-                    long max=LocalWorldActors.BossFullHp(b,0,challenger.maxHp);
+-                    long difference=M.Abs(M.Min(long.MaxValue/2,max)-M.Min(long.MaxValue/2,NroSafeStats.Multiply(challenger.damage,40)));
+-                    if(difference<gap){best=j;gap=difference;}}
+-                if(best<0)return;var def=all[best];var hunt=HuntSlot(c.map,best,tick);
+-                if(hunt==null||tick<hunt.respawn)return;
+-                if(hunt.owner!=c.index&&hunt.lease>tick&&c.goal!=(int)Ai20Goal.Contest&&!OfflineAiSocial.IsBossParty(Ids[c.index]))return;
++                var challenger=ColdActor(c,tick);
++                bool contest=c.goal==(int)Ai20Goal.Contest||OfflineAiSocial.IsBossParty(Ids[c.index]);
++                int best=BestPrivateBoss(c,c.map,tick,challenger.maxHp,challenger.damage,contest);
++                var hunt=best>=0?HuntSlot(c.map,best,tick):null;
++                if(hunt==null){NoPrivateBoss(c,tick,challenger.maxHp,challenger.damage,contest);return;}
++                var def=LocalWorldCatalog.Entities.bosses[best];
+                 if(hunt.hp<=0){
+                     hunt.maxHp=def.copyPlayer?M.Max(250,challenger.maxHp):M.Max(1,def.hp);
+                     hunt.baseDamage=def.copyPlayer?M.Max(1,challenger.damage):M.Max(1,def.damage);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Parties.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Parties.cs
+@@ -97,11 +97,17 @@
+                 if(c==null||c.hp>0||partyReviveRun[c.index]!=LocalTraining.DungeonPartyRunSerial)return 0;
+                 return M.Max(0,partyReviveAt[c.index]-UnityEngine.Time.realtimeSinceStartupAsDouble);
+             }
++            const double PartySyncInterval=.30d;
++            double lastPartySync=-1d;
++            int syncedPartyMap=-1,syncedPartyRoute,syncedPartyRun;
+             internal void SyncPlayerParty(int map,int route)
+             {
+                 if(route<=0||!IsMap(map)||!LocalTraining.IsDungeonPartyStage(map))return;
+                 int run=LocalTraining.DungeonPartyRunSerial;if(run<=0)return;
+                 double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
++                if(lastPartySync>=0&&now>=lastPartySync&&now-lastPartySync<PartySyncInterval&&syncedPartyMap==map&&
++                    syncedPartyRoute==route&&syncedPartyRun==run)return;
++                lastPartySync=now;syncedPartyMap=map;syncedPartyRoute=route;syncedPartyRun=run;
+                 int count=OfflineAiSocial.ReadPlayerParty(playerPartyIds);
+                 for(int i=0;i<citizens.Length;i++){
+                     var c=citizens[i];
+@@ -137,6 +143,7 @@
+             void RecoverParty()
+             {
+                 if(LocalTraining.InDungeon)return;
++                syncedPartyMap=-1;syncedPartyRoute=syncedPartyRun=0;lastPartySync=-1;
+                 for(int i=0;i<citizens.Length;i++)if(citizens[i].partyRoute>0)ReleasePlayerParty(citizens[i]);
+             }
+             internal void NotePlayerPartyContribution(string id,int map,long amount)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs
+@@ -83,7 +83,7 @@
+                 if(LocalTraining.IsDungeonPartyStage(map)&&c.partyRoute==LocalTraining.DungeonId&&OfflineAiSocial.IsPlayerParty(id))return true;
+                 return !IsArenaMember(id)&&c.dungeonId==0;
+             }
+-            internal Ai20Fighter SnapshotActor(string id,long nowMs){var c=ReadState(id);return c==null?null:Ai20Combat.Load(this,c,nowMs);}
++            internal Ai20Fighter SnapshotActor(string id,long nowMs){var c=ReadState(id);return c==null?null:Ai20Combat.Load(this,c,nowMs,Clock,true);}
+             readonly long[] fusionAttended=new long[20];
+             internal bool ConsiderFusion(string id,bool threatened){var c=ReadState(id);if(c==null||c.hp<=0||
+                 IsArenaMember(id)||InSpar(id)||data.clock<fusionAttended[c.index])return false;
+@@ -109,10 +109,10 @@
+                 rivals.Train(c.index,data.clock,c.EffectiveStrength); // verified kill advances revenge practice, without granting unearned strength
+                 Dirty();
+             }
+-            internal void Collect(string id){var c=ReadState(id);if(c!=null)Economic(c,Ai20Goal.Pickup,false);}
+-            void Economic(CitizenSave c,Ai20Goal goal,bool away)
++            internal bool Collect(string id){var c=ReadState(id);return c!=null&&Economic(c,Ai20Goal.Pickup,false);}
++            bool Economic(CitizenSave c,Ai20Goal goal,bool away)
+             {var r=account.AiEconomyStep(c,(int)goal,Next(c),out var item,out int milestone);
+-                if(r==Ai20EconomyResult.None)return;
++                if(r==Ai20EconomyResult.None)return false;
+                 if(r==Ai20EconomyResult.Pickup)Increment(ref c.loot);
+                 if(!away && milestone>=5 && (r==Ai20EconomyResult.DrillOk || r==Ai20EconomyResult.UpgradeOk))
+                     OfflineAiChat.AnnounceForge(Ids[c.index],Citizens[c.index].Name,item,r==Ai20EconomyResult.DrillOk,milestone);
+@@ -122,7 +122,7 @@
+                 if(r==Ai20EconomyResult.UpgradeOk||r==Ai20EconomyResult.UpgradeFail){bool ok=r==Ai20EconomyResult.UpgradeOk;
+                     History(c,ok?"Cường hóa thành công: "+item:"Cường hóa hụt: "+item);
+                     if(!away)OfflineAiChat.Post(ok?OfflineAiChat.Event.UpgradeOk:OfflineAiChat.Event.UpgradeFail,Ids[c.index],null,c.map,OfflineAiChat.Channel.Map,item);}
+-                Dirty();
++                Dirty();return true;
+             }
+             bool hasDrop(CitizenSave c){if(c.aiDrops!=null)for(int j=0;j<c.aiDrops.Length;j++)if(c.aiDrops[j]!=0)return true;return false;}
+             void Choose(CitizenSave c,long tick)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -4572,9 +4572,6 @@
+ 
+ 		public override void update()
+ 		{
+-            OfflineItemWheelUi.Tick();
+-            OfflineTaiXiuUi.Tick();
+-            OfflineAiChatUi.Tick();
+             OfflineAiChat.Tick();
+ 			LocalTraining.Tick();
+             LocalTraining.AchievementWallet?.TickWagerRecovery();
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
+@@ -30,7 +30,7 @@
+             internal OfflineLivingWorld.Profile profile;
+             internal VisualActor sprite;
+             internal Mob target,skip;
+-            internal float skipUntil,scoutAt,scoutTurn,restAt;
++            internal float skipUntil,scoutAt,scoutTurn,restAt,pickupAt;
+             internal float talkEnd,pairAt,fieldRouteAt,visitUntil;
+             internal int campHint;
+             internal int talkPeer;
+@@ -253,7 +253,7 @@
+                 if(Ai20Egg.Active(f,clock))
+                 {
+                     var e=f.egg;long shift=now-clock;
+-                    if(e.laid+shift>=0)
++                    if(e.laid+shift>=-Ai20Egg.LifeMs)
+                         u.native.egg=new Ai20EggState{laid=e.laid+shift,hatch=e.hatch+shift,expires=e.expires+shift,
+                             stamp=e.stamp+shift,strikeAt=e.strikeAt<0?-1:e.strikeAt+shift,damage=e.damage,hp=e.hp,maxHp=e.maxHp,
+                             lastLanded=e.lastLanded,x=e.x,y=e.y,face=e.face,strikeX=e.strikeX,strikeY=e.strikeY};
+@@ -317,7 +317,7 @@
+             }
+             u.profile=p;u.cup=cup;u.arrivedAt=now;u.decisionAt=now+units.Count*.09f;u.readyAt=now;u.travelAt=0;
+             u.moving=u.attacking=u.departed=false;u.target=u.skip=null;u.plannedSkill=-1;
+-            u.skipUntil=u.scoutAt=0;u.scoutTurn=now+3;u.restAt=now+2;u.blocked=0;
++            u.skipUntil=u.scoutAt=u.pickupAt=0;u.scoutTurn=now+3;u.restAt=now+2;u.blocked=0;
+             u.scoutDir=(p.ActorId&1)==0?1:-1;
+             u.talkEnd=0;u.talkPeer=0;u.visitUntil=now+16+(p.ActorId&7);u.campHint=(~p.ActorId)&7;u.pairAt=now+1.4f;u.fieldRouteAt=now+4f;
+             u.hitAt=u.effectUntil=u.decisionPhase=u.nativeStatsAt=0;
+@@ -721,8 +721,12 @@
+             var d = drops[index];
+             if (global::System.Math.Abs(d.x - u.x) <= 25f && global::System.Math.Abs(d.y - u.y) <= 28f)
+             {
++                if(now<u.pickupAt)return false;
++                if(OfflineLivingWorld.World?.Collect(u.profile.Id)!=true){
++                    // A full bag does not consume the owned receipt or monopolize the actor.
++                    u.pickupAt=now+1.5f;return false;
++                }
+                 drops.RemoveAt(index);
+-                OfflineLivingWorld.World?.Collect(u.profile.Id);
+                 u.readyAt = global::System.Math.Max(u.readyAt, now + .28f);
+                 return true;
+             }
+@@ -1052,6 +1056,14 @@
+             }
+             if(!hasRush&&SeekDrop(u,now))return;
+             if(now<u.readyAt||ms<f.stunUntil)return;
++            // Resolve earned leftovers when a prior marker expired, reset on map change,
++            // or represented an offscreen kill. Never draw a new claimed world item.
++            if(!hasRush&&c.goal==(int)Ai20Goal.Pickup&&now>=u.pickupAt&&PendingDrops(c)>0&&
++                OwnedDrop(ch.charID)<0&&(u.target==null||u.target.hp<=0))
++            {
++                u.pickupAt=now+1.5f;
++                if(w.Collect(u.profile.Id)){u.readyAt=now+.28f;return;}
++            }
+             Mob aid=OfflineAiWitness.ProtectionTarget(u.profile.Id);
+             bool field=w.TrainingField(c.map);
+             if(!companion&&aid==null&&!LocalTraining.InDungeon&&(FacePartner(u,now)||SantaStop(u,w,c,now)))return;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
+@@ -469,6 +469,11 @@
+                 SoundMn.gI().eatPeans();
+             }
+ 
++            // A painted skill blocks both MoveTo and combat; a locked movement
++            // window during monkey windup also leaves no possible action this tick.
++            // Avoid finding a target until at least one original branch can act.
++            if (pet.skillPaint != null || (monkeyAt != 0f && now < nextMove)) return;
++
+             // Chế độ Tấn công: đệ chạy khắp map đánh quái thường, không đánh boss.
+             bool roam = pet.petStatus == Attack;
+             bool attack = roam || LocalTraining.HasCharm(OfflineEconomy.DiscipleCharm);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1973,7 +1973,7 @@
+                 TickTeleportSword(Char.myCharz(), now);
+                 actors.Tick();
+                 UpdatePlayer(now);
+-                if (!WaitingForRevive && !TeleportSwordCasting) dungeons.Tick(HostilesRemaining);
++                if (!WaitingForRevive && !TeleportSwordCasting) dungeons.Tick();
+                 return;
+             }
+             if (swordTarget != null && TileMap.mapID == swordMap)
+@@ -2007,7 +2007,7 @@
+             UpdatePlayer(now);
+             if (WaitingForRevive) return;
+             disciple?.Tick();
+-            if (!ImperialCasting) dungeons.Tick(HostilesRemaining);
++            if (!ImperialCasting) dungeons.Tick();
+         }
+ 
+         // Local actions use one authoritative timer and one damage application per cast.
+@@ -2445,7 +2445,7 @@
+             return best < int.MaxValue;
+         }
+ 
+-        private static bool TrainPlan(Char p, Mob target, float now, long ms, bool ordinary, out Skill skill,
++        private static bool TrainPlan(Char p, Mob target, float now, long ms, bool ordinary, ref bool? travelReady, out Skill skill,
+             out Vector2Int point, out bool airborne)
+         {
+             airborne = false;
+@@ -2456,7 +2456,8 @@
+             // for a whole cooldown while another mob is in Kaioken range. Try nearby alternatives first.
+             // With no affordable, ready offensive skill even a perfect footing cannot help.
+             // Avoid scanning all terrain/skill combinations through every cooldown on busy maps.
+-            if (!TrainHasReadyTravelSkill(p, now, ms, ordinary)) return false;
++            if (!travelReady.HasValue) travelReady = TrainHasReadyTravelSkill(p, now, ms, ordinary);
++            if (!travelReady.Value) return false;
+             bool flying = TrainFlyingMob(target);
+             int tx = flying ? target.getX() : target.x, ty = flying ? target.getY() : target.y;
+             int side = p.cx <= tx ? -1 : 1;
+@@ -2485,8 +2486,9 @@
+             choice = null;
+             landing = Vector2Int.zero;
+             airborne = false;
++            bool? travelReady = null;
+             bool previous = TrainTarget(trainMob), previousAir = false;
+-            if (previous && TrainPlan(p, trainMob, now, ms, ordinary, out choice, out landing, out previousAir) && choice != null)
++            if (previous && TrainPlan(p, trainMob, now, ms, ordinary, ref travelReady, out choice, out landing, out previousAir) && choice != null)
+                 return true;
+             Vector2Int previousLanding = landing;
+             Mob best = null;
+@@ -2510,7 +2512,7 @@
+                     planned = null;
+                     if (place.x == p.cx && place.y == p.cy) continue;
+                 }
+-                else if (!TrainPlan(p, m, now, ms, ordinary, out planned, out place, out fly)) continue;
++                else if (!TrainPlan(p, m, now, ms, ordinary, ref travelReady, out planned, out place, out fly)) continue;
+                 bool immediate = planned != null;
+                 if (best != null && (attackHere && !immediate || immediate == attackHere && distance >= nearest)) continue;
+                 best = m;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -36,6 +36,7 @@
+             internal string nextPhase;
+             internal string rootBoss;
+             internal string dungeonSpawn;
++            internal OfflineDungeons.BossState dungeonBossState;
+             internal bool reinforced;
+             internal Char target;
+             internal bool engaged;
+@@ -57,6 +58,7 @@
+         private readonly List<Actor> actors = new List<Actor>();
+         private readonly OfflineDungeons.StageState dungeonStage;
+         private bool suppressedRequiredBoss;
++        private bool dungeonBossRosterChanged = true;
+ 
+         private void RecordFilteredBoss()
+         {
+@@ -149,20 +151,33 @@
+             }
+             else
+             {
+-                // Preserve the exact roster, including summoned children and the pending next boss phase.
+-                dungeonStage.bosses = new List<OfflineDungeons.BossState>();
++                // Ordinary hits change just this actor. Structural transitions still publish
++                // a complete roster in one operation, including children and pending phases.
++                if (!died && !dungeonBossRosterChanged && actor.dungeonBossState != null)
++                {
++                    UpdateBossState(actor, actor.dungeonBossState);
++                    LocalTraining.MarkDungeonDirty();
++                    return;
++                }
++                var roster = new List<OfflineDungeons.BossState>();
+                 foreach (Actor active in actors)
+                 {
+                     if (active.boss == null || !IsRequired(active)) continue;
+-                    dungeonStage.bosses.Add(new OfflineDungeons.BossState
+-                    {
+-                        key = active.boss.key, root = active.rootBoss, next = active.nextPhase,
+-                        hp = active.mob.hp, maxHp = active.mob.maxHp, damage = active.damage,
+-                        x = active.spawnX, y = active.spawnY, reinforced = active.reinforced
+-                    });
+-                }
++                    var state = new OfflineDungeons.BossState();
++                    UpdateBossState(active, state);
++                    active.dungeonBossState = state;
++                    roster.Add(state);
++                }
++                dungeonStage.bosses = roster;
++                dungeonBossRosterChanged = false;
+             }
+             LocalTraining.MarkDungeonDirty();
++        }
++        private static void UpdateBossState(Actor actor, OfflineDungeons.BossState state)
++        {
++            state.key = actor.boss.key; state.root = actor.rootBoss; state.next = actor.nextPhase;
++            state.hp = actor.mob.hp; state.maxHp = actor.mob.maxHp; state.damage = actor.damage;
++            state.x = actor.spawnX; state.y = actor.spawnY; state.reinforced = actor.reinforced;
+         }
+         private readonly int overworldMap;
+         private readonly bool rememberBosses;
+@@ -807,6 +822,7 @@
+         {
+             PlacePatrollingBoss(actor);
+             actors.Add(actor);
++            if (dungeonStage != null && actor.boss != null) dungeonBossRosterChanged = true;
+             GameScr.vMob.addElement(actor.mob);
+         }
+ 
+@@ -827,17 +843,24 @@
+             if(i>=0&&i<20&&a.livingBossUntil!=null&&a.livingBossUntil[i]>now)return true;
+             return false;
+         }
++        private readonly Actor[] livingLeaseByOwner=new Actor[20];
+         private void SetLivingLease(Actor a,int owner,float now)
+         {
++            int index=LivingIndex(owner);
++            var old=livingLeaseByOwner[index];
++            if(old!=null&&old!=a)ClearLivingLease(old,owner);
++            livingLeaseByOwner[index]=a;
+             if(!SharedLivingLease(a)){a.livingOwner=owner;a.livingLeaseUntil=now+LivingLease;return;}
+             if(a.livingBossUntil==null)a.livingBossUntil=new float[20];
+-            a.livingBossUntil[LivingIndex(owner)]=now+LivingLease;
+-        }
+-        private static void ClearLivingLease(Actor a,int owner)
++            a.livingBossUntil[index]=now+LivingLease;
++        }
++        private void ClearLivingLease(Actor a,int owner)
+         {
+             if(a.livingOwner==owner)a.livingOwner=0;
+             int index=LivingIndex(owner);
+-            if(a.livingBossUntil!=null&&index>=0&&index<20)a.livingBossUntil[index]=0;
++            if(index<0||index>=livingLeaseByOwner.Length)return;
++            if(a.livingBossUntil!=null)a.livingBossUntil[index]=0;
++            if(livingLeaseByOwner[index]==a)livingLeaseByOwner[index]=null;
+         }
+         private bool OpenLivingLease(Actor a,int owner,float now)
+         {
+@@ -883,7 +906,6 @@
+                 }
+             }
+             if(best==null)return null;
+-            foreach(Actor candidate in actors)if(candidate!=best)ClearLivingLease(candidate,owner);
+             SetLivingLease(best,owner,now);
+             return best.mob;
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Main.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Main.cs
+@@ -123,6 +123,8 @@
+         private void LateUpdate()
+         {
+             if (main != this) return;
++            // The world tick is suspended by modal input capture; IME polling is not.
++            NroPortableSaveMenu.TickModal();
+             OfflineLivingWorld.World?.TickWorld();
+             NroCup.Poll();
+             LocalTraining.FlushPendingCombatSave();
+@@ -207,32 +209,27 @@
+ 			{
+ 				return;
+ 			}
+-			if (fps == 0)
+-			{
+-				timefps = mSystem.currentTimeMillis();
+-			}
+-			else if (mSystem.currentTimeMillis() - timefps > 1000)
+-			{
+-				max = fps;
+-				fps = 0;
+-				timefps = mSystem.currentTimeMillis();
+-			}
+-			fps++;
+-			checkInput();
+-			Session_ME.update();
+-			Session_ME2.update();
+-			if (Management.tab == TabType.Tab1 && Event.current.type.Equals(EventType.Repaint) && paintCount <= updateCount)
+-			{
+-				if (GameMidlet.gameCanvas != null)
+-				{
+-					GameMidlet.gameCanvas.paint(g);
+-				}
+-				paintCount++;
+-				if (g != null)
+-				{
+-					g.reset();
+-				}
+-			}
++            checkInput();
++            Session_ME.update();
++            Session_ME2.update();
++            if (Management.tab != TabType.Tab1 || Event.current.type != EventType.Repaint ||
++                paintCount > updateCount) return;
++
++            // The legacy player/skill renderer also advances animation state.
++            // Keep its update-budget gate and measure only actual world paints.
++            paintCount++;
++            if (GameMidlet.gameCanvas == null || g == null) return;
++            long now = mSystem.currentTimeMillis();
++            if (fps == 0) timefps = now;
++            else if (now - timefps >= 1000)
++            {
++                max = (int)(fps * 1000L / (now - timefps));
++                fps = 0;
++                timefps = now;
++            }
++            fps++;
++            try { GameMidlet.gameCanvas.paint(g); }
++            finally { g.reset(); }
+ 		}
+ 
+ 		public void setsizeChange()
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Npc.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Npc.cs
+@@ -15,6 +15,8 @@
+ 		public const sbyte THU_KHO = 5;
+ 
+ 		public const sbyte DA_LUYEN = 6;
++
++		private static readonly sbyte[] LegacyTaskNpcByClass = { -1, 9, 9, 10, 10, 11, 11 };
+ 
+ 		public NpcTemplate template;
+ 
+@@ -125,8 +127,7 @@
+ 			}
+ 			if (effTask == null)
+ 			{
+-				sbyte[] array = new sbyte[7] { -1, 9, 9, 10, 10, 11, 11 };
+-				if (Char.myCharz().ctaskId >= 9 && Char.myCharz().ctaskId <= 10 && Char.myCharz().nClass.classId > 0 && array[Char.myCharz().nClass.classId] == template.npcTemplateId)
++				if (Char.myCharz().ctaskId >= 9 && Char.myCharz().ctaskId <= 10 && Char.myCharz().nClass.classId > 0 && LegacyTaskNpcByClass[Char.myCharz().nClass.classId] == template.npcTemplateId)
+ 				{
+ 					if (Char.myCharz().taskMaint == null)
+ 					{
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiChatUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiChatUi.cs
+@@ -54,12 +54,13 @@
+         {
+             if(!opened)return;
+             if(!LocalTraining.IsPlaying || !LocalTraining.WorldReady){Change(false,tab);return;}
+-            if(keyboard==null)return;
+-            var state=keyboard.status;
++            var owned=keyboard;
++            if(owned==null)return;
++            var state=owned.status;
+             if(state==TouchScreenKeyboard.Status.Visible)return;
+-            string text=keyboard.text??string.Empty;
+-            keyboard=null;
+-            if(state==TouchScreenKeyboard.Status.Done)Send(text);
++            string text=state==TouchScreenKeyboard.Status.Done ? owned.text??string.Empty : null;
++            CancelOwnedKeyboard();
++            if(text!=null)Send(text);
+         }
+ 
+         private static void Send(string input)
+@@ -152,7 +153,8 @@
+                 {
+                     var select=(OfflineAiChat.Channel)j;
+                     bool enabled=GUI.enabled;
+-                    GUI.enabled=enabled && select!=tab;
++                    // Do not redirect an in-progress compose to a different recipient.
++                    GUI.enabled=enabled && select!=tab && keyboard==null;
+                     if(GUI.Button(new Rect(12+tw*j,50,tw-3,35),OfflineAiChat.ChannelName(select)))
+                     {tab=select;older=0;status="";choice=AiChatLanguage.Intent.Unknown;}
+                     GUI.enabled=enabled;
+@@ -191,7 +193,7 @@
+                             false,false,false,false,"Tin nhắn trong game",110);
+                     }
+                     string action=ChoiceText(choice);
+-                    if(tab==OfflineAiChat.Channel.Private &&
++                    if(tab==OfflineAiChat.Channel.Private && keyboard==null &&
+                         GUI.Button(new Rect(w*.43f+4,bottom,w*.57f-17f,38),action??"Lựa chọn hội thoại"))
+                     {
+                         if(action==null)Quick();else UseChoice();
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineCampaign.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineCampaign.cs
+@@ -146,12 +146,23 @@
+ 
+         internal void Save() => NroSaveCopy.SetGameString(saveKey, JsonUtility.ToJson(progress));
+ 
++        private static int TaskMarkerNpc(Task task)
++        {
++            int index = task?.index ?? -1;
++            return index >= 0 && index < (GameScr.tasks?.Length ?? 0) ? GameScr.tasks[index] : -1;
++        }
++
+         private void UpdateJournal()
+         {
++            Task previous = player.taskMaint;
++            int previousNpc = TaskMarkerNpc(previous);
++            // The legacy class-specific marker also distinguishes no task, progress and turn-in.
++            bool legacyMarkers = player.ctaskId >= 9 && player.ctaskId <= 10;
+             var quest = Quest;
+             if (quest == null)
+             {
+                 player.taskMaint = null;
++                if (previousNpc >= 0 || legacyMarkers && previous != null) Npc.clearEffTask();
+                 return;
+             }
+             // Hide retired steps in the native journal and map markers. Only the
+@@ -167,6 +178,10 @@
+                 ? entry.values[0] : -1).ToArray();
+             player.taskMaint = new Task((short)quest.id, (sbyte)journalIndex, quest.name, quest.detail,
+                 names, counts, (short)progress.count, names);
++            if (previousNpc != TaskMarkerNpc(player.taskMaint) ||
++                legacyMarkers && (previous == null ||
++                    (previous.index + 1 == previous.subNames.Length) != (journalIndex + 1 == names.Length)))
++                Npc.clearEffTask();
+         }
+ 
+         private void ProgressStep()
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -390,7 +390,7 @@
+                 + "\n" + FinalRewardPreview);
+         }
+ 
+-        internal void Tick(int enemies)
++        internal void Tick()
+         {
+             if (!Running || !LocalTraining.WorldReady) return;
+             if (cleared)
+@@ -404,7 +404,7 @@
+                 Exit();
+                 return;
+             }
+-            if (canAdvance || !MarkStageCleared(enemies)) return;
++            if (canAdvance || !MarkStageCleared(LocalTraining.HostilesRemaining)) return;
+             if (stage + 1 == current.maps.Length)
+             {
+                 if (!FinalAlreadyPaid(current))
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -819,6 +819,49 @@
+             message="";return true;
+         }
+ 
++        private bool transactionalWalletStorageFault;
++
++        // Outcomes may change gems or real inventory. Do not accept another one until an
++        // uncertain rollback has been repaired by a successful write of the restored wallet.
++        private bool WalletStorageReady(out string error)
++        {
++            error = "";
++            if (!transactionalWalletStorageFault) return true;
++            try
++            {
++                Save();
++                PlayerPrefs.Save();
++                transactionalWalletStorageFault = false;
++                error = "Đã xác nhận lại bản lưu. Hãy thử thao tác lại.";
++            }
++            catch (Exception ex)
++            {
++                Debug.LogException(ex);
++                error = "Chưa xác nhận được bản lưu. Hãy mở lại game rồi thử lại.";
++                LocalTraining.RequestAchievementSave();
++            }
++            return false;
++        }
++
++        private string RollBackTransactionalWallet(string previous, Exception cause, string restoredMessage)
++        {
++            try
++            {
++                NroSaveCopy.SetGameString(saveKey, previous);
++                PlayerPrefs.Save();
++            }
++            catch (Exception rollbackError)
++            {
++                transactionalWalletStorageFault = true;
++                Debug.LogException(rollbackError);
++            }
++            LocalTraining.RequestAchievementSave();
++            Debug.LogException(cause);
++            return transactionalWalletStorageFault
++                ? "Chưa xác nhận được bản lưu. Tạm dừng giao dịch, hãy thử lại hoặc mở lại game."
++                : restoredMessage;
++        }
++
+         internal const int TaiXiuMaxStake = 1000;
+         private const int TaiXiuLossLimit = 3;
+ 
+@@ -873,6 +916,7 @@
+                 error = TaiXiuLockText(lockSeconds);
+                 return false;
+             }
++            if (!WalletStorageReady(out error)) return false;
+             int previousLosses = wallet.taiXiuLosses;
+             long previousDeadline = wallet.taiXiuLockedUntilUtcTicks;
+             int previousGems = wallet.gems;
+@@ -920,11 +964,7 @@
+                 wallet.gems = previousGems;
+                 wallet.taiXiuLosses = previousLosses;
+                 wallet.taiXiuLockedUntilUtcTicks = previousDeadline;
+-                try { NroSaveCopy.SetGameString(saveKey, previous); PlayerPrefs.Save(); }
+-                catch (Exception restoreError) { Debug.LogException(restoreError); }
+-                LocalTraining.RequestAchievementSave();
+-                Debug.LogException(err);
+-                error = "Không lưu được ván Tài Xỉu. Số ngọc không đổi.";
++                error = RollBackTransactionalWallet(previous, err, "Không lưu được ván Tài Xỉu. Số ngọc không đổi.");
+                 return false;
+             }
+ 
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+@@ -223,46 +223,50 @@
+             return player.arrItemBag.Where(item => item != null && item.itemId == -crystal).Sum(item => item.quantity);
+         }
+ 
+-        internal string Upgrade(GearSlot slot)
++        internal string Upgrade(GearSlot slot) => Forge(slot, true);
++
++        internal string Drill(GearSlot slot) => Forge(slot, false);
++
++        private string Forge(GearSlot slot, bool upgrade)
+         {
+             if (!CanEdit(slot)) return "Món đồ đang không khả dụng.";
+             GearProgress state = ProgressOf(slot.item);
+-            if (!CanUpgrade(slot.item)) return "Món này không có chỉ số để nâng.";
+-            if (state.level >= MaxGearLevel) return "Món đồ đã đạt cấp tối đa.";
+-            int cost = UpgradeCost(state);
++            if (upgrade && !CanUpgrade(slot.item)) return "Món này không có chỉ số để nâng.";
++            if (upgrade ? state.level >= MaxGearLevel : state.sockets >= MaxSockets)
++                return upgrade ? "Món đồ đã đạt cấp tối đa." : "Đã mở đủ 7 lỗ.";
++            int cost = upgrade ? UpgradeCost(state) : SocketCost(state);
+             if (wallet.gems < cost) return "Thiếu Ngọc Xanh.";
+-            wallet.gems -= cost;
+-            if (UnityEngine.Random.Range(0,100) >= UpgradeChance(state))
+-            {
+-                UpdateBalance();
+-                LocalTraining.Save();
+-                return "Cường hóa hụt, mất " + cost + " ngọc. Giữ nguyên cấp, lỗ và sao.";
+-            }
+-            state.level++;
+-            NroAchievements.Record("forge", NroAchievements.Id(state.level));
+-            FinishGearChange(slot);
+-            OfflineAiChat.AnnounceForge("player",player.cName,slot.item.template.name,false,state.level);
+-            return "Cường hóa thành công +" + state.level;
+-        }
+-
+-        internal string Drill(GearSlot slot)
+-        {
+-            if (!CanEdit(slot)) return "Món đồ đang không khả dụng.";
+-            GearProgress state = ProgressOf(slot.item);
+-            if (state.sockets >= MaxSockets) return "Đã mở đủ 7 lỗ.";
+-            int cost = SocketCost(state);
+-            if (wallet.gems < cost) return "Thiếu Ngọc Xanh.";
+-            wallet.gems -= cost;
+-            if (UnityEngine.Random.Range(0, 100) >= SocketChance(state))
+-            {
+-                UpdateBalance();
+-                LocalTraining.Save();
+-                return "Đục hụt, mất " + cost + " ngọc. Giữ nguyên lỗ và sao.";
+-            }
+-            state.sockets++;
+-            FinishGearChange(slot);
+-            OfflineAiChat.AnnounceForge("player",player.cName,slot.item.template.name,true,state.sockets);
+-            return "Đã mở lỗ thứ " + state.sockets;
++            int previousGems = wallet.gems, previousLevel = state.level, previousSockets = state.sockets;
++            var previousAchievements = upgrade ? AchievementBook.Snapshot() : null;
++            bool hit = false;
++            if (!CommitForge(() =>
++            {
++                wallet.gems -= cost;
++                hit = UnityEngine.Random.Range(0, 100) < (upgrade ? UpgradeChance(state) : SocketChance(state));
++                if (!hit) return;
++                if (upgrade)
++                {
++                    state.level++;
++                    NroAchievements.Record("forge", NroAchievements.Id(state.level));
++                }
++                else state.sockets++;
++            },
++            () =>
++            {
++                wallet.gems = previousGems;
++                state.level = previousLevel;
++                state.sockets = previousSockets;
++                if (!upgrade || !hit) return;
++                wallet.achievements = previousAchievements;
++                AchievementBook = new NroAchievements.Book(previousAchievements);
++            }, out string error)) return error;
++
++            if (!hit)
++                return (upgrade ? "Cường hóa hụt, mất " : "Đục hụt, mất ") + cost + " ngọc. Giữ nguyên cấp, lỗ và sao.";
++            if (slot.equipped) ApplyEquipment();
++            OfflineAiChat.AnnounceForge("player", player.cName, slot.item.template.name, !upgrade,
++                upgrade ? state.level : state.sockets);
++            return upgrade ? "Cường hóa thành công +" + state.level : "Đã mở lỗ thứ " + state.sockets;
+         }
+ 
+         internal string Embed(GearSlot slot, short crystal)
+@@ -270,12 +274,62 @@
+             if (!CanEdit(slot)) return "Món đồ đang không khả dụng.";
+             GearProgress state = ProgressOf(slot.item);
+             if (state.crystals.Length >= state.sockets) return "Cần đục thêm lỗ trống.";
+-            int index = Array.FindIndex(player.arrItemBag, item => item != null && item.itemId == -crystal);
++            var bag = player.arrItemBag;
++            int index = Array.FindIndex(bag, item => item != null && item.itemId == -crystal && item.quantity > 0);
+             if (!IsCrystal(crystal) || index < 0) return "Hành trang chưa có viên sao này.";
+-            state.crystals = state.crystals.Concat(new[] { crystal }).ToArray();
+-            RemoveOne(index);
+-            FinishGearChange(slot);
++            Item entry = bag[index];
++            short[] oldCrystals = state.crystals;
++            int quantity = entry.quantity;
++            if (!CommitForge(() =>
++            {
++                state.crystals = oldCrystals.Concat(new[] { crystal }).ToArray();
++                if (--entry.quantity == 0) bag[index] = null;
++            },
++            () =>
++            {
++                state.crystals = oldCrystals;
++                entry.quantity = quantity;
++                bag[index] = entry;
++            }, out string error)) return error;
++
++            if (bag[index] == null)
++            {
++                progress.Remove(entry);
++                trainingArmorTime.Remove(entry);
++                LocalTraining.OnDiscipleItemRemoved(entry);
++            }
++            if (slot.equipped) ApplyEquipment();
+             return "Đã ép " + ItemTemplates.get(crystal).name;
++        }
++
++        private bool CommitForge(Action change, Action revert, out string error)
++        {
++            error = "Chưa thể lưu cường hóa lúc này. Hãy thử lại.";
++            if (!LocalTraining.CanCommitAchievementReward(this) || !WalletStorageReady(out error)) return false;
++            string previous;
++            try { previous = NroSaveCopy.GetGameString(saveKey); }
++            catch (Exception ex)
++            {
++                Debug.LogException(ex);
++                error = "Không đọc được bản lưu. Chưa thay đổi trang bị.";
++                return false;
++            }
++            var oldBag = wallet.bag;
++            try
++            {
++                change();
++                Save();
++                PlayerPrefs.Save();
++            }
++            catch (Exception ex)
++            {
++                revert();
++                wallet.bag = oldBag;
++                error = RollBackTransactionalWallet(previous, ex, "Không lưu được cường hóa. Đồ và ngọc không đổi.");
++                return false;
++            }
++            UpdateBalance();
++            return true;
+         }
+ 
+         internal string ToggleGear(GearSlot slot)
+@@ -302,13 +356,6 @@
+         {
+             Item[] source = slot.equipped ? player.arrItemBody : player.arrItemBag;
+             return (!slot.equipped || !LocalTraining.DiscipleFused) && source[slot.index] == slot.item;
+-        }
+-
+-        private void FinishGearChange(GearSlot slot)
+-        {
+-            if (slot.equipped) ApplyEquipment();
+-            UpdateBalance();
+-            LocalTraining.Save();
+         }
+ 
+         private void ApplyOutfit(Char target, Item costume)
+@@ -562,14 +609,16 @@
+                 if (manual) Message("Hành trang đầy, chưa thể nhặt đồ.");
+                 return false;
+             }
+-            if (visibleDungeonLoot.TryGetValue(drop.itemMapID, out var pending))
++            bool pendingDungeonPickup = visibleDungeonLoot.TryGetValue(drop.itemMapID, out var pending);
++            if (pendingDungeonPickup)
+             {
+                 visibleDungeonLoot.Remove(drop.itemMapID);
+                 if (--pending.count <= 0) wallet.pendingDungeonLoot.Remove(pending);
+             }
+             GameScr.vItemMap.removeElement(drop);
+             if (player.itemFocus == drop) player.itemFocus = null;
+-            LocalTraining.Save();
++            if (manual || pendingDungeonPickup) LocalTraining.Save();
++            else LocalTraining.RequestAchievementSave();
+             Message("Đã nhặt " + drop.template.name);
+             return true;
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
+@@ -30,6 +30,7 @@
+         {
+             if (wallet.itemWheelGiftGiven) return "";
+             if (TileMap.mapID != 0 || !LocalTraining.CanCommitAchievementReward(this)) return "";
++            if (!WalletStorageReady(out string storageNotice)) return storageNotice;
+             if (Array.IndexOf(player.arrItemBag, null) < 0) return "Dọn 1 ô hành trang để nhận Áo Thần Linh tặng.";
+             var oldBag = wallet.bag;
+             string previous = null;
+@@ -48,9 +49,7 @@
+                     player.arrItemBag[slot] = null;
+                     wallet.itemWheelGiftGiven = false;
+                     wallet.bag = oldBag;
+-                    try { NroSaveCopy.SetGameString(saveKey, previous); PlayerPrefs.Save(); }
+-                    catch (Exception restoreError) { Debug.LogException(restoreError); }
+-                    LocalTraining.RequestAchievementSave();
++                    return RollBackTransactionalWallet(previous, err, "Chưa lưu được áo tặng. Mở lại vòng quay để nhận.");
+                 }
+                 Debug.LogException(err);
+                 return "Chưa lưu được áo tặng. Mở lại vòng quay để nhận.";
+@@ -88,6 +87,7 @@
+                 error = "Chỉ quay tại Làng Aru khi đang đứng ngoài giao chiến.";
+                 return false;
+             }
++            if (!WalletStorageReady(out error)) return false;
+             if (chosenColor < 0 || chosenColor > 2)
+             {
+                 error = "Chọn Đỏ, Đen hoặc Vàng trước.";
+@@ -133,11 +133,7 @@
+             {
+                 bag[slot] = item; item.quantity = quantityBefore;
+                 wallet.gems = gemsBefore; wallet.bag = savedBag;
+-                try { NroSaveCopy.SetGameString(saveKey, before); PlayerPrefs.Save(); }
+-                catch (Exception restoreError) { Debug.LogException(restoreError); }
+-                LocalTraining.RequestAchievementSave();
+-                Debug.LogException(saveError);
+-                error = "Không lưu được vòng quay. Đồ và ngọc không đổi.";
++                error = RollBackTransactionalWallet(before, saveError, "Không lưu được vòng quay. Đồ và ngọc không đổi.");
+                 return false;
+             }
+             finally { itemWheelMutating = false; }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
+@@ -190,9 +190,7 @@
+ 
+         internal static void Paint(float width, float height)
+         {
+-            if (!IsOpen) return;
+-            Tick();
+-            if (!IsOpen) return;
++            if (!IsOpen || width <= 0 || height <= 0) return;
+             if (title == null)
+             {
+                 text = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 13 };
+@@ -201,12 +199,47 @@
+                 leftText = new GUIStyle(small) { alignment = TextAnchor.MiddleLeft };
+                 bold = new GUIStyle(small) { fontSize = 14, fontStyle = FontStyle.Bold };
+             }
+-            float w = Mathf.Min(704, width - 14), h = Mathf.Min(388, height - 12);
+-            if (w < 240 || h < 190) return;
+             Fill(new Rect(0, 0, width, height), 0x110E1A, .84f);
+-            GUI.BeginGroup(new Rect((width - w) * .5f, (height - h) * .5f, w, h));
+-            try { Board(w, h); }
+-            finally { GUI.EndGroup(); }
++            if (width < 220f || height < 170f)
++            {
++                // Capture must always offer a way out, even if the viewport shrinks mid-spin.
++                // A spin already confirmed is committed; closing never changes its result.
++                PaintCompactExit(width, height);
++                return;
++            }
++
++            // Lay out at 320×240 or wider/taller, then scale as a unit. Using the original
++            // minimum row height directly in a short viewport overlapped the bag and pager.
++            float scale = Mathf.Min(1f, Mathf.Min(width / 320f, height / 240f));
++            float vw = width / scale, vh = height / scale;
++            float w = Mathf.Min(704, vw - 14), h = Mathf.Min(388, vh - 12);
++            var previous = GUI.matrix;
++            if (scale < 1f) GUI.matrix = previous * Matrix4x4.Scale(new Vector3(scale, scale, 1f));
++            try
++            {
++                GUI.BeginGroup(new Rect((vw - w) * .5f, (vh - h) * .5f, w, h));
++                try { Board(w, h); }
++                finally { GUI.EndGroup(); }
++            }
++            finally { GUI.matrix = previous; }
++        }
++
++        private static void PaintCompactExit(float width, float height)
++        {
++            float buttonWidth = Mathf.Min(116f, width), buttonHeight = Mathf.Min(32f, height);
++            if (height >= 65f)
++            {
++                string caption = spinning ? "Đang quay…" : last.ItemName != null
++                    ? "Ra " + ColorName[last.Color] + " · " +
++                        (last.Payout > 0 ? "+" + Amount(last.Payout) + " ngọc" : "Mất 1 món")
++                    : "Mở rộng màn hình để quay.";
++                float h = Mathf.Min(42f, height - buttonHeight);
++                Label(new Rect(0, (height - buttonHeight - h) * .5f, width, h), caption, small);
++                if (Button(new Rect((width - buttonWidth) * .5f, (height - buttonHeight + h) * .5f,
++                    buttonWidth, buttonHeight), "Đóng", 0xA65654)) SetOpen(false);
++            }
++            else if (Button(new Rect((width - buttonWidth) * .5f, (height - buttonHeight) * .5f,
++                buttonWidth, buttonHeight), "×", 0xA65654)) SetOpen(false);
+         }
+ 
+         private static void Board(float w, float h)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs
+@@ -83,6 +83,7 @@
+             public int schema,planet,gems,baseCrit,goal,homeMap,destination,rank,entryMap,seed;
+             public long hp,ki,baseHp,baseKi,baseDamage,baseArmor,potential,lastArenaResult,nextGoalAt,reviveAt,beanReady,catchup;
+             public int[] cooldowns,aiDrops; public Ai20Companion companion;
++            public int eggMs; public long eggDamage,eggHp,eggMaxHp;
+             public long combatStamp; public int shieldMs,formMs,stunMs,immunityMs,dodgeMs,dodgeAgeMs,formBonus,formSkill,formHpPercent; public bool counter,teleportCrit;public long formHp;
+             public int partyRoute,partyBefore,dungeonOwner,dungeonContribution; public int aiDungeonDay,aiDungeonPaidMask,intervalSec,beforeArena=-1,dungeonId,dungeonStage,dungeonSlot,dungeonOrigin;
+             public long dungeonDeadline,dungeonEnemyHp,dungeonNextMs,duelUntil,nextDuelAt;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
+@@ -69,9 +69,11 @@
+             if (!opened) return;
+             if (!OnTable()) { SetOpen(false); return; }
+             FinishReveal();
+-            if (keyboard == null || keyboard.status == TouchScreenKeyboard.Status.Visible) return;
+-            if (keyboard.status == TouchScreenKeyboard.Status.Done)
+-                entered = keyboard.text ?? "";
++            var owned = keyboard;
++            if (owned == null) return;
++            var state = owned.status;
++            if (state == TouchScreenKeyboard.Status.Visible) return;
++            if (state == TouchScreenKeyboard.Status.Done) entered = owned.text ?? "";
+             CancelKeyboard();
+         }
+ 
+@@ -138,7 +140,6 @@
+         internal static void Paint(float width,float height)
+         {
+             if (!IsOpen) return;
+-            FinishReveal();
+             if (label==null)
+             {
+                 label=new GUIStyle(GUI.skin.label) { alignment=TextAnchor.MiddleCenter , fontSize=14 };
+--- a/Assets/Scripts/Assembly-CSharp/Game1/SmallImage.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/SmallImage.cs
+@@ -337,6 +337,10 @@
+ 
+ 		public static void update()
+ 		{
++            // Offline images are also retained by boss/roster icons and
++            // background effects. Don't invalidate the whole cache or scan
++            // all 32K slots to invoke Small.update(), which is empty.
++            if (LocalTraining.IsPlaying) return;
+ 			int num = 0;
+ 			if (GameCanvas.gameTick % 1000 != 0)
+ 			{
+--- a/Assets/Scripts/Assembly-CSharp/Game1/TileMap.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/TileMap.cs
+@@ -309,15 +309,54 @@
+ 			return true;
+ 		}
+ 
++        private const int OfflineTileCount = 100;
++        private static bool[] offlineTileTried, offlineTileOwned;
++        private static int offlineTileSet = -1, offlineTileZoom = -1;
++
++        private static void PreloadOfflineTiles()
++        {
++            int zoom = mGraphics.zoomLevel;
++            if (offlineTileTried == null || offlineTileSet != tileID || offlineTileZoom != zoom)
++            {
++                if (offlineTileOwned != null && imgTile?.Length == OfflineTileCount)
++                    for (int i = 0; i < offlineTileOwned.Length; i++)
++                        if (offlineTileOwned[i] && imgTile[i]?.texture != null)
++                            UnityEngine.Object.Destroy(imgTile[i].texture);
++                offlineTileSet = tileID;
++                offlineTileZoom = zoom;
++                imgTile = new Image[OfflineTileCount];
++                offlineTileTried = new bool[OfflineTileCount];
++                offlineTileOwned = new bool[OfflineTileCount];
++            }
++            if (maps == null) return;
++            for (int i = 0, limit = System.Math.Min(maps.Length, tmw * tmh); i < limit; i++)
++            {
++                int frame = maps[i] - 1;
++                if ((uint)frame >= OfflineTileCount || offlineTileTried[frame]) continue;
++                offlineTileTried[frame] = true;
++                // Same source resource and resize as GameCanvas.loadImage. Only
++                // the resized runtime copy is ours to destroy on tileset change.
++                try
++                {
++                    Image image = Image.createImage(Main.res + "/x4/t/" + tileID + "$" + (frame + 1));
++                    imgTile[frame] = image;
++                    if (zoom == 4 || image?.texture == null) continue;
++                    var source = image.texture;
++                    GameCanvas.resizeImage(image);
++                    offlineTileOwned[frame] = image.texture != source;
++                }
++                catch (System.Exception)
++                {
++                    // Match loadImage's missing/failed-asset fallback.
++                }
++            }
++        }
++
+ 		public static void getTile()
+ 		{
+ 			if (LocalTraining.Enabled)
+ 			{
+-				imgTile = new Image[100];
+-				for (int index = 0; index < imgTile.Length; index++)
+-				{
+-					imgTile[index] = GameCanvas.loadImage("/t/" + tileID + "$" + (index + 1) + ".png");
+-				}
++                PreloadOfflineTiles();
+ 				return;
+ 			}
+ 			if (Main.typeClient == 3 || Main.typeClient == 5)
+@@ -382,7 +421,7 @@
+ 
+ 		public static void paintTile(mGraphics g, int frame, int indexX, int indexY)
+ 		{
+-			if (imgTile != null)
++			if (imgTile != null && (!LocalTraining.Enabled || (uint)frame < imgTile.Length))
+ 			{
+ 				if (imgTile.Length == 1)
+ 				{
+@@ -397,7 +436,7 @@
+ 
+ 		public static void paintTile(mGraphics g, int frame, int x, int y, int w, int h)
+ 		{
+-			if (imgTile != null)
++			if (imgTile != null && (!LocalTraining.Enabled || (uint)frame < imgTile.Length))
+ 			{
+ 				if (imgTile.Length == 1)
+ 				{
+@@ -636,6 +675,12 @@
+ 
+ 		public static void loadMainTile()
+ 		{
++            if (LocalTraining.Enabled)
++            {
++                PreloadOfflineTiles();
++                lastTileID = tileID;
++                return;
++            }
+ 			if (lastTileID != tileID)
+ 			{
+ 				getTile();
+--- a/Assets/Scripts/Assembly-CSharp/Game1/mFont.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/mFont.cs
+@@ -654,14 +654,24 @@
+ 			return getWidthExactOf(s);
+ 		}
+ 
++        private GUIStyle measureStyle, labelStyle;
++        private GUIStyle baseLabelStyle;
++        private GUIContent measureContent;
++
++        private Vector2 Measure(string text)
++        {
++            if (measureStyle == null) measureStyle = new GUIStyle();
++            if (measureContent == null) measureContent = new GUIContent();
++            measureStyle.font = myFont;
++            measureContent.text = text;
++            return measureStyle.CalcSize(measureContent);
++        }
++
+ 		public int getWidthExactOf(string s)
+ 		{
+ 			try
+ 			{
+-				return (int)new GUIStyle
+-				{
+-					font = myFont
+-				}.CalcSize(new GUIContent(s)).x / mGraphics.zoomLevel;
++				return (int)Measure(s).x / mGraphics.zoomLevel;
+ 			}
+ 			catch (Exception ex)
+ 			{
+@@ -685,11 +695,9 @@
+ 			{
+ 				return height / mGraphics.zoomLevel;
+ 			}
+-			GUIStyle gUIStyle = new GUIStyle();
+-			gUIStyle.font = myFont;
+ 			try
+ 			{
+-				height = (int)gUIStyle.CalcSize(new GUIContent("Adg")).y + 2;
++				height = (int)Measure("Adg").y + 2;
+ 			}
+ 			catch (Exception ex)
+ 			{
+@@ -702,7 +710,14 @@
+ 		public void _drawString(mGraphics g, string st, int x0, int y0, int align)
+ 		{
+ 			y0 += yAddFont;
+-			GUIStyle gUIStyle = new GUIStyle(GUI.skin.label);
++			GUIStyle currentBase = GUI.skin.label;
++            if (labelStyle == null || !ReferenceEquals(baseLabelStyle, currentBase))
++            {
++                baseLabelStyle = currentBase;
++                labelStyle = new GUIStyle(currentBase);
++            }
++            GUIStyle gUIStyle = labelStyle;
++            gUIStyle.alignment = currentBase.alignment;
+ 			gUIStyle.font = myFont;
+ 			float num = 0f;
+ 			float num2 = 0f;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/mGraphics.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/mGraphics.cs
+@@ -1,5 +1,4 @@
+ using System;
+-using System.Collections;
+ using Game1.Assets.src.e;
+ using UnityEngine;
+ 
+@@ -71,7 +70,6 @@
+ 
+ 		public const int TRANS_ROT90 = 5;
+ 
+-		public static Hashtable cachedTextures = new Hashtable();
+ 
+ 		public static int addYWhenOpenKeyBoard;
+ 
+@@ -107,17 +105,15 @@
+ 
+ 		private float flipSpeed = 5f;
+ 
+-		private void cache(string key, Texture value)
+-		{
+-			if (cachedTextures.Count > 400)
+-			{
+-				cachedTextures.Clear();
+-			}
+-			if (value.width * value.height < GameCanvas.w * GameCanvas.h)
+-			{
+-				cachedTextures.Add(key, value);
+-			}
+-		}
++        // Match the old RGBA32 one-pixel textures' clamping without creating one
++        // texture (and string key) per animation colour/opacity.
++        private Color PixelTint(float alpha) => (Color32)new Color(r, g, b, alpha);
++
++        private static void PaintPixel(Rect rect, Color tint)
++        {
++            GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill,
++                true, 0f, tint, 0f, 0f);
++        }
+ 
+ 		public void translate(int tx, int ty)
+ 		{
+@@ -213,16 +209,6 @@
+ 				x2 += translateX;
+ 				y2 += translateY;
+ 			}
+-			string key = "dl" + r + g + b;
+-			Texture2D texture2D = (Texture2D)cachedTextures[key];
+-			if (texture2D == null)
+-			{
+-				texture2D = new Texture2D(1, 1);
+-				Color color = new Color(r, g, b);
+-				texture2D.SetPixel(0, 0, color);
+-				texture2D.Apply();
+-				cache(key, texture2D);
+-			}
+ 			Vector2 vector = new Vector2(x1, y1);
+ 			Vector2 vector2 = new Vector2(x2, y2) - vector;
+ 			float num = 57.29578f * Mathf.Atan(vector2.y / vector2.x);
+@@ -252,7 +238,7 @@
+ 			{
+ 				GUI.BeginGroup(new Rect(num3, num4, num5, num6));
+ 			}
+-			Graphics.DrawTexture(new Rect(vector.x - (float)num3, vector.y - (float)num2 - (float)num4, vector2.magnitude, nLine), texture2D);
++			PaintPixel(new Rect(vector.x - (float)num3, vector.y - (float)num2 - (float)num4, vector2.magnitude, nLine), PixelTint(1f));
+ 			if (isClip)
+ 			{
+ 				GUI.EndGroup();
+@@ -313,16 +299,6 @@
+ 				y1 += translateY;
+ 				x2 += translateX;
+ 				y2 += translateY;
+-			}
+-			string key = "dl" + r + g + b;
+-			Texture2D texture2D = (Texture2D)cachedTextures[key];
+-			if (texture2D == null)
+-			{
+-				texture2D = new Texture2D(1, 1);
+-				Color color = new Color(r, g, b);
+-				texture2D.SetPixel(0, 0, color);
+-				texture2D.Apply();
+-				cache(key, texture2D);
+ 			}
+ 			Vector2 vector = new Vector2(x1, y1);
+ 			Vector2 vector2 = new Vector2(x2, y2) - vector;
+@@ -353,7 +329,7 @@
+ 			{
+ 				GUI.BeginGroup(new Rect(num5, num6, num7, num8));
+ 			}
+-			Graphics.DrawTexture(new Rect(vector.x - (float)num5, vector.y - (float)num4 - (float)num6, vector2.magnitude, 1f), texture2D);
++			PaintPixel(new Rect(vector.x - (float)num5, vector.y - (float)num4 - (float)num6, vector2.magnitude, 1f), PixelTint(1f));
+ 			if (isClip)
+ 			{
+ 				GUI.EndGroup();
+@@ -382,18 +358,6 @@
+ 				num += (float)translateX;
+ 				num2 += (float)translateY;
+ 			}
+-			int num3 = 1;
+-			string key = "fr" + num3 + num3 + r + g + b + a;
+-			Texture2D texture2D = (Texture2D)cachedTextures[key];
+-			if (texture2D == null)
+-			{
+-				texture2D = new Texture2D(num3, num3);
+-				Color color = new Color(r, g, b, a);
+-				texture2D.SetPixel(0, 0, color);
+-				Image.setTextureQuality(texture2D);
+-				texture2D.Apply();
+-				cache(key, texture2D);
+-			}
+ 			int num4 = 0;
+ 			int num5 = 0;
+ 			if (isClip)
+@@ -409,7 +373,7 @@
+ 				}
+ 				GUI.BeginGroup(new Rect(num4, num5, num6, num7));
+ 			}
+-			GUI.DrawTexture(new Rect(num - (float)num4, num2 - (float)num5, w, h), texture2D, ScaleMode.StretchToFill, alphaBlend: false, 0f, Color.white, new Vector4(boderSize, boderSize, boderSize, boderSize), new Vector4(border, border, border, border));
++			GUI.DrawTexture(new Rect(num - (float)num4, num2 - (float)num5, w, h), Texture2D.whiteTexture, ScaleMode.StretchToFill, alphaBlend: false, 0f, PixelTint(a), new Vector4(boderSize, boderSize, boderSize, boderSize), new Vector4(border, border, border, border));
+ 			if (isClip)
+ 			{
+ 				GUI.EndGroup();
+@@ -431,18 +395,6 @@
+ 				x += translateX;
+ 				y += translateY;
+ 			}
+-			int width = 1;
+-			int height = 1;
+-			string key = "fr" + width + height + r + g + b + a;
+-			Texture2D texture2D = (Texture2D)cachedTextures[key];
+-			if (texture2D == null)
+-			{
+-				texture2D = new Texture2D(width, height);
+-				Color color = new Color(r, g, b, a);
+-				texture2D.SetPixel(0, 0, color);
+-				texture2D.Apply();
+-				cache(key, texture2D);
+-			}
+ 			int num = 0;
+ 			int num2 = 0;
+ 			int num3 = 0;
+@@ -463,7 +415,7 @@
+ 			{
+ 				GUI.BeginGroup(new Rect(num, num2, num3, num4));
+ 			}
+-			GUI.DrawTexture(new Rect(x - num, y - num2, w, h), texture2D);
++			PaintPixel(new Rect(x - num, y - num2, w, h), PixelTint(a));
+ 			if (isClip)
+ 			{
+ 				GUI.EndGroup();
+--- a/Assets/Scripts/NroPortableSaveMenu.cs
++++ b/Assets/Scripts/NroPortableSaveMenu.cs
+@@ -9,6 +9,14 @@
+     private static NroPortableSaveMenu instance;
+     internal static bool SaveOwnsModal => instance != null && (instance.opened || instance.picking);
+     internal static bool BlocksGameplay => Game1.OfflineItemWheelUi.IsOpen || Game1.OfflineTaiXiuUi.IsOpen || Game1.OfflineAiChatUi.IsOpen || Game1.NroCupUi.IsOpen || SaveOwnsModal || Game1.OfflineLivingWorldUi.IsOpen; // Practice remains on the native game canvas.
++
++    // Main.LateUpdate is the only caller, not a draw pass or an update that modals can suspend.
++    internal static void TickModal()
++    {
++        Game1.OfflineItemWheelUi.Tick();
++        Game1.OfflineTaiXiuUi.Tick();
++        Game1.OfflineAiChatUi.Tick();
++    }
+ 
+     private static float MenuScale(Rect safe) => Mathf.Clamp(safe.height / 430f, 0.8f, 3f);
+     // Chat is drawn by the native canvas in full-screen pixels, SAVE and the banner use safe-area units.
+--- a/Assets/Scripts/NroSaveCopy.cs
++++ b/Assets/Scripts/NroSaveCopy.cs
+@@ -192,9 +192,14 @@
+     internal static string CreatePortable(string slot)
+     {
+         var record = Read(slot, Prefix);
+-        if (!Valid(record) || !HasProgress(slot, Prefix))
++        if (!HasProgress(slot, Prefix))
+             throw new InvalidOperationException("Chưa có nhân vật hợp lệ để sao lưu.");
+-        return WritePortable("NRO-" + slot, record);
++        string json = VerifiedExportJson(record, slot);
++        Directory.CreateDirectory(TransferDir);
++        string target = Path.Combine(TransferDir, "NRO-" + slot + "-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")
++            + "-" + Guid.NewGuid().ToString("N") + ".json");
++        WriteVerified(target, json);
++        return target;
+     }
+ 
+     static Record ReadPortable(string path, string slot)
+@@ -608,14 +613,32 @@
+         PlayerPrefs.Save();
+         return true;
+     }
+-    static float next;
++    private static string VerifiedExportJson(Record record, string slot)
++    {
++        if (!ValidRecoveryRecord(record, slot))
++            throw new InvalidOperationException("Bản lưu hiện tại không hợp lệ. Bản sao cũ được giữ nguyên.");
++        string json = JsonUtility.ToJson(record);
++        if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxPortableBytes)
++            throw new InvalidOperationException("Bản lưu vượt quá 32 MB. Bản sao cũ được giữ nguyên.");
++        return json;
++    }
++
++    private static float next;
+     internal static void ExportCurrent(string slot)
+     {
+         if (staged != null || Time.realtimeSinceStartup < next) return;
+-        try {
+-            var r = Read(slot,Prefix);
+-            if (Valid(r)) WriteVerified(Path.Combine(Folder,slot+"-current.json"),JsonUtility.ToJson(r));
+-            next=Time.realtimeSinceStartup+15;
+-        } catch(Exception e) { Debug.LogException(e); }
++        next = Time.realtimeSinceStartup + 15f;
++        try
++        {
++            var record = Read(slot, Prefix);
++            if (!HasProgress(slot, Prefix)) return;
++            string json = VerifiedExportJson(record, slot);
++            WriteVerified(Path.Combine(Folder, slot + "-current.json"), json);
++        }
++        catch (Exception e)
++        {
++            next = Time.realtimeSinceStartup + 60f;
++            Debug.LogException(e);
++        }
+     }
+ }
+NRO_R88_PATCH
+git apply --check --whitespace=nowarn "$nro_r88_patch"
+git apply --whitespace=nowarn "$nro_r88_patch"
+rm -f -- "$nro_r88_patch"
+trap - EXIT
