@@ -35779,7 +35779,7 @@ writes={
     g/'NroHuyetLoiShield.cs.meta':b'fileFormatVersion: 2\nguid: 5af74495ae234d3eabb19faf89964642\n',
     d/'HuyetLoi.bytes':png,
     d/'HuyetLoi.bytes.meta':b'fileFormatVersion: 2\nguid: 782da15c67024ccea41ee00c00a78521\n',
-    Path('Assets/Resources/RankedEffects.meta'):b'fileFormatVersion: 2\nguid: 40a46ff1e96b4d62a79662e56f0b021\nfolderAsset: yes\n',
+    Path('Assets/Resources/RankedEffects.meta'):b'fileFormatVersion: 2\nguid: 40a46ff1e96b4d62a79662e56f0b0219\nfolderAsset: yes\nDefaultImporter:\n  externalObjects: {}\n  userData:\n  assetBundleName:\n  assetBundleVariant:\n',
 }
 for f in writes:assert not f.exists(), str(f)
 for f,data in writes.items():
