@@ -39774,3 +39774,1907 @@ git apply --check --whitespace=nowarn "$nro_r64_patch"
 git apply --whitespace=nowarn "$nro_r64_patch"
 rm -f -- "$nro_r64_patch"
 trap - EXIT
+
+# R65: normal party invites must not use chat-goal availability.
+nro_r65_patch=$(mktemp)
+trap 'rm -f -- "$nro_r65_patch"' EXIT
+cat > "$nro_r65_patch" <<'NRO_R65_PARTY_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiSocial.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiSocial.cs
+@@ -120,7 +120,21 @@
+             if(action=="leave"){
+                 bool exited=b.Leave(a,Human);if(w.LegacyAlly(a))exited=w.Team(id,false)||exited;
+                 if(exited)Changed();text=exited?"Đã rời tổ đội.":"Hai bạn chưa cùng nhóm.";return exited;}
+-            if(!Local(id)||!Available(id)){text="Người này đang bận hoặc đã rời map.";return false;}
++            // A normal party invite can be accepted while training, hunting,
++            // or holding an ordinary AI goal. CanReply is for conversations
++            // and other actions, not admission to the player's party.
++            if(action=="party")
++            {
++                if(!Local(id)){text="Người này đã rời map.";return false;}
++                var citizen=w.ReadState(id);
++                if(citizen.hp<=0){text="Người này đang chờ hồi sinh.";return false;}
++                if(OfflineLivingDuel.Owns(id)||w.SparPose(id,out _,out _,out _,out _)||
++                    NroCup.TryArenaPose(id,out var pose)&&!pose.Waiting)
++                {text="Người này đang trong trận đấu. Hãy mời lại khi trận kết thúc.";return false;}
++                if(IsPlayerParty(id)){text=prof.Name+" đã ở trong nhóm.";return true;}
++                if(!CanAddPlayerPartyMember(id)){text="Nhóm đã đủ 3 người.";return false;}
++            }
++            else if(!Local(id)||!Available(id)){text="Người này đang bận hoặc đã rời map.";return false;}
+             if(action=="friend" && prof.Friend){text="Hai bạn đã kết bạn.";return true;}
+             if(!b.Will(a,Human,action)){text=prof.Name+": Lúc khác nhé.";return false;}
+             if(action=="duel")return confirmedWager?OfflineLivingWorld.TryInviteWager(id,out text):
+NRO_R65_PARTY_PATCH
+git apply --check --whitespace=nowarn "$nro_r65_patch"
+git apply --whitespace=nowarn "$nro_r65_patch"
+rm -f -- "$nro_r65_patch"
+trap - EXIT
+
+# R66: 1-second unlocked disciple Kame; scope only the disciple's Kame.
+nro_r66_patch=$(mktemp)
+trap 'rm -f -- "$nro_r66_patch"' EXIT
+cat > "$nro_r66_patch" <<'NRO_R66_KAME_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
+@@ -346,5 +346,6 @@
+                 return;
+             }
+-            if (pet.skillPaint != null || now < nextDecision || monkeyAt != 0f)
++            if (pet.skillPaint != null || monkeyAt != 0f ||
++                (now < nextDecision && !KameDueBeforeDecision(target)))
+             {
+                 return;
+@@ -399,8 +400,21 @@
+         }
+ 
+-        private bool TryUse(int slot, Mob target, float now)
+-        {
+-            Skill skill = pet.arrPetSkill[slot];
+-            if (skill.template == null || (slot == 3 && pet.isMonkey != 0))
++        private const int KameSlot = 1;
++        private const int KameCooldownMs = 1000;
++
++        private bool FastKame(int slot, Skill skill) =>
++            slot == KameSlot && skill?.template?.id == 1 && pet.cPower >= UnlockPower[KameSlot];
++
++        private bool KameDueBeforeDecision(Mob target)
++        {
++            return FastKame(KameSlot, pet.arrPetSkill[KameSlot]) &&
++                CanUse(KameSlot, target, mSystem.currentTimeMillis(), out _, out _);
++        }
++
++        private bool CanUse(int slot, Mob target, long clock, out Skill skill, out long cost)
++        {
++            skill = pet.arrPetSkill[slot];
++            cost = 0;
++            if (skill?.template == null || (slot == 3 && pet.isMonkey != 0))
+             {
+                 return false;
+@@ -412,11 +426,16 @@
+                 return false;
+             }
++            cost = skill.template.manaUseType == 1 ? NroSafeStats.PercentOf(pet.cMPFull, skill.manaUse) : skill.manaUse;
++            int cooldown = FastKame(slot, skill) ? KameCooldownMs : skill.coolDown;
++            return clock - skill.lastTimeUseThisSkill >= cooldown && pet.cMP >= cost;
++        }
++
++        private bool TryUse(int slot, Mob target, float now)
++        {
+             long clock = mSystem.currentTimeMillis();
+-            long cost = skill.template.manaUseType == 1 ? NroSafeStats.PercentOf(pet.cMPFull, skill.manaUse) : skill.manaUse;
+-            if (clock - skill.lastTimeUseThisSkill < skill.coolDown || pet.cMP < cost)
++            if (!CanUse(slot, target, clock, out Skill skill, out long cost))
+             {
+                 return false;
+             }
+-
+             pet.cMP -= cost;
+             skill.lastTimeUseThisSkill = clock;
+NRO_R66_KAME_PATCH
+git apply --check --whitespace=nowarn "$nro_r66_patch"
+git apply --whitespace=nowarn "$nro_r66_patch"
+rm -f -- "$nro_r66_patch"
+trap - EXIT
+
+# R67: cap base attack at 31,000 for the offline player and disciple only.
+nro_r67_patch=$(mktemp)
+trap 'rm -f -- "$nro_r67_patch"' EXIT
+cat > "$nro_r67_patch" <<'NRO_R67_BASEATTACK_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1357,6 +1357,12 @@
+ 
+         internal static void PreviewCostume(Char model, Item item) => economy.PreviewOutfit(model, item);
+ 
++        internal const long MaxBaseAttack = 31000L;
++        // The raw base is retained for existing saves; only its effective
++        // contribution is capped before any gear, buff or fusion calculation.
++        internal static long EffectiveBaseAttack(Char unit) =>
++            global::System.Math.Min(unit.cDamGoc, MaxBaseAttack);
++
+         internal static bool TryPotentialQuote(Char unit, bool forPet, int stat, int count, out long price, out long gain)
+         {
+             price = gain = 0;
+@@ -1371,8 +1377,10 @@
+                 case 4: basis = unit.cCriticalGoc; break;
+                 default: return false;
+             }
+-            // Keep the existing main critical cap and disciple save-loader cap.
+-            long ceiling = stat == 4 ? (forPet ? Panel.t_tiemnang.Length : 10)
++            // Quote from the raw base so legacy values above the cap cannot
++            // be charged for another attack upgrade. Other stat caps are unchanged.
++            long ceiling = stat == 2 ? MaxBaseAttack
++                : stat == 4 ? (forPet ? Panel.t_tiemnang.Length : 10)
+                 : forPet ? LocalDisciple.MaxBaseStat : long.MaxValue;
+             return NroSafeStats.TryPotentialQuote(basis, ceiling, stat, count, Panel.t_tiemnang, out price, out gain);
+         }
+@@ -1393,7 +1401,8 @@
+             Char player = Char.myCharz();
+             if (!TryPotentialQuote(player, false, stat, count, out long price, out long gain))
+             {
+-                GameScr.info1.addInfo("Không thể nâng thêm chỉ số này.", 0);
++                GameScr.info1.addInfo(stat == 2 && player.cDamGoc >= MaxBaseAttack
++                    ? "Sức đánh gốc đã đạt giới hạn 31.000." : "Không thể nâng thêm chỉ số này.", 0);
+                 return;
+             }
+             if (player.cTiemNang < price)
+@@ -2852,7 +2861,8 @@
+             player.cTiemNang = ReadNonNegative(saved[5], 0);
+             player.cHP = player.cHPFull = player.cHPGoc = global::System.Math.Max(100L, ReadNonNegative(saved[6], 100));
+             player.cMP = player.cMPFull = player.cMPGoc = global::System.Math.Max(100L, ReadNonNegative(saved[7], 100));
+-            player.cDamFull = player.cDamGoc = global::System.Math.Max(10L, ReadNonNegative(saved[8], 10));
++            player.cDamGoc = global::System.Math.Max(10L, ReadNonNegative(saved[8], 10));
++            player.cDamFull = EffectiveBaseAttack(player);
+             player.cDefull = player.cDefGoc = ReadNonNegative(saved[9], 0);
+             player.cCriticalFull = player.cCriticalGoc = (int)global::System.Math.Min(20L, ReadNonNegative(saved[10], 0));
+         }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
+@@ -149,7 +149,7 @@
+             int factor = pet.isMonkey != 0 ? 2 : 1;
+             pet.cHPFull = NroSafeStats.Multiply(pet.cHPGoc, factor);
+             pet.cMPFull = pet.cMPGoc;
+-            pet.cDamFull = NroSafeStats.Multiply(pet.cDamGoc, factor);
++            pet.cDamFull = NroSafeStats.Multiply(LocalTraining.EffectiveBaseAttack(pet), factor);
+             pet.cDefull = pet.cDefGoc;
+             pet.cCriticalFull = pet.cCriticalGoc;
+             economy.ApplyDiscipleGear(pet);
+@@ -171,7 +171,8 @@
+         {
+             if (IsFused) { OfflineEconomy.Message("Hãy tách hợp thể trước."); return; }
+             if (!LocalTraining.TryPotentialQuote(pet, true, stat, count, out long price, out long gain))
+-            { OfflineEconomy.Message("Không thể nâng thêm."); return; }
++            { OfflineEconomy.Message(stat == 2 && pet.cDamGoc >= LocalTraining.MaxBaseAttack
++                ? "Sức đánh gốc đệ tử đã đạt giới hạn 31.000." : "Không thể nâng thêm."); return; }
+             if (price > pet.cTiemNang) { OfflineEconomy.Message("Không đủ tiềm năng đệ tử."); return; }
+             long hp = pet.cHPFull, ki = pet.cMPFull;
+             switch (stat)
+@@ -306,7 +307,7 @@
+             pet.petStatus = Fusion;
+             fusionHP = earring != null && pet.isMonkey != 0 ? pet.cHPGoc : pet.cHPFull;
+             fusionKI = pet.cMPFull;
+-            fusionAttack = earring != null && pet.isMonkey != 0 ? pet.cDamGoc : pet.cDamFull;
++            fusionAttack = earring != null && pet.isMonkey != 0 ? LocalTraining.EffectiveBaseAttack(pet) : pet.cDamFull;
+         }
+ 
+         private void FinishModeChange()
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -1207,7 +1207,7 @@
+             long oldHealthLimit = player.cHPFull;
+             player.cHPFull = player.cHPGoc;
+             player.cMPFull = player.cMPGoc;
+-            player.cDamFull = player.cDamGoc;
++            player.cDamFull = LocalTraining.EffectiveBaseAttack(player);
+             player.cDefull = player.cDefGoc;
+             player.cCriticalFull = player.cCriticalGoc;
+             player.head = CreateCharScr.hairIDOld[0][0];
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
+@@ -5208,9 +5208,11 @@
+                 if (i == 2)
+                 {
+                     SmallImage.drawSmallImage(g, 568, num5 + 4, num6 + 4, 0, 0);
+-                    string st3 = mResources.hit_point + " " + mResources.root + ": " + NinjaUtil.getMoneys(@char.cDamGoc);
++                    string st3 = mResources.hit_point + " " + mResources.root + ": " +
++                        NinjaUtil.getMoneys(LocalTraining.HasDisciple ? LocalTraining.EffectiveBaseAttack(@char) : @char.cDamGoc);
+                     mFont.tahoma_7b_blue.drawString(g, st3, num2 + 5, num3 + 3, 0);
+-                    mFont.tahoma_7_green2.drawString(g, NinjaUtil.getMoneys(@char.cDamGoc * 100) + " " + mResources.potential + ": " + mResources.increase + " " + @char.damFrom1000TiemNang, num2 + 5, num3 + 15, 0);
++                    mFont.tahoma_7_green2.drawString(g, LocalTraining.HasDisciple ? OfflinePotentialLabel(@char, true, 2) :
++                        NinjaUtil.getMoneys(@char.cDamGoc * 100) + " " + mResources.potential + ": " + mResources.increase + " " + @char.damFrom1000TiemNang, num2 + 5, num3 + 15, 0);
+                 }
+                 if (i == 3)
+                 {
+@@ -5519,7 +5521,8 @@
+                 if (i == 2)
+                 {
+                     SmallImage.drawSmallImage(g, 568, num5 + 4, num6 + 4, 0, 0);
+-                    string st3 = mResources.hit_point + " " + mResources.root + ": " + NinjaUtil.getMoneys(Char.myCharz().cDamGoc);
++                    string st3 = mResources.hit_point + " " + mResources.root + ": " +
++                        NinjaUtil.getMoneys(LocalTraining.IsPlaying ? LocalTraining.EffectiveBaseAttack(Char.myCharz()) : Char.myCharz().cDamGoc);
+                     mFont.tahoma_7b_blue.drawString(g, st3, num2 + 5, num3 + 3, 0);
+                     mFont.tahoma_7_green2.drawString(g, LocalTraining.IsPlaying ? OfflinePotentialLabel(Char.myCharz(), false, 2) : NinjaUtil.getMoneys(Char.myCharz().cDamGoc * 100) + " " + mResources.potential + ": " + mResources.increase + " " + Char.myCharz().damFrom1000TiemNang, num2 + 5, num3 + 15, 0);
+                 }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/ModFunc.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/ModFunc.cs
+@@ -2128,11 +2128,16 @@
+             var unit = pet ? Char.myPetz() : autoPointOwner;
+             int stat = indexAutoPoint;
+             long basis = stat == 0 ? unit.cHPGoc : stat == 1 ? unit.cMPGoc : stat == 2
+-                ? unit.cDamGoc : stat == 3 ? unit.cDefGoc : unit.cCriticalGoc;
+-            if (basis >= pointIncrease)
+-            { StopOfflineAutoIncreasePoint("Đã đạt chỉ số yêu cầu."); return; }
++                ? LocalTraining.EffectiveBaseAttack(unit) : stat == 3 ? unit.cDefGoc : unit.cCriticalGoc;
++            long goal = stat == 2 ? global::System.Math.Min((long)pointIncrease, LocalTraining.MaxBaseAttack) : pointIncrease;
++            if (basis >= goal)
++            {
++                StopOfflineAutoIncreasePoint(stat == 2 && basis >= LocalTraining.MaxBaseAttack
++                    ? "Sức đánh gốc đã đạt giới hạn 31.000." : "Đã đạt chỉ số yêu cầu.");
++                return;
++            }
+             long step = stat <= 1 ? 20L : 1L;
+-            int high = (int)global::System.Math.Min(stat == 4 ? 1L : 100L, ((long)pointIncrease - basis) / step);
++            int high = (int)global::System.Math.Min(stat == 4 ? 1L : 100L, (goal - basis) / step);
+             if (high <= 0)
+             { StopOfflineAutoIncreasePoint("Đã gần mức yêu cầu; không nâng vượt số đã chọn."); return; }
+             int low = 1, accepted = 0;
+NRO_R67_BASEATTACK_PATCH
+git apply --check --whitespace=nowarn "$nro_r67_patch"
+git apply --whitespace=nowarn "$nro_r67_patch"
+rm -f -- "$nro_r67_patch"
+trap - EXIT
+
+# R68: permanent Ba Hat Mit charms, with no countdown.
+nro_r68_patch=$(mktemp)
+trap 'rm -f -- "$nro_r68_patch"' EXIT
+cat > "$nro_r68_patch" <<'NRO_R68_PERMANENT_CHARMS'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
+@@ -22,6 +22,7 @@
+         {
+             public int item;
+             public long expires;
++            public bool permanent;
+         }
+ 
+         [Serializable]
+@@ -105,11 +106,23 @@
+             shopBloodApplied = blood;
+         }
+ 
++        private static bool IsHatMitCharm(int item) =>
++            item == Wisdom || item == Strength || item == Toughness || item == Prestige ||
++            item == Immortality || item == Stamina || item == Magnet || item == DiscipleCharm ||
++            item == WisdomTriple || item == WisdomQuadruple;
++
++        private static bool IsHatMitOffer(OfflineAdventureData.Offer offer) =>
++            offer != null && offer.npc == 21 && TimedCharmTicks(offer) > 0;
++
++        private static bool IsLegacyHatMitOffer(OfflineAdventureData.Offer offer) =>
++            IsHatMitOffer(offer) && offer.category != "Bùa 1 tháng";
++
++        private static string VisibleShopCategory(string category) =>
++            category == "Bùa 1 tháng" ? "Bùa vĩnh viễn" : category;
++
+         private static long TimedCharmTicks(OfflineAdventureData.Offer offer)
+         {
+-            if (offer.item != Wisdom && offer.item != Strength && offer.item != Toughness && offer.item != Prestige
+-                && offer.item != Immortality && offer.item != Stamina && offer.item != Magnet && offer.item != DiscipleCharm
+-                && offer.item != WisdomTriple && offer.item != WisdomQuadruple) return 0;
++            if (offer == null || !IsHatMitCharm(offer.item)) return 0;
+             switch (offer.category)
+             {
+                 case "Bùa 1 giờ": return TimeSpan.FromHours(1).Ticks;
+@@ -124,15 +137,44 @@
+             return offers.TryGetValue(item.itemId, out OfflineAdventureData.Offer offer) && TimedCharmTicks(offer) > 0;
+         }
+ 
++        private static bool IsPermanentHatMitCharm(TimedCharm charm) =>
++            charm != null && charm.permanent && IsHatMitCharm(charm.item);
++
++        private static bool CharmActiveAt(TimedCharm charm, long now) =>
++            charm != null && (IsPermanentHatMitCharm(charm) || charm.expires > now);
++
++        private void RestoreHatMitCharms(long now)
++        {
++            // Legacy records lack an offer tier. Only promote already-active
++            // Bà Hạt Mít entitlements, never expired or unrelated records.
++            foreach (TimedCharm charm in wallet.charms)
++                if (charm != null && charm.expires > now && IsHatMitCharm(charm.item))
++                    charm.permanent = true;
++        }
++
++        private bool HasPermanentHatMitCharm(int item) =>
++            Array.Exists(wallet.charms, charm => IsPermanentHatMitCharm(charm) && charm.item == item);
++
++        private TimedCharm GetOrCreateCharm(int item)
++        {
++            TimedCharm charm = Array.Find(wallet.charms, entry => entry != null && entry.item == item);
++            if (charm != null) return charm;
++            charm = new TimedCharm { item = item };
++            wallet.charms = wallet.charms.Concat(new[] { charm }).ToArray();
++            return charm;
++        }
++
++        private bool ActivatePermanentHatMitCharm(int item)
++        {
++            if (!IsHatMitCharm(item) || HasPermanentHatMitCharm(item)) return false;
++            GetOrCreateCharm(item).permanent = true;
++            return true;
++        }
++
+         private void ActivateCharm(int item, long duration)
+         {
+             long now = DateTime.UtcNow.Ticks;
+-            TimedCharm charm = Array.Find(wallet.charms, entry => entry.item == item);
+-            if (charm == null)
+-            {
+-                charm = new TimedCharm { item = item };
+-                wallet.charms = wallet.charms.Concat(new[] { charm }).ToArray();
+-            }
++            TimedCharm charm = GetOrCreateCharm(item);
+             long start = global::System.Math.Max(now, charm.expires);
+             charm.expires = start + global::System.Math.Min(duration, DateTime.MaxValue.Ticks - start);
+         }
+@@ -142,8 +184,9 @@
+             long now = DateTime.UtcNow.Ticks;
+             foreach (TimedCharm item in wallet.charms)
+             {
+-                if (item != null && item.item >= 0 && item.item <= short.MaxValue)
+-                    hud.AddItem((short)item.item, OfflineTimerHud.EffectMs(item.expires, now));
++                if (item == null || item.item < 0 || item.item > short.MaxValue) continue;
++                if (IsPermanentHatMitCharm(item)) hud.AddUntimedItem((short)item.item);
++                else hud.AddItem((short)item.item, OfflineTimerHud.EffectMs(item.expires, now));
+             }
+ 
+             int armor = TrainingArmorModifier();
+@@ -157,7 +200,7 @@
+         internal bool HasCharm(int item)
+         {
+             long now = DateTime.UtcNow.Ticks;
+-            return Array.Exists(wallet.charms, charm => charm.item == item && charm.expires > now);
++            return Array.Exists(wallet.charms, charm => CharmActiveAt(charm, now) && charm.item == item);
+         }
+ 
+ 
+@@ -384,7 +427,7 @@
+         internal void ShowExtras()
+         {
+             var list = new MyVector();
+-            list.addElement(new Command("Bùa 1 tháng", () => Shop(21, 16)));
++            list.addElement(new Command("Bùa vĩnh viễn", () => Shop(21, 16)));
+             list.addElement(new Command("Bùa đang dùng", ShowCharms));
+             list.addElement(new Command("Cánh & Pet tu tiên",OpenSpirits));
+             list.addElement(new Command("Shop đeo lưng", () => Shop(72, 41)));
+@@ -402,11 +445,12 @@
+         internal void ShowCharms()
+         {
+             long now = DateTime.UtcNow.Ticks;
+-            var active = wallet.charms.Where(entry => entry.expires > now).OrderBy(entry => entry.item)
++            var active = wallet.charms.Where(entry => CharmActiveAt(entry, now)).OrderBy(entry => entry.item)
+                 .Select(entry =>
+                 {
++                    string name = ItemTemplates.get((short)entry.item).name;
++                    if (IsPermanentHatMitCharm(entry)) return name + " · Đang dùng";
+                     TimeSpan remaining = TimeSpan.FromTicks(entry.expires - now);
+-                    string name = ItemTemplates.get((short)entry.item).name;
+                     if (IsShopBoost(entry.item))
+                         return name + " · " + remaining.Minutes + ":" + remaining.Seconds.ToString("D2") + " · " + ShopBoostText(entry.item);
+                     return name + " · " + remaining.Days + " ngày " + remaining.Hours + " giờ";
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -85,7 +85,8 @@
+             InstallShopBoosts(shopData);
+             InstallGrowthBoards(shopData);
+             offers = shopData.offers.ToDictionary(offer => offer.id);
+-            orderedOffers = shopData.offers.ToArray();
++            // Preserve old offer IDs in the save dictionary, but sell only the old monthly stock.
++            orderedOffers = shopData.offers.Where(offer => !IsLegacyHatMitOffer(offer)).ToArray();
+             accessories = OfflineAdventureData.Load<AccessoryCatalog>("offline_accessories").entries.ToDictionary(entry => entry.item);
+             var optionDefinitions = OfflineAdventureData.Load<OptionCatalog>("item_option_template").entries;
+             GameScr.gI().iOptionTemplates = new ItemOptionTemplate[optionDefinitions.Max(entry => entry.id) + 1];
+@@ -136,6 +137,7 @@
+                 .GroupBy(item => new { item.route, item.map, item.item })
+                 .Select(records => records.First()).Take(512).ToList();
+             wallet.charms = wallet.charms ?? Array.Empty<TimedCharm>();
++            RestoreHatMitCharms(DateTime.UtcNow.Ticks);
+             RestoreItems(wallet.bag, player.arrItemBag);
+             InstallUnlimitedBeans();
+             RestoreItems(wallet.body, player.arrItemBody);
+@@ -660,7 +662,7 @@
+                 case "Shop linh thú": return new[] {"Linh", "thú"};
+                 case "Shop đặt biệt": case "Sách Đặc biệt": return new[] {"Đặc", "biệt"};
+                 case "Cửa hàng Whis": return new[] {"Cửa hàng", "Whis"};
+-                case "Bùa 1 tháng": return new[] {"Bùa", "30 ngày"};
++                case "Bùa 1 tháng": return new[] {"Bùa", "Vĩnh viễn"};
+                 case "Bùa 1 giờ": return new[] {"Bùa", "1 giờ"};
+                 case "Bùa 8 giờ": return new[] {"Bùa", "8 giờ"};
+             }
+@@ -766,7 +768,7 @@
+                 foreach (var group in groups)
+                 {
+                     string groupId = group.Key;
+-                    choices.addElement(new Command(group.First().category, () => Shop(npc, groupId)));
++                    choices.addElement(new Command(VisibleShopCategory(groupId), () => Shop(npc, groupId)));
+                 }
+                 choices.addElement(new Command("Bán đồ", () => Inventory(true)));
+                 GameCanvas.menu.startAt(choices, 0);
+@@ -803,6 +805,10 @@
+ 
+         private void ConfirmBuy(OfflineAdventureData.Offer offer)
+         {
++            if (IsLegacyHatMitOffer(offer))
++            { GameCanvas.startOKDlg("Hãy chọn bùa vĩnh viễn trong cửa hàng Bà Hạt Mít."); return; }
++            if (IsHatMitOffer(offer) && HasPermanentHatMitCharm(offer.item))
++            { GameCanvas.startOKDlg("Bạn đã có bùa này. Không trừ Ngọc Xanh."); return; }
+             Item display = CreateItem(offer, 1);
+             if (!IsShopBoost(offer.item) && !Collectible(offer.item) && offer.item != 521 && TimedCharmTicks(offer) == 0 && display.template.type != Item.TYPE_DAUTHAN
+                 && EquipmentSlot(display) < 0 && !IsCapsule(display.template.id) && !IsPorata(display.template.id) && !IsCrystal(display.template.id))
+@@ -810,8 +816,8 @@
+             string info = OfflineGearScreen.GearName(display) + "\n" + PriceLabel(offer.price);
+             if (IsShopBoost(offer.item))
+                 info += "\nDùng trong Hành trang: " + ShopBoostText(offer.item) + " trong 10 phút.";
+-            else if (TimedCharmTicks(offer) > 0)
+-                info += "\nCó hiệu lực ngay trong " + offer.category + ". Mua thêm sẽ nối hạn.";
++            else if (IsHatMitOffer(offer))
++                info += "\nCó hiệu lực vĩnh viễn ngay sau khi mua.";
+             else if (IsTrainingArmor(offer.item))
+                 info += "\nMặc: giảm " + TrainingArmorRankPercent(offer.item) +
+                     "% Sức đánh và tích thời gian. Tháo: tăng Sức đánh trong thời gian đã tích." +
+@@ -839,16 +845,20 @@
+ 
+         private void Buy(OfflineAdventureData.Offer offer)
+         {
++            if (IsLegacyHatMitOffer(offer)) return;
++            bool hatMit = IsHatMitOffer(offer);
++            if (hatMit && HasPermanentHatMitCharm(offer.item))
++            { Message("Bạn đã có bùa này. Không trừ Ngọc Xanh."); return; }
+             if (wallet.gems < offer.price)
+             {
+                 GameCanvas.startOKDlg("Không đủ Ngọc Xanh.");
+                 return;
+             }
+             ItemTemplate template = ItemTemplates.get((short)offer.item);
+-            if (TimedCharmTicks(offer) > 0)
+-            {
++            if (hatMit)
++            {
++                if (!ActivatePermanentHatMitCharm(offer.item)) return;
+                 wallet.gems -= offer.price;
+-                ActivateCharm(offer.item, TimedCharmTicks(offer));
+                 UpdateBalance();
+                 LocalTraining.Save();
+                 Message("Đã kích hoạt " + template.name);
+@@ -1033,7 +1043,13 @@
+             }
+             else if (IsMonthlyItem(item))
+             {
+-                ActivateCharm(item.template.id, TimedCharmTicks(offers[item.itemId]));
++                var offer = offers[item.itemId];
++                if (IsHatMitOffer(offer))
++                {
++                    if (!ActivatePermanentHatMitCharm(item.template.id))
++                    { Message("Bạn đã có bùa này. Chưa dùng thêm."); return; }
++                }
++                else ActivateCharm(item.template.id, TimedCharmTicks(offer));
+                 RemoveOne(index);
+                 Message("Đã kích hoạt " + item.template.name);
+             }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -7465,6 +7465,7 @@
+         {
+             internal int Icon;
+             internal long Remaining;
++            internal bool Untimed;
+ 
+         }
+ 
+@@ -7478,6 +7479,12 @@
+         {
+             if (remainingMs <= 0) return;
+             Add(ItemTemplates.get(item)?.iconID ?? -1, remainingMs);
++        }
++
++        internal void AddUntimedItem(short item)
++        {
++            entries.Add(new Counter { Icon = ItemTemplates.get(item)?.iconID ?? -1,
++                Remaining = long.MaxValue, Untimed = true });
+         }
+ 
+         internal static long EffectMs(float seconds)
+@@ -7612,6 +7619,11 @@
+             {
+                 mFont.tahoma_7_white.drawString(g, "HL", x + 10, y + 3, mFont.CENTER);
+             }
++            if (counter.Untimed)
++            {
++                mFont.tahoma_7b_white.drawString(g, "Bùa", x + 31, y + 3, mFont.CENTER, mFont.tahoma_7b_dark);
++                return;
++            }
+             long key = DisplayKey(counter.Remaining);
+             if (labels[cell] == null || labelKeys[cell] != key)
+             {
+NRO_R68_PERMANENT_CHARMS
+git apply --check --whitespace=nowarn "$nro_r68_patch"
+git apply --whitespace=nowarn "$nro_r68_patch"
+rm -f -- "$nro_r68_patch"
+trap - EXIT
+
+# R69: native air approach for the offline player's auto-training only.
+nro_r69_patch=$(mktemp)
+trap 'rm -f -- "$nro_r69_patch"' EXIT
+cat > "$nro_r69_patch" <<'NRO_R69_FLYING_TRAINER'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1443,11 +1443,11 @@
+                     { skill = learned; break; }
+             }
+             if (skill != null && (IsRuntimeAttack(skill.template.id) || skill.template.id == TeleportSwordId)) return;
+-            if (skill == null || global::System.Math.Abs(target.x - player.cx) > skill.dx + 16 ||
+-                global::System.Math.Abs(target.y - player.cy) > skill.dy + 12)
+-            {
+-                return;
+-            }
++            if (skill == null) return;
++            bool nativeReach = global::System.Math.Abs(target.x - player.cx) <= skill.dx + 16 &&
++                global::System.Math.Abs(target.y - player.cy) <= skill.dy + 12;
++            bool airContact = AcceptTrainingFlyingContact(player, target, skill);
++            if (!nativeReach && !airContact) return;
+ 
+             ApplyLocalHit(target, skill, player);
+         }
+@@ -2115,10 +2115,19 @@
+             p.statusMe = 1;
+         }
+ 
++        private static bool TrainFlyingMob(Mob m)
++        {
++            int type = m?.getTemplate()?.type ?? -1;
++            return (type == 4 || type == 5) && !m.isBoss;
++        }
++
+         private static bool TrainTarget(Mob m)
+         {
+-            return m != null && m.hp > 0 && !m.isDie && m.status > 1 && actors.Contains(m) && MayAssist(m)
+-                && m.x >= 24 && m.x <= TileMap.pxw - 24 && m.y >= 36 && m.y <= TileMap.pxh - 24;
++            if (m == null || m.hp <= 0 || m.isDie || m.status <= 1 || !actors.Contains(m) || !MayAssist(m))
++                return false;
++            bool flying = TrainFlyingMob(m);
++            int x = flying ? m.getX() : m.x, y = flying ? m.getY() : m.y;
++            return x >= 24 && x <= TileMap.pxw - 24 && y >= (flying ? 0 : 36) && y <= TileMap.pxh - 24;
+         }
+ 
+         private static bool TrainFooting(int x, int row)
+@@ -2275,7 +2284,7 @@
+         }
+ 
+         private static Skill TrainSkillAt(Char p, Mob target, int x, int y, float now, long ms,
+-            bool movement, bool ordinary)
++            bool movement, bool ordinary, bool airApproach = false)
+         {
+             Skill choice = null;
+             int hotbar = GameScr.onScreenSkill.Length;
+@@ -2286,7 +2295,7 @@
+                 if (i == hotbar && choice != null) break;
+                 Skill sk = TrainCandidate(p, i);
+                 if (!TrainReady(p, sk, now, ms, out int id) ||
+-                    ((ordinary || i >= hotbar) && !TrainBasicSkill(p, sk))) continue;
++                    ((ordinary || i >= hotbar || airApproach) && !TrainBasicSkill(p, sk))) continue;
+                 bool support = id == 19 || id == 27;
+                 if (support && (movement || (id == 19 ? HasShield(p) : now < transformedUntil))) continue;
+                 if (id == 24)
+@@ -2316,9 +2325,57 @@
+             return false;
+         }
+ 
++        private static bool TrainAirLane(Char p, int x, int y)
++        {
++            if (x < 32 || x > TileMap.pxw - 32 || y < p.chh + 8 || y > TileMap.pxh - 48) return false;
++            int dx = x - p.cx, dy = y - p.cy;
++            int steps = (Mathf.Max(Mathf.Abs(dx), Mathf.Abs(dy)) + 7) / 8;
++            if (steps == 0) return false;
++            for (int i = 1; i <= steps; i++)
++            {
++                int px = p.cx + dx * i / steps, py = p.cy + dy * i / steps;
++                if (px < 16 || px > TileMap.pxw - 16 || py < p.chh + 4 || py > TileMap.pxh - 24) return false;
++                const int blocked = 2 | 4 | 8 | 8192;
++                if (((TileMap.tileTypeAtPixel(px, py - 3) |
++                    TileMap.tileTypeAtPixel(px, py - p.chh) |
++                    TileMap.tileTypeAtPixel(px - p.chw, py - 5) |
++                    TileMap.tileTypeAtPixel(px + p.chw, py - 5)) & blocked) != 0) return false;
++                foreach (var portal in currentMap.portals)
++                    if (portal.Contains(px, py, 18)) return false;
++            }
++            return true;
++        }
++
++        private static bool TrainAirPlan(Char p, Mob target, float now, long ms, bool ordinary, out Vector2Int point)
++        {
++            point = new Vector2Int(p.cx, p.cy);
++            if (!TrainFlyingMob(target) || p.isMount || p.isStartMount || p.isEndMount ||
++                (ReferenceEquals(target, trainAirAvoidMob) && now < trainAirAvoidUntil)) return false;
++            int tx = target.getX(), ty = target.getY();
++            int dir = p.cx <= tx ? -1 : 1;
++            int best = int.MaxValue;
++            for (int col = 0; col < 3; col++)
++            {
++                int x = Mathf.Clamp(tx + (col == 0 ? 18 * dir : col == 1 ? 0 : -18 * dir), 32, TileMap.pxw - 32);
++                for (int row = 0; row < 3; row++)
++                {
++                    int y = Mathf.Clamp(ty + (row == 0 ? -12 : row == 1 ? 0 : 12), p.chh + 8, TileMap.pxh - 48);
++                    int dx = Mathf.Abs(x - p.cx), dy = Mathf.Abs(y - p.cy);
++                    int score = dx + dy + col * 3 + row * 8;
++                    if (score >= best || (dx <= 4 && dy <= 4) ||
++                        TrainSkillAt(p, target, x, y, now, ms, true, ordinary, airApproach: true) == null ||
++                        !TrainAirLane(p, x, y)) continue;
++                    point = new Vector2Int(x, y);
++                    best = score;
++                }
++            }
++            return best < int.MaxValue;
++        }
++
+         private static bool TrainPlan(Char p, Mob target, float now, long ms, bool ordinary, out Skill skill,
+-            out Vector2Int point)
+-        {
++            out Vector2Int point, out bool airborne)
++        {
++            airborne = false;
+             point = new Vector2Int(p.cx, p.cy);
+             skill = TrainSkillAt(p, target, p.cx, p.cy, now, ms, false, ordinary);
+             if (skill != null) return true; // Do not move into melee range for an in-range attack.
+@@ -2327,30 +2384,36 @@
+             // With no affordable, ready offensive skill even a perfect footing cannot help.
+             // Avoid scanning all terrain/skill combinations through every cooldown on busy maps.
+             if (!TrainHasReadyTravelSkill(p, now, ms, ordinary)) return false;
+-            int side = p.cx <= target.x ? -1 : 1;
++            bool flying = TrainFlyingMob(target);
++            int tx = flying ? target.getX() : target.x, ty = flying ? target.getY() : target.y;
++            int side = p.cx <= tx ? -1 : 1;
+             int best = int.MaxValue;
+             for (int j = 0; j < 3; j++)
+             {
+-                int x = target.x + (j == 0 ? side * 21 : j == 1 ? -side * 21 : 0);
+-                for (int row = target.y / 24 - 2; row <= target.y / 24 + 4; row++)
++                int x = tx + (j == 0 ? side * 21 : j == 1 ? -side * 21 : 0);
++                for (int row = ty / 24 - 2; row <= ty / 24 + 4; row++)
+                 {
+                     int y = row * 24;
+-                    int score = Mathf.Abs(y - target.y) + j * 3;
++                    int score = Mathf.Abs(y - ty) + j * 3;
+                     if (score >= best || (Mathf.Abs(x - p.cx) <= 3 && Mathf.Abs(y - p.cy) <= 3) ||
+                         !TrainFooting(x, row) || TrainSkillAt(p, target, x, y, now, ms, true, ordinary) == null) continue;
+                     point = new Vector2Int(x, y);
+                     best = score;
+                 }
+             }
+-            return best < int.MaxValue;
+-        }
+-
+-        private static bool FindTrainPlan(Char p, float now, long ms, bool ordinary, out Skill choice, out Vector2Int landing)
++            if (best < int.MaxValue) return true;
++            // A flying target may have no legal ground inside either the current
++            // melee or projectile reach. Use a native route, not an air teleport.
++            return airborne = flying && TrainAirPlan(p, target, now, ms, ordinary, out point);
++        }
++
++        private static bool FindTrainPlan(Char p, float now, long ms, bool ordinary, out Skill choice, out Vector2Int landing, out bool airborne)
+         {
+             choice = null;
+             landing = Vector2Int.zero;
+-            bool previous = TrainTarget(trainMob);
+-            if (previous && TrainPlan(p, trainMob, now, ms, ordinary, out choice, out landing) && choice != null)
++            airborne = false;
++            bool previous = TrainTarget(trainMob), previousAir = false;
++            if (previous && TrainPlan(p, trainMob, now, ms, ordinary, out choice, out landing, out previousAir) && choice != null)
+                 return true;
+             Vector2Int previousLanding = landing;
+             Mob best = null;
+@@ -2359,19 +2422,22 @@
+             for (int i = 0; i < GameScr.vMob.size(); i++)
+             {
+                 if (!(GameScr.vMob.elementAt(i) is Mob m) || !TrainTarget(m)) continue;
+-                long dx = (long)m.x - p.cx, dy = (long)m.y - p.cy;
++                bool flying = TrainFlyingMob(m);
++                long dx = (long)(flying ? m.getX() : m.x) - p.cx, dy = (long)(flying ? m.getY() : m.y) - p.cy;
+                 long distance = dx * dx + dy * dy;
+                 if (attackHere && distance >= nearest) continue;
+                 Skill planned;
+                 Vector2Int place;
++                bool fly;
+                 if (previous && ReferenceEquals(m, trainMob))
+                 {
+                     // This target had no immediate attack; retrieve its landing only once.
+                     place = previousLanding;
++                    fly = previousAir;
+                     planned = null;
+                     if (place.x == p.cx && place.y == p.cy) continue;
+                 }
+-                else if (!TrainPlan(p, m, now, ms, ordinary, out planned, out place)) continue;
++                else if (!TrainPlan(p, m, now, ms, ordinary, out planned, out place, out fly)) continue;
+                 bool immediate = planned != null;
+                 if (best != null && (attackHere && !immediate || immediate == attackHere && distance >= nearest)) continue;
+                 best = m;
+@@ -2379,6 +2445,7 @@
+                 attackHere = immediate;
+                 choice = planned;
+                 landing = place;
++                airborne = fly;
+             }
+             if (best == null) return false;
+             trainMob = best;
+@@ -2466,15 +2533,72 @@
+             trainObservedArrow = null;
+         }
+ 
++        private static Char trainFlyingCastOwner;
++        private static Mob trainFlyingCastTarget;
++        private static Skill trainFlyingCastSkill;
++        private static Vector2Int trainFlyingCastOrigin;
++        private static long trainFlyingCastTime;
++
++        private static void ClearTrainingFlyingCast()
++        {
++            trainFlyingCastOwner = null;
++            trainFlyingCastTarget = null;
++            trainFlyingCastSkill = null;
++        }
++
++        private static bool AcceptTrainingFlyingContact(Char player, Mob target, Skill skill)
++        {
++            // A real homing dart may hit after its caster has started falling.
++            // Reuse the native impact tolerance from the legal launch point,
++            // not a bigger reach, and never do this for melee or manual casts.
++            if (player.dart?.ContactReached != true || !ReferenceEquals(player, trainFlyingCastOwner) ||
++                !ReferenceEquals(target, trainFlyingCastTarget) || !ReferenceEquals(skill, trainFlyingCastSkill) ||
++                skill.lastTimeUseThisSkill != trainFlyingCastTime || !TrainTarget(target)) return false;
++            bool inside = Mathf.Abs(target.getX() - trainFlyingCastOrigin.x) <= skill.dx + 16 &&
++                Mathf.Abs(target.getY() - trainFlyingCastOrigin.y) <= skill.dy + 12;
++            ClearTrainingFlyingCast();
++            return inside;
++        }
++
++        private static MovePoint trainAirRoute;
++        private static Char trainAirOwner;
++        private static Mob trainAirAvoidMob;
++        private static float trainAirAvoidUntil;
++
++        private static void StopTrainingAirRoute()
++        {
++            var p = trainAirOwner;
++            var route = trainAirRoute;
++            trainAirRoute = null;
++            trainAirOwner = null;
++            if (route == null || p == null || !ReferenceEquals(route, p.currentMovePoint) ||
++                p.endMovePointCommand != null) return;
++            p.currentMovePoint = null;
++            p.cvx = p.cvy = 0;
++        }
++
++        private static void BeginTrainingAirRoute(Char p, Vector2Int point)
++        {
++            if (p.currentMovePoint != null || !TrainAirLane(p, point.x, point.y)) return;
++            // Same MovePoint actor physics as touch approach; no synthetic cast
++            // callback. The next normal tick must see live range and a ready skill.
++            trainAirOwner = p;
++            trainAirRoute = new MovePoint(point.x, point.y);
++            p.endMovePointCommand = null;
++            p.currentMovePoint = trainAirRoute;
++        }
++
+         private static MovePoint trainApproach;
+         private static int trainApproachDistance;
+         private static float trainApproachSince, trainApproachSample;
+         private static bool TrainingMoveBusy(Char p, float now)
+         {
+             MovePoint route = p.currentMovePoint;
++            bool ownedAir = route != null && ReferenceEquals(trainAirRoute, route) && p == trainAirOwner && p.endMovePointCommand == null;
++            if (!ownedAir && trainAirRoute != null) StopTrainingAirRoute();
+             if (route == null) { trainApproach = null; return false; }
+-            if (p.endMovePointCommand == null || p.endMovePointCommand.idAction != 8002 ||
+-                p.npcFocus != null || (p.charFocus != null && !OfflineLivingWorldUi.IsWorldActor(p.charFocus)))
++            if (!ownedAir && (p.endMovePointCommand == null || p.endMovePointCommand.idAction != 8002 ||
++                p.npcFocus != null || (p.charFocus != null && !OfflineLivingWorldUi.IsWorldActor(p.charFocus))))
+             { trainApproach = null; return true; }
+             int d = Mathf.Abs(p.cx - route.xEnd) + Mathf.Abs(p.cy - route.yEnd);
+             if (!ReferenceEquals(route, trainApproach) || now - trainApproachSample > .55f ||
+@@ -2484,6 +2608,14 @@
+             }
+             trainApproachSample = now;
+             if (now - trainApproachSince < .9f) return true;
++            if (ownedAir)
++            {
++                trainAirAvoidMob = trainMob;
++                trainAirAvoidUntil = now + 1f;
++                StopTrainingAirRoute();
++                trainApproach = null;
++                return false;
++            }
+             // Only discard a stuck legacy attack/loot approach, never complete the command,
+             // grant a drop or hit a target here. The live planner must revalidate all three.
+             trainApproach = null; p.currentMovePoint = null; p.endMovePointCommand = null;
+@@ -2493,6 +2625,10 @@
+ 
+         internal static void ResetTrainingAction()
+         {
++            StopTrainingAirRoute();
++            ClearTrainingFlyingCast();
++            trainAirAvoidMob = null;
++            trainAirAvoidUntil = 0;
+             trainMob = null;
+             trainApproach = null;
+             trainMoveReadyAt = trainIntroUntil = 0;
+@@ -2546,9 +2682,10 @@
+         private static void TrainTick(float now)
+         {
+             RestoreTrainingSkill();
+-            if(NroRingWorld.Captures){ClearTrainingWatch();return;}
++            if(NroRingWorld.Captures){StopTrainingAirRoute();ClearTrainingWatch();return;}
+             if (NroPortableSaveMenu.BlocksGameplay || !MenuReady())
+             {
++                StopTrainingAirRoute();
+                 ClearTrainingWatch(); // A modal pause is not time spent watching a stalled attack.
+                 return;
+             }
+@@ -2566,40 +2703,51 @@
+                 if (now >= nextTrainSave) { nextTrainSave = now + 15; Save(); }
+             }
+             var p = Char.myCharz();
+-            if (!economy.Training || now < nextTrain || now < trainMoveReadyAt ||
+-                GameCanvas.isPointerDown || WaitingForRevive || Flying || pendingMap != null ||
++            if (GameCanvas.isPointerDown || WaitingForRevive || Flying || pendingMap != null ||
+                 ImperialCasting || TeleportSwordCasting || IsDodging(p) || !CanCastImperial(p) ||
+                 p.statusMe == 5 || p.statusMe == 14 || p.isLockMove || InfoDlg.isLock || Char.isLockKey ||
+                 p.isLockAttack || GameScr.gI().mobCapcha != null ||
+                 GameCanvas.keyHold[1] || GameCanvas.keyHold[3] ||
+                 GameCanvas.keyHold[Main.isPC ? 21 : 2] || GameCanvas.keyHold[Main.isPC ? 23 : 4] ||
+-                GameCanvas.keyHold[Main.isPC ? 24 : 6] || GameCanvas.keyHold[Main.isPC ? 25 : 5]) return;
++                GameCanvas.keyHold[Main.isPC ? 24 : 6] || GameCanvas.keyHold[Main.isPC ? 25 : 5])
++            { StopTrainingAirRoute(); return; }
++            if (!economy.Training || now < nextTrain || now < trainMoveReadyAt) return;
+             if (runtimeSkill != null || swordTarget != null ||
+                 (TileMap.mapID == swordMap && swordVolley.TrainingVisualActive(now)) || now < trainIntroUntil ||
+                 currentMap == null || currentMap.id != TileMap.mapID || now < canTravelAt) return;
+             nextTrain = now + .10f;
+             if (p.cHP < p.cHPFull * .45 || p.cMP < p.cMPFull * .18) economy.TryUseQuickBean();
+-            if (TrainingVisualBusy(p, now) || TrainingMoveBusy(p, now)) return;
++            if (TrainingVisualBusy(p, now)) return;
++            ClearTrainingFlyingCast();
++            long ms = mSystem.currentTimeMillis();
++            if (trainAirRoute != null && p == trainAirOwner && ReferenceEquals(p.currentMovePoint, trainAirRoute) &&
++                (!TrainTarget(trainMob) || TrainSkillAt(p, trainMob, p.cx, p.cy, now, ms, true, false, airApproach: true) != null))
++                StopTrainingAirRoute(); // Already in real range; do not chase its old position.
++            if (TrainingMoveBusy(p, now)) return;
+             if (!TrainTarget(trainMob)) trainMob = null;
+             if (!TrainTarget(p.mobFocus)) p.mobFocus = null;
+             if (TrainPickup(p, now)) return; // Each real drop stays queued on the map until granted.
+-            long ms = mSystem.currentTimeMillis();
+             Skill choice = null;
+             Vector2Int landing = Vector2Int.zero;
+-            bool found = trainOrdinaryAttacks > 0 && FindTrainPlan(p, now, ms, true, out choice, out landing);
+-            if (!found && !FindTrainPlan(p, now, ms, false, out choice, out landing)) return;
++            bool airborne = false;
++            bool found = trainOrdinaryAttacks > 0 && FindTrainPlan(p, now, ms, true, out choice, out landing, out airborne);
++            if (!found && !FindTrainPlan(p, now, ms, false, out choice, out landing, out airborne)) return;
+             p.charFocus = null;
+             p.npcFocus = null;
+             p.itemFocus = null;
+             p.mobFocus = trainMob;
+             if (p.cx != landing.x || p.cy != landing.y)
+             {
+-                dodge.BlinkForTraining(p, landing, trainMob.x >= landing.x ? 1 : -1);
+-                trainMoveReadyAt = now + .16f;
++                if (airborne) BeginTrainingAirRoute(p, landing);
++                else
++                {
++                    dodge.BlinkForTraining(p, landing, trainMob.x >= landing.x ? 1 : -1);
++                    trainMoveReadyAt = now + .16f;
++                }
+                 return;
+             }
+             if (choice == null) return;
+-            p.cdir = trainMob.x >= p.cx ? 1 : -1;
++            p.cdir = (TrainFlyingMob(trainMob) ? trainMob.getX() : trainMob.x) >= p.cx ? 1 : -1;
+             if (!ReferenceEquals(p.myskill, choice))
+             {
+                 if (trainSkillOwner != p) trainManualSkill = p.myskill;
+@@ -2609,12 +2757,21 @@
+             }
+             int chosenId = choice.template.id;
+             long startedBefore = choice.lastTimeUseThisSkill;
++            Vector2Int castOrigin = new Vector2Int(p.cx, p.cy);
+             // doFire may return without starting anything. Back off this skill instead
+             // of retrying the same silent rejection ten times per second.
+             trainRetryUntil[chosenId] = now + .65f;
+             GameScr.gI().doFire(true, true, keepPosition: true, trainingCast: true);
+             RestoreTrainingSkill();
+             if (choice.lastTimeUseThisSkill == startedBefore) return;
++            if (TrainFlyingMob(trainMob) && TrainBasicSkill(p, choice))
++            {
++                trainFlyingCastOwner = p;
++                trainFlyingCastTarget = trainMob;
++                trainFlyingCastSkill = choice;
++                trainFlyingCastOrigin = castOrigin;
++                trainFlyingCastTime = choice.lastTimeUseThisSkill;
++            }
+             trainRetryUntil[chosenId] = 0;
+             if (TrainBasicSkill(p, choice) && trainOrdinaryAttacks > 0)
+                 trainOrdinaryAttacks--;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/PlayerDart.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/PlayerDart.cs
+@@ -35,6 +35,7 @@
+         private readonly bool singleKame;
+         private readonly int launchX, launchY;
+         public SkillPaint skillPaint;
++        internal bool ContactReached { get; private set; }
+ 
+ 		public PlayerDart(Char charBelong, int dartType, SkillPaint sp, int x, int y)
+ 		{
+@@ -83,6 +84,7 @@
+ 				life++;
+ 				if (Res.abs(dx) < 20 && Res.abs(dy) < 20)
+ 				{
++                    ContactReached = true;
+ 					if (charBelong.charFocus != null && charBelong.charFocus.me)
+ 					{
+ 						charBelong.charFocus.doInjure(charBelong.charFocus.damHP, 0L, charBelong.charFocus.isCrit, charBelong.charFocus.isMob);
+NRO_R69_FLYING_TRAINER
+git apply --check --whitespace=nowarn "$nro_r69_patch"
+git apply --whitespace=nowarn "$nro_r69_patch"
+rm -f -- "$nro_r69_patch"
+trap - EXIT
+
+# R70: connect the existing Treasure and Red Ribbon quest stage orders.
+nro_r70_patch=$(mktemp)
+trap 'rm -f -- "$nro_r70_patch"' EXIT
+cat > "$nro_r70_patch" <<'NRO_R70_DUNGEON_GATES'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -118,6 +118,72 @@
+             if (state == null) return false;
+             if (!state.cleared) { state.cleared = true; dirty = true; }
+             return true;
++        }
++
++        private static readonly int[] TreasureGateOrder = { 138, 135, 136, 137 };
++        private static readonly int[] RedRibbonGateOrder = { 53, 55, 56, 54, 57, 58, 59, 60, 61, 62 };
++
++        private static bool GateOrderMatches(int[] route, int[] expected)
++        {
++            if (route == null || route.Length != expected.Length) return false;
++            for (int i = 0; i < route.Length; i++) if (route[i] != expected[i]) return false;
++            return true;
++        }
++
++        // These routes deliberately retain their existing offline stage ordering.
++        // The catalog is shared with the world, so only this instance's gate list is projected.
++        internal LocalWorldCatalog.Portal[] InstancePortals(LocalWorldCatalog.Map map)
++        {
++            var raw = map.portals;
++            if (!Running || !AllowsTravel(map.id)) return raw;
++            if (current.id == 2 && current.level == 110 && GateOrderMatches(current.maps, TreasureGateOrder))
++            {
++                switch (map.id)
++                {
++                    case 138: return DungeonGates(raw, remove: 136); // Left gate is the first legal stage entrance.
++                    case 135: return DungeonGates(raw, add: StageGate(60, 1032, 136, 60, 192));
++                    case 136:
++                        return DungeonGates(DungeonGates(raw, replace: 138, target: 135, x: 108, y: 1032),
++                            replace: 137, target: 137, x: 108, y: 168);
++                    case 137: return DungeonGates(raw, add: StageGate(60, 168, 136, 1356, 552));
++                }
++            }
++            if (current.id == 1 && current.level == 0 && GateOrderMatches(current.maps, RedRibbonGateOrder))
++            {
++                switch (map.id)
++                {
++                    case 53: return DungeonGates(raw, remove: 27, replace: 58, target: 55, x: 60, y: 312);
++                    case 55: return DungeonGates(raw, replace: 62, target: 53, x: 1620, y: 432);
++                    case 57: return DungeonGates(raw, add: StageGate(60, 312, 58, 60, 432));
++                    case 58: return DungeonGates(raw, replace: 53, target: 57, x: 108, y: 312);
++                    case 62: return DungeonGates(raw, remove: 55); // No route skip from the final stage.
++                }
++            }
++            return raw;
++        }
++
++        private static LocalWorldCatalog.Portal StageGate(int x, int floor, int target, int arrivalX, int arrivalY)
++        {
++            // Rectangles end at a reachable standing tile in the bundled map.
++            return new LocalWorldCatalog.Portal { minX = x - 12, maxX = x + 12, minY = floor - 24, maxY = floor,
++                mapId = target, x = arrivalX, y = arrivalY, name = LocalWorldCatalog.FindMap(target).name };
++        }
++
++        private static LocalWorldCatalog.Portal[] DungeonGates(LocalWorldCatalog.Portal[] ports, int remove = -1,
++            int replace = -1, int target = -1, int x = 0, int y = 0, LocalWorldCatalog.Portal add = null)
++        {
++            var gates = new List<LocalWorldCatalog.Portal>(ports.Length + (add == null ? 0 : 1));
++            foreach (var gate in ports)
++            {
++                if (gate.mapId == remove) continue;
++                if (gate.mapId == replace)
++                    gates.Add(new LocalWorldCatalog.Portal { minX = gate.minX, minY = gate.minY,
++                        maxX = gate.maxX, maxY = gate.maxY, enter = gate.enter, offline = gate.offline,
++                        mapId = target, x = x, y = y, name = LocalWorldCatalog.FindMap(target).name });
++                else gates.Add(gate);
++            }
++            if (add != null) gates.Add(add);
++            return gates.ToArray();
+         }
+ 
+         internal int RouteDestination(int request, bool throughPortal)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -210,6 +210,7 @@
+             if (operation == 1) economy?.Discard(location, index);
+         }
+         private static LocalWorldCatalog.Map currentMap;
++        private static LocalWorldCatalog.Portal[] currentPortals;
+         private static LocalWorldCatalog.Map pendingMap;
+         private static Vector2Int pendingPosition;
+         private static float canTravelAt;
+@@ -364,6 +365,7 @@
+                 mResources.loadLanguague(0);
+                 pendingMap = null;
+                 currentMap = null;
++                currentPortals = null;
+                 Char.clearMyChar();
+                 Char player = Char.myCharz();
+                 player.charID = 1;
+@@ -563,6 +565,7 @@
+             swordSkill = null;
+             ResetBossChain();
+             currentMap = map;
++            currentPortals = dungeons?.InstancePortals(map) ?? map.portals;
+             TileMap.mapID = map.id;
+             TileMap.planetID = (sbyte)map.planet;
+             TileMap.tileID = map.tileSet;
+@@ -578,7 +581,7 @@
+             PopUp.vPopups.removeAllElements();
+             TileMap.vGo.removeAllElements();
+             TileMap.vCurrItem.removeAllElements();
+-            foreach (LocalWorldCatalog.Portal link in map.portals)
++            foreach (LocalWorldCatalog.Portal link in currentPortals)
+             {
+                 string caption = link.name;
+                 if (InDungeon && dungeons.ActiveId == 3 && dungeons.AllowsTravel(map.id))
+@@ -649,7 +652,7 @@
+                     int score = Mathf.Abs(px - x) + (y > 0 ? Mathf.Abs(py - y) : Mathf.Abs(py - TileMap.pxh * 2 / 3) / 4);
+                     if (score >= best) continue;
+                     bool onGate = false;
+-                    foreach (var gate in map.portals)
++                    foreach (var gate in currentPortals)
+                         if (gate.Contains(px, py, 26)) { onGate = true; break; }
+                     if (onGate) continue;
+                     best = score;
+@@ -1054,7 +1057,7 @@
+         internal static void TryAutomaticGate(int x, int y)
+         {
+             if (currentMap == null || pendingMap != null || Flying || TeleportSwordCasting || Focus.Clock < canTravelAt) return;
+-            foreach (var gate in currentMap.portals)
++            foreach (var gate in currentPortals)
+             {
+                 if (!gate.Contains(x, y, 0)) continue;
+                 if (gate.enter != 0 && !(gate.minY == 0 && (TileMap.isInAirMap() || currentMap.id == 47))) continue;
+@@ -1077,7 +1080,7 @@
+                 return;
+             }
+             Char player = Char.myCharz();
+-            foreach (LocalWorldCatalog.Portal portal in currentMap.portals)
++            foreach (LocalWorldCatalog.Portal portal in currentPortals)
+             {
+                 if (portal.Contains(player.cx, player.cy, 26))
+                 {
+@@ -1092,14 +1095,14 @@
+         // but queue its real destination without moving or faking proximity first.
+         internal static bool TakeHudPortal(Waypoint waypoint) => waypoint!=null &&
+             pendingMap==null && currentMap!=null && currentMap.id==TileMap.mapID &&
+-            currentMap.portals!=null && FollowWaypoint(waypoint,true);
++            currentPortals!=null && FollowWaypoint(waypoint,true);
+         private static bool FollowWaypoint(Waypoint waypoint,bool immediate)
+         {
+             if (currentMap == null)
+             {
+                 return false;
+             }
+-            LocalWorldCatalog.Portal portal = Array.Find(currentMap.portals, p =>
++            LocalWorldCatalog.Portal portal = Array.Find(currentPortals, p =>
+                 p.minX == waypoint.minX && p.minY == waypoint.minY && p.maxX == waypoint.maxX && p.maxY == waypoint.maxY);
+             if (portal == null)
+             {
+@@ -2096,7 +2099,7 @@
+             if (p.cx >= 32 && p.cx <= TileMap.pxw - 32 && p.cy >= 48 && p.cy % 24 == 0 &&
+                 Walkable(p.cx, p.cy / 24))
+             {
+-                foreach (var gate in currentMap.portals)
++                foreach (var gate in currentPortals)
+                     if (gate.Contains(p.cx, p.cy, 26)) return;
+                 lastTrainGround = new Vector2Int(p.cx, p.cy);
+                 return;
+@@ -2135,7 +2138,7 @@
+             int y = row * 24;
+             if (x < 32 || x > TileMap.pxw - 32 || !Walkable(x, row)) return false;
+             if (TileMap.isInAirMap() && y >= TileMap.pxh - 48) return false;
+-            foreach (var portal in currentMap.portals)
++            foreach (var portal in currentPortals)
+                 if (portal.Contains(x, y, 26)) return false;
+             return true;
+         }
+@@ -2340,7 +2343,7 @@
+                     TileMap.tileTypeAtPixel(px, py - p.chh) |
+                     TileMap.tileTypeAtPixel(px - p.chw, py - 5) |
+                     TileMap.tileTypeAtPixel(px + p.chw, py - 5)) & blocked) != 0) return false;
+-                foreach (var portal in currentMap.portals)
++                foreach (var portal in currentPortals)
+                     if (portal.Contains(px, py, 18)) return false;
+             }
+             return true;
+NRO_R70_DUNGEON_GATES
+git apply --check --whitespace=nowarn "$nro_r70_patch"
+git apply --whitespace=nowarn "$nro_r70_patch"
+rm -f -- "$nro_r70_patch"
+trap - EXIT
+
+# R71: all dungeon routes; player boss gem curve.
+nro_r71_patch=$(mktemp)
+trap 'rm -f -- "$nro_r71_patch"' EXIT
+cat > "$nro_r71_patch" <<'NRO_R71_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -583,14 +583,8 @@
+             TileMap.vCurrItem.removeAllElements();
+             foreach (LocalWorldCatalog.Portal link in currentPortals)
+             {
+-                string caption = link.name;
+-                if (InDungeon && dungeons.ActiveId == 3 && dungeons.AllowsTravel(map.id))
+-                {
+-                    int routeMap = dungeons.RouteDestination(link.mapId, true);
+-                    if (routeMap != link.mapId) caption = LocalWorldCatalog.FindMap(routeMap)?.name ?? caption;
+-                }
+                 var waypoint = new Waypoint((short)link.minX, (short)link.minY, (short)link.maxX, (short)link.maxY,
+-                    link.enter != 0, link.offline != 0, caption);
++                    link.enter != 0, link.offline != 0, link.name);
+                 if (waypoint.popup != null)
+                 {
+                     waypoint.popup.isPaint = true;
+@@ -1030,19 +1024,18 @@
+ 
+         internal static bool Travel(int mapId) => QueueTravel(LocalWorldCatalog.FindMap(mapId), 120, 0);
+ 
+-        private static bool QueueTravel(LocalWorldCatalog.Map map, int x, int y, bool throughPortal = false)
++        private static bool QueueTravel(LocalWorldCatalog.Map map, int x, int y)
+         {
+             if (map == null || !map.configOk || Flying || pendingMap != null) return false;
+             if (InDungeon && !dungeons.AllowsTravel(map.id))
+             {
+-                int routeMap = dungeons.RouteDestination(map.id, throughPortal);
+-                LocalWorldCatalog.Map destination = map.id == routeMap ? map : LocalWorldCatalog.FindMap(routeMap);
+-                if (destination == null || !dungeons.TryMove(destination.id))
++                // Projected private gates already identify the intended adjacent stage.
++                // Do not reinterpret a distant raw destination or discard its safe arrival.
++                if (!dungeons.TryMove(map.id))
+                 {
+                     OfflineEconomy.Message(dungeons.TravelHint());
+                     return false;
+                 }
+-                if (destination != map) { map = destination; x = 120; y = 0; }
+             }
+             if (currentMap != null && currentMap.id != map.id)
+             {
+@@ -1061,15 +1054,32 @@
+             {
+                 if (!gate.Contains(x, y, 0)) continue;
+                 if (gate.enter != 0 && !(gate.minY == 0 && (TileMap.isInAirMap() || currentMap.id == 47))) continue;
+-                if (!QueueTravel(LocalWorldCatalog.FindMap(gate.mapId), gate.x, gate.y, throughPortal: true))
++                if (!QueueTravel(LocalWorldCatalog.FindMap(gate.mapId), gate.x, gate.y))
+                     canTravelAt = Focus.Clock + 1f;
+                 return;
+             }
+             if (TileMap.isInAirMap() && y >= TileMap.pxh - 48)
+             {
+-                if (currentMap.id == 45 || currentMap.id == 46)
++                if (InDungeon)
++                {
++                    // Falling from Karin's sky map must not silently change dungeon stage
++                    // or leave an invisible character under the level while a gate is locked.
++                    Char p = Char.myCharz();
++                    if (p.cHP <= 0 || ImperialCasting) return;
++                    Vector2Int safe = SafeLanding(currentMap, TileMap.pxw / 2, 408);
++                    p.currentMovePoint = null;
++                    p.endMovePointCommand = null;
++                    p.vMovePoints.removeAllElements();
++                    p.cvx = p.cvy = p.fy = 0;
++                    p.cx = p.cxSend = p.cxFocus = p.xSd = safe.x;
++                    p.cy = p.cySend = p.cyFocus = p.ySd = safe.y;
++                    p.isFlyUp = p.isMount = p.isStartMount = p.isEndMount = false;
++                    p.statusMe = 1;
++                    canTravelAt = Focus.Clock + .7f;
++                }
++                else if (currentMap.id == 45 || currentMap.id == 46)
+                     QueueTravel(LocalWorldCatalog.FindMap(currentMap.id + 1), x, 0);
+-                else if (!InDungeon) QueueTravel(LocalWorldCatalog.GetMap(0), StartX, StartY);
++                else QueueTravel(LocalWorldCatalog.GetMap(0), StartX, StartY);
+             }
+         }
+ 
+@@ -1084,7 +1094,7 @@
+             {
+                 if (portal.Contains(player.cx, player.cy, 26))
+                 {
+-                    QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
++                    QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
+                     return;
+                 }
+             }
+@@ -1110,10 +1120,10 @@
+             }
+             Char player = Char.myCharz();
+             if (immediate)
+-                return QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
++                return QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
+             if (portal.Contains(player.cx, player.cy, 16))
+             {
+-                QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
++                QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
+             }
+             else
+             {
+@@ -1127,7 +1137,7 @@
+                 {
+                     if (currentMap != origin || pendingMap != null) return;
+                     if (portal.Contains(player.cx, player.cy, 48))
+-                        QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y, throughPortal: true);
++                        QueueTravel(LocalWorldCatalog.FindMap(portal.mapId), portal.x, portal.y);
+                     else OfflineEconomy.Message("Chưa tới cổng. Hãy đến gần hơn.");
+                 });
+             }
+@@ -1772,9 +1782,9 @@
+                     if (attacker.me && skillKey.Length > 0) NroAchievements.Record("skill-boss-kill", skillKey);
+                 }
+             }
+-            if (target.isBoss && realEnemy)
+-            {
+-                int gems = UnityEngine.Random.Range(5, 51);
++            if (target.isBoss && realEnemy && bossKey != "ARU_TRAINER" && target.maxHp > 0L)
++            {
++                int gems = BossGreenGemReward(target.maxHp);
+                 economy.Credit(gems, dropped: true);
+                 campaign.GreenDrop(gems);
+                 OfflineEconomy.Message("Hạ " + target.getTemplate().name + " · +" + gems + " ngọc xanh");
+@@ -1794,6 +1804,23 @@
+             campaign.CheckStats();
+             Save();
+         }
++
++        internal static int BossGreenGemReward(long maxHp)
++        {
++            if (maxHp <= 0L) return 0;
++            // Scale by effective max HP (including dungeon difficulty), not the
++            // final hit, remaining HP or character stats. Integer interpolation
++            // keeps these anchors deterministic and never multiplies huge HP.
++            if (maxHp <= 100000L) return 200;
++            if (maxHp < 1000000L) return InterpolateBossGems(maxHp, 100000L, 1000000L, 200);
++            if (maxHp < 10000000L) return InterpolateBossGems(maxHp, 1000000L, 10000000L, 400);
++            if (maxHp < 100000000L) return InterpolateBossGems(maxHp, 10000000L, 100000000L, 600);
++            if (maxHp < 1000000000L) return InterpolateBossGems(maxHp, 100000000L, 1000000000L, 800);
++            return 1000;
++        }
++
++        private static int InterpolateBossGems(long maxHp, long lower, long upper, int lowerReward) =>
++            lowerReward + (int)((maxHp - lower) * 200L / (upper - lower));
+ 
+         private static void AwardDefeatProgression(Mob target, Char attacker, int multiplier)
+         {
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -122,6 +122,9 @@
+ 
+         private static readonly int[] TreasureGateOrder = { 138, 135, 136, 137 };
+         private static readonly int[] RedRibbonGateOrder = { 53, 55, 56, 54, 57, 58, 59, 60, 61, 62 };
++        private static readonly int[] GasGateOrder = { 149, 152, 151, 147, 148 };
++        private static readonly int[] SnakeGateOrder = { 141, 142, 143, 45, 46, 47, 144 };
++        private static readonly int[] BabidayGateOrder = { 114, 115, 117, 118, 119, 120 };
+ 
+         private static bool GateOrderMatches(int[] route, int[] expected)
+         {
+@@ -159,6 +162,41 @@
+                     case 62: return DungeonGates(raw, remove: 55); // No route skip from the final stage.
+                 }
+             }
++            if (current.id == 3 && current.level == 110 && GateOrderMatches(current.maps, GasGateOrder))
++            {
++                switch (map.id)
++                {
++                    case 149: return DungeonGates(raw, replace: 147, target: 152, x: 1524, y: 168);
++                    case 152: return DungeonGates(raw, replace: 147, target: 149, x: 1452, y: 336);
++                    case 151: return DungeonGates(raw, replace: 148, target: 147, x: 96, y: 792);
++                    case 147: return DungeonGates(DungeonGates(raw, replace: 149, target: 151, x: 1596, y: 288),
++                        replace: 152, target: 148, x: 96, y: 480);
++                    case 148: return DungeonGates(raw, replace: 151, target: 147, x: 1452, y: 792);
++                }
++            }
++            if (current.id == 4 && current.level == 0 && GateOrderMatches(current.maps, SnakeGateOrder))
++            {
++                // Karin's original up/down portals are airborne overworld shortcuts.
++                // A private run uses the actual walkable floor of each ordered stage.
++                switch (map.id)
++                {
++                    case 143: return DungeonGates(raw, add: StageGate(1140, 336, 45, 324, 408));
++                    case 45: return new[] { StageGate(252, 408, 143, 1068, 336), StageGate(468, 408, 46, 324, 408) };
++                    case 46: return new[] { StageGate(252, 408, 45, 396, 408), StageGate(468, 408, 47, 132, 336) };
++                    case 47: return new[] { StageGate(60, 336, 46, 396, 408), StageGate(900, 336, 144, 132, 312) };
++                    case 144: return new[] { StageGate(60, 312, 47, 828, 336) };
++                }
++            }
++            if (current.id == 6 && current.level == 0 && GateOrderMatches(current.maps, BabidayGateOrder))
++            {
++                // The six native rooms all have the same ground floor but no physical portals.
++                var gates = new List<LocalWorldCatalog.Portal>(2);
++                if (stage > 0)
++                    gates.Add(StageGate(60, 336, current.maps[stage - 1], 588, 336));
++                if (stage + 1 < current.maps.Length)
++                    gates.Add(StageGate(660, 336, current.maps[stage + 1], 132, 336));
++                return gates.ToArray();
++            }
+             return raw;
+         }
+ 
+@@ -186,20 +224,6 @@
+             return gates.ToArray();
+         }
+ 
+-        internal int RouteDestination(int request, bool throughPortal)
+-        {
+-            if (!throughPortal) return request;
+-            // In Khí Gas Lv110 the desert's east exit points back to stage 2
+-            // in the world catalog, but it is the entrance to Lychee in this instance.
+-            // TryMove still requires a loaded, cleared stage before advancing.
+-            if (current.id == 3 && stage + 1 < current.maps.Length &&
+-                current.maps[stage] == 147 && request == 152 && current.maps[stage + 1] == 148)
+-                return current.maps[stage + 1];
+-            int index = Array.IndexOf(current.maps, request);
+-            // Some original portals point later in the route or skip disconnected ải.
+-            return index > stage + 1 ? current.maps[stage + 1] : request;
+-        }
+-
+         internal bool TryMove(int destination)
+         {
+             if (!Running || cleared || !LocalTraining.WorldReady || !LocalTraining.DungeonRosterReady ||
+@@ -211,7 +235,7 @@
+             {
+                 if (index != stage + 1 || !MarkStageCleared(LocalTraining.HostilesRemaining)) return false;
+             }
+-            else if (SavedStage(index)?.cleared != true) return false;
++            else if (index != stage - 1 || SavedStage(index)?.cleared != true) return false;
+             // The caller has already validated the destination and can queue it now.
+             stage = index;
+             canAdvance = false;
+NRO_R71_PATCH
+git apply --check --whitespace=nowarn "$nro_r71_patch"
+git apply --whitespace=nowarn "$nro_r71_patch"
+rm -f -- "$nro_r71_patch"
+trap - EXIT
+
+# R72: 1,000-2,000 green gems on true final clear only.
+nro_r72_patch=$(mktemp)
+trap 'rm -f -- "$nro_r72_patch"' EXIT
+cat > "$nro_r72_patch" <<'NRO_R72_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -7,6 +7,8 @@
+     internal sealed class OfflineDungeons
+     {
+         internal const int ProgressionMultiplier = 3;
++        internal const int FinalRewardMin = 1000, FinalRewardMax = 2000;
++        private const string FinalRewardPreview = "Thưởng ải cuối: 1.000–2.000 Ngọc Xanh (ngẫu nhiên).";
+         private const string DayKey = "nro-v2-dungeon-daily-Game1";
+         [Serializable] internal sealed class MobState
+         {
+@@ -51,6 +53,8 @@
+         private float deadline;
+         private bool canAdvance, cleared;
+         private bool achievementFlawless;
++        private int pendingFinalAward;
++        private float nextPayoutRetryAt;
+ 
+         internal void MarkAchievementKnockout()
+         {
+@@ -92,6 +96,24 @@
+         }
+ 
+         private static string RouteKey(OfflineAdventureData.Dungeon route) => route.id + ":" + route.level;
++
++        private bool FinalAlreadyPaid(OfflineAdventureData.Dungeon route) =>
++            daily.finished.Contains(RouteKey(route)) || wallet.DungeonFinalPayout(RouteKey(route), daily.day, out _, out _);
++
++        private static string PayoutText(int rolled, int net)
++        {
++            string text = "+" + Res.formatNumber(net) + " Ngọc Xanh";
++            if (rolled != net) text += " (thưởng " + Res.formatNumber(rolled) +
++                ", trừ " + Res.formatNumber(rolled - net) + " phí hồi sinh)";
++            return text;
++        }
++
++        private string PayoutStatus(OfflineAdventureData.Dungeon route)
++        {
++            if (wallet.DungeonFinalPayout(RouteKey(route), daily.day, out int rolled, out int net))
++                return "Đã nhận: " + PayoutText(rolled, net) + ".";
++            return FinalAlreadyPaid(route) ? "Đã nhận thưởng hôm nay." : FinalRewardPreview;
++        }
+ 
+         private string StageKey(int index) => RouteKey(current) + ":" + index + ":" + current.maps[index];
+ 
+@@ -306,7 +328,8 @@
+                 {
+                     int seconds = global::System.Math.Max(0, Mathf.CeilToInt(deadline - Time.realtimeSinceStartup));
+                     GameCanvas.startOKDlg(Title(current) + "\nẢi " + (stage + 1) + "/" + current.maps.Length
+-                        + "\nCòn " + LocalTraining.HostilesRemaining + " địch, " + seconds + " giây");
++                        + "\nCòn " + LocalTraining.HostilesRemaining + " địch, " + seconds + " giây"
++                        + "\n" + PayoutStatus(current));
+                 }));
+                 if (cleared)
+                     list.addElement(new Command("Rời phó bản", () => OfflineEconomy.Confirm(
+@@ -335,12 +358,13 @@
+                 Start(dungeon);
+                 return;
+             }
++            if (!Running) RefreshDay();
+             Char player = Char.myCharz();
+             string info = Title(dungeon) + " · Hiện tại / Đề xuất"
+                 + "\nHP  " + Compare(player.cHPFull, dungeon.recommendedHP)
+                 + "\nSức đánh  " + Compare(player.cDamFull, dungeon.recommendedAttack)
+                 + "\nGiáp  " + Compare(player.cDefull, dungeon.recommendedDefense)
+-                + "\nThưởng " + dungeon.reward + " Ngọc Xanh khi vượt ải cuối."
++                + "\n" + PayoutStatus(dungeon)
+                 + "\nCó thể vào ngay.";
+             OfflineEconomy.Confirm(info, () => Start(dungeon));
+         }
+@@ -354,9 +378,9 @@
+         {
+             if (dungeon == null || Running || Char.myCharz() == null || Char.myCharz().cHP <= 0) return;
+             RefreshDay();
+-            if (daily.finished.Contains(RouteKey(dungeon)))
+-            {
+-                OfflineEconomy.Message("Đã vượt " + dungeon.name + " hôm nay. Ngày mai có thể vào lại.");
++            if (FinalAlreadyPaid(dungeon))
++            {
++                OfflineEconomy.Message("Đã vượt " + dungeon.name + " hôm nay. " + PayoutStatus(dungeon));
+                 return;
+             }
+             if (dungeon.maps == null || dungeon.maps.Length == 0) return;
+@@ -371,8 +395,11 @@
+             stage = 0;
+             canAdvance = false;
+             cleared = false;
++            pendingFinalAward = 0;
++            nextPayoutRetryAt = 0;
+             if (!LocalTraining.Travel(dungeon.maps[0])) { AbortForRescue(); return; }
+-            OfflineEconomy.Message("Đã mở " + Title(dungeon) + " · Hạ địch nhận TN/SM x" + ProgressionMultiplier);
++            OfflineEconomy.Message("Đã mở " + Title(dungeon) + " · Hạ địch nhận TN/SM x" + ProgressionMultiplier
++                + "\n" + FinalRewardPreview);
+         }
+ 
+         internal void Tick(int enemies)
+@@ -383,7 +410,8 @@
+                 if (GameScr.vItemMap.size() == 0 || Char.myCharz().cHP <= 0) Exit();
+                 return;
+             }
+-            if (Time.realtimeSinceStartup >= deadline || Char.myCharz().cHP <= 0)
++            bool retryingFinal = pendingFinalAward != 0 && stage + 1 == current.maps.Length;
++            if (!retryingFinal && (Time.realtimeSinceStartup >= deadline || Char.myCharz().cHP <= 0))
+             {
+                 Exit();
+                 return;
+@@ -391,20 +419,30 @@
+             if (canAdvance || !MarkStageCleared(enemies)) return;
+             if (stage + 1 == current.maps.Length)
+             {
+-                cleared = true;
+-                string routeKey = RouteKey(current);
+-                if (!daily.finished.Contains(routeKey))
+-                {
+-                    daily.finished.Add(routeKey);
++                if (!FinalAlreadyPaid(current))
++                {
++                    if (Time.realtimeSinceStartup < nextPayoutRetryAt) return;
++                    if (pendingFinalAward == 0)
++                        pendingFinalAward = UnityEngine.Random.Range(FinalRewardMin, FinalRewardMax + 1);
++                    int rolled = pendingFinalAward;
++                    if (!wallet.CommitDungeonFinalPayout(RouteKey(current), daily.day, rolled, achievementFlawless,
++                        out int net, out string message))
++                    {
++                        nextPayoutRetryAt = Time.realtimeSinceStartup + 5f;
++                        OfflineEconomy.Message(message);
++                        return;
++                    }
++                    cleared = true;
++                    pendingFinalAward = 0;
++                    // Keep the legacy daily journal interoperable, but only mirror a
++                    // receipt AFTER the wallet balance and authoritative receipt are durable.
++                    daily.finished.Add(RouteKey(current));
+                     dirty = true;
+-                    NroAchievements.Record("dungeon-clear", routeKey);
+-                    if (achievementFlawless)
+-                        NroAchievements.Record("dungeon-clear-no-knockout", routeKey);
+-                    wallet.Credit(current.reward);
+                     OfflineLivingWorld.World?.PlayerPartyCleared(current);
+-                    OfflineEconomy.Message("Đã vượt " + current.name + " · +" + current.reward + " Ngọc Xanh");
+-                }
+-                LocalTraining.Save();
++                    LocalTraining.RequestAchievementSave(); // legacy mirror and bot's separate receipt
++                    OfflineEconomy.Message("Đã vượt " + current.name + " · " + PayoutText(rolled, net));
++                }
++                else cleared = true;
+                 if (GameScr.vItemMap.size() == 0) Exit();
+                 else OfflineEconomy.Message("Nhặt đồ trên đất hoặc nhận lại sau ở mục Phó bản.");
+             }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -18,6 +18,13 @@
+             var part = new Wallet { gems = int.MinValue };
+             UnityEngine.JsonUtility.FromJsonOverwrite(json, part);
+             return part.gems >= 0 && OfflineLivingWorld.ReadableVersion(part.livingWorld);
++        }
++
++        [Serializable]
++        private sealed class DungeonPayout
++        {
++            public string route;
++            public int day, rolled, net;
+         }
+ 
+         [Serializable]
+@@ -32,6 +39,7 @@
+             public Owned[] body;
+             public Owned[] box;
+             public List<DungeonLoot> pendingDungeonLoot;
++            public List<DungeonPayout> dungeonPayouts;
+             public NroAchievements.Progress[] achievements;
+             public OfflineLivingWorld.SaveData livingWorld;
+             public NroCup.State tournament;
+@@ -683,6 +691,64 @@
+             UpdateBalance();
+         }
+ 
++        internal bool DungeonFinalPayout(string route, int day, out int rolled, out int net)
++        {
++            var item = wallet.dungeonPayouts?.Find(x => x != null && x.route == route && x.day == day);
++            rolled = item?.rolled ?? 0;
++            net = item?.net ?? 0;
++            return item != null;
++        }
++
++        internal bool CommitDungeonFinalPayout(string route, int day, int rolled, bool flawless, out int net, out string message)
++        {
++            message = "Chưa lưu được thưởng phó bản. Sẽ thử lại.";
++            net = 0;
++            if (!LocalTraining.CanCommitAchievementReward(this) || string.IsNullOrEmpty(route) || day <= 0 ||
++                rolled < OfflineDungeons.FinalRewardMin || rolled > OfflineDungeons.FinalRewardMax ||
++                DungeonFinalPayout(route, day, out _, out _)) return false;
++            int previousGems = wallet.gems, previousDebt = wallet.reviveDebt;
++            int debt = global::System.Math.Min(global::System.Math.Max(0, previousDebt), rolled);
++            int increment = rolled - debt;
++            if (increment > int.MaxValue - previousGems)
++            {
++                message = "Ví Ngọc Xanh đã gần đầy. Hãy chừa chỗ để nhận đủ thưởng phó bản.";
++                return false;
++            }
++
++            string previousSave = NroSaveCopy.GetGameString(saveKey);
++            var oldPayouts = wallet.dungeonPayouts;
++            var oldAchievements = AchievementBook.Snapshot();
++            try
++            {
++                // New receipts and net balance are one portable wallet value. Never write
++                // a separate new daily finished marker before the wallet is durable.
++                wallet.dungeonPayouts = oldPayouts?.FindAll(x => x != null) ?? new List<DungeonPayout>();
++                // Keep recent receipts across day boundaries without growing the wallet indefinitely.
++                if (wallet.dungeonPayouts.Count >= 128)
++                    wallet.dungeonPayouts.RemoveRange(0, wallet.dungeonPayouts.Count - 127);
++                wallet.dungeonPayouts.Add(new DungeonPayout { route = route, day = day, rolled = rolled, net = increment });
++                Credit(rolled, notifyDebt: false);
++                AchievementBook.RecordEvent("dungeon-clear", route, 1);
++                if (flawless) AchievementBook.RecordEvent("dungeon-clear-no-knockout", route, 1);
++                LocalTraining.Save();
++            }
++            catch (Exception error)
++            {
++                wallet.gems = previousGems;
++                wallet.reviveDebt = previousDebt;
++                wallet.dungeonPayouts = oldPayouts;
++                wallet.achievements = oldAchievements;
++                AchievementBook = new NroAchievements.Book(oldAchievements);
++                NroSaveCopy.SetGameString(saveKey, previousSave);
++                UpdateBalance();
++                Debug.LogException(error);
++                return false;
++            }
++            net = increment;
++            message = "";
++            return true;
++        }
++
+         internal bool TryClaimAchievement(NroAchievements.Entry entry)
+         {
+             if (!LocalTraining.CanCommitAchievementReward(this)) return false;
+NRO_R72_PATCH
+git apply --check --whitespace=nowarn "$nro_r72_patch"
+git apply --whitespace=nowarn "$nro_r72_patch"
+rm -f -- "$nro_r72_patch"
+trap - EXIT
+
+# R73: base HP/KI/Suc danh caps and double bot base-stat advancement.
+nro_r73_patch=$(mktemp)
+trap 'rm -f -- "$nro_r73_patch"' EXIT
+cat > "$nro_r73_patch" <<'NRO_R73_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1371,6 +1371,22 @@
+         internal static void PreviewCostume(Char model, Item item) => economy.PreviewOutfit(model, item);
+ 
+         internal const long MaxBaseAttack = 31000L;
++        internal const long MaxBaseHealthKi = 600000L;
++
++        internal static long EffectiveBaseHealth(Char unit) =>
++            global::System.Math.Min(unit.cHPGoc, MaxBaseHealthKi);
++        internal static long EffectiveBaseKi(Char unit) =>
++            global::System.Math.Min(unit.cMPGoc, MaxBaseHealthKi);
++
++        internal static string BaseLimitNotice(Char unit, int stat, bool forPet)
++        {
++            if (unit == null) return null;
++            string name = stat == 0 && unit.cHPGoc >= MaxBaseHealthKi ? "HP"
++                : stat == 1 && unit.cMPGoc >= MaxBaseHealthKi ? "KI"
++                : stat == 2 && unit.cDamGoc >= MaxBaseAttack ? "Sức đánh" : null;
++            return name == null ? null : name + " gốc" + (forPet ? " đệ tử" : "") +
++                " đã đạt giới hạn " + (stat == 2 ? "31.000" : "600.000") + ".";
++        }
+         // The raw base is retained for existing saves; only its effective
+         // contribution is capped before any gear, buff or fusion calculation.
+         internal static long EffectiveBaseAttack(Char unit) =>
+@@ -1390,9 +1406,9 @@
+                 case 4: basis = unit.cCriticalGoc; break;
+                 default: return false;
+             }
+-            // Quote from the raw base so legacy values above the cap cannot
+-            // be charged for another attack upgrade. Other stat caps are unchanged.
+-            long ceiling = stat == 2 ? MaxBaseAttack
++            // Quote from raw saved bases; do not spend TN on a legacy
++            // over-cap value or accept a purchase that would exceed the cap.
++            long ceiling = stat <= 1 ? MaxBaseHealthKi : stat == 2 ? MaxBaseAttack
+                 : stat == 4 ? (forPet ? Panel.t_tiemnang.Length : 10)
+                 : forPet ? LocalDisciple.MaxBaseStat : long.MaxValue;
+             return NroSafeStats.TryPotentialQuote(basis, ceiling, stat, count, Panel.t_tiemnang, out price, out gain);
+@@ -1414,8 +1430,7 @@
+             Char player = Char.myCharz();
+             if (!TryPotentialQuote(player, false, stat, count, out long price, out long gain))
+             {
+-                GameScr.info1.addInfo(stat == 2 && player.cDamGoc >= MaxBaseAttack
+-                    ? "Sức đánh gốc đã đạt giới hạn 31.000." : "Không thể nâng thêm chỉ số này.", 0);
++                GameScr.info1.addInfo(BaseLimitNotice(player, stat, false) ?? "Không thể nâng thêm chỉ số này.", 0);
+                 return;
+             }
+             if (player.cTiemNang < price)
+@@ -3046,8 +3061,10 @@
+             }
+             player.cPower = ReadNonNegative(saved[4], player.cPower);
+             player.cTiemNang = ReadNonNegative(saved[5], 0);
+-            player.cHP = player.cHPFull = player.cHPGoc = global::System.Math.Max(100L, ReadNonNegative(saved[6], 100));
+-            player.cMP = player.cMPFull = player.cMPGoc = global::System.Math.Max(100L, ReadNonNegative(saved[7], 100));
++            player.cHPGoc = global::System.Math.Max(100L, ReadNonNegative(saved[6], 100));
++            player.cMPGoc = global::System.Math.Max(100L, ReadNonNegative(saved[7], 100));
++            player.cHP = player.cHPFull = EffectiveBaseHealth(player);
++            player.cMP = player.cMPFull = EffectiveBaseKi(player);
+             player.cDamGoc = global::System.Math.Max(10L, ReadNonNegative(saved[8], 10));
+             player.cDamFull = EffectiveBaseAttack(player);
+             player.cDefull = player.cDefGoc = ReadNonNegative(saved[9], 0);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalDisciple.cs
+@@ -147,8 +147,8 @@
+         private void RefreshStats()
+         {
+             int factor = pet.isMonkey != 0 ? 2 : 1;
+-            pet.cHPFull = NroSafeStats.Multiply(pet.cHPGoc, factor);
+-            pet.cMPFull = pet.cMPGoc;
++            pet.cHPFull = NroSafeStats.Multiply(LocalTraining.EffectiveBaseHealth(pet), factor);
++            pet.cMPFull = LocalTraining.EffectiveBaseKi(pet);
+             pet.cDamFull = NroSafeStats.Multiply(LocalTraining.EffectiveBaseAttack(pet), factor);
+             pet.cDefull = pet.cDefGoc;
+             pet.cCriticalFull = pet.cCriticalGoc;
+@@ -171,8 +171,7 @@
+         {
+             if (IsFused) { OfflineEconomy.Message("Hãy tách hợp thể trước."); return; }
+             if (!LocalTraining.TryPotentialQuote(pet, true, stat, count, out long price, out long gain))
+-            { OfflineEconomy.Message(stat == 2 && pet.cDamGoc >= LocalTraining.MaxBaseAttack
+-                ? "Sức đánh gốc đệ tử đã đạt giới hạn 31.000." : "Không thể nâng thêm."); return; }
++            { OfflineEconomy.Message(LocalTraining.BaseLimitNotice(pet, stat, true) ?? "Không thể nâng thêm."); return; }
+             if (price > pet.cTiemNang) { OfflineEconomy.Message("Không đủ tiềm năng đệ tử."); return; }
+             long hp = pet.cHPFull, ki = pet.cMPFull;
+             switch (stat)
+@@ -305,7 +304,7 @@
+             porata = earring;
+             fusionUntil = earring == null ? now + 600f : float.PositiveInfinity;
+             pet.petStatus = Fusion;
+-            fusionHP = earring != null && pet.isMonkey != 0 ? pet.cHPGoc : pet.cHPFull;
++            fusionHP = earring != null && pet.isMonkey != 0 ? LocalTraining.EffectiveBaseHealth(pet) : pet.cHPFull;
+             fusionKI = pet.cMPFull;
+             fusionAttack = earring != null && pet.isMonkey != 0 ? LocalTraining.EffectiveBaseAttack(pet) : pet.cDamFull;
+         }
+@@ -605,7 +604,7 @@
+                 monkeyAt = 0f;
+                 pet.isMonkey = 1;
+                 RefreshStats();
+-                pet.cHP += pet.cHPGoc;
++                pet.cHP = NroSafeStats.Restore(pet.cHP, pet.cHPFull, LocalTraining.EffectiveBaseHealth(pet));
+                 UpdateAppearance();
+             }
+             if (monkeyUntil != 0f && now >= monkeyUntil)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/ModFunc.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/ModFunc.cs
+@@ -2127,13 +2127,13 @@
+             { StopOfflineAutoIncreasePoint("Chưa thể nâng chỉ số đệ tử."); return; }
+             var unit = pet ? Char.myPetz() : autoPointOwner;
+             int stat = indexAutoPoint;
+-            long basis = stat == 0 ? unit.cHPGoc : stat == 1 ? unit.cMPGoc : stat == 2
++            long basis = stat == 0 ? LocalTraining.EffectiveBaseHealth(unit) : stat == 1 ? LocalTraining.EffectiveBaseKi(unit) : stat == 2
+                 ? LocalTraining.EffectiveBaseAttack(unit) : stat == 3 ? unit.cDefGoc : unit.cCriticalGoc;
+-            long goal = stat == 2 ? global::System.Math.Min((long)pointIncrease, LocalTraining.MaxBaseAttack) : pointIncrease;
++            long ceiling = stat <= 1 ? LocalTraining.MaxBaseHealthKi : stat == 2 ? LocalTraining.MaxBaseAttack : long.MaxValue;
++            long goal = global::System.Math.Min((long)pointIncrease, ceiling);
+             if (basis >= goal)
+             {
+-                StopOfflineAutoIncreasePoint(stat == 2 && basis >= LocalTraining.MaxBaseAttack
+-                    ? "Sức đánh gốc đã đạt giới hạn 31.000." : "Đã đạt chỉ số yêu cầu.");
++                StopOfflineAutoIncreasePoint(LocalTraining.BaseLimitNotice(unit, stat, pet) ?? "Đã đạt chỉ số yêu cầu.");
+                 return;
+             }
+             long step = stat <= 1 ? 20L : 1L;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
+@@ -5194,16 +5194,16 @@
+                 if (i == 0)
+                 {
+                     SmallImage.drawSmallImage(g, 567, num5 + 4, num6 + 4, 0, 0);
+-                    string st = mResources.HP + " " + mResources.root + ": " + NinjaUtil.getMoneys(@char.cHPGoc);
++                    string st = mResources.HP + " " + mResources.root + ": " + NinjaUtil.getMoneys(LocalTraining.HasDisciple ? LocalTraining.EffectiveBaseHealth(@char) : @char.cHPGoc);
+                     mFont.tahoma_7b_blue.drawString(g, st, num2 + 5, num3 + 3, 0);
+-                    mFont.tahoma_7_green2.drawString(g, NinjaUtil.getMoneys(@char.cHPGoc + 1000) + " " + mResources.potential + ": " + mResources.increase + " " + @char.hpFrom1000TiemNang, num2 + 5, num3 + 15, 0);
++                    mFont.tahoma_7_green2.drawString(g, LocalTraining.HasDisciple ? OfflinePotentialLabel(@char, true, 0) : NinjaUtil.getMoneys(@char.cHPGoc + 1000) + " " + mResources.potential + ": " + mResources.increase + " " + @char.hpFrom1000TiemNang, num2 + 5, num3 + 15, 0);
+                 }
+                 if (i == 1)
+                 {
+                     SmallImage.drawSmallImage(g, 569, num5 + 4, num6 + 4, 0, 0);
+-                    string st2 = mResources.KI + " " + mResources.root + ": " + NinjaUtil.getMoneys(@char.cMPGoc);
++                    string st2 = mResources.KI + " " + mResources.root + ": " + NinjaUtil.getMoneys(LocalTraining.HasDisciple ? LocalTraining.EffectiveBaseKi(@char) : @char.cMPGoc);
+                     mFont.tahoma_7b_blue.drawString(g, st2, num2 + 5, num3 + 3, 0);
+-                    mFont.tahoma_7_green2.drawString(g, NinjaUtil.getMoneys(@char.cMPGoc + 1000) + " " + mResources.potential + ": " + mResources.increase + " " + @char.mpFrom1000TiemNang, num2 + 5, num3 + 15, 0);
++                    mFont.tahoma_7_green2.drawString(g, LocalTraining.HasDisciple ? OfflinePotentialLabel(@char, true, 1) : NinjaUtil.getMoneys(@char.cMPGoc + 1000) + " " + mResources.potential + ": " + mResources.increase + " " + @char.mpFrom1000TiemNang, num2 + 5, num3 + 15, 0);
+                 }
+                 if (i == 2)
+                 {
+@@ -5507,14 +5507,14 @@
+                 if (i == 0)
+                 {
+                     SmallImage.drawSmallImage(g, 567, num5 + 4, num6 + 4, 0, 0);
+-                    string st = mResources.HP + " " + mResources.root + ": " + NinjaUtil.getMoneys(Char.myCharz().cHPGoc);
++                    string st = mResources.HP + " " + mResources.root + ": " + NinjaUtil.getMoneys(LocalTraining.IsPlaying ? LocalTraining.EffectiveBaseHealth(Char.myCharz()) : Char.myCharz().cHPGoc);
+                     mFont.tahoma_7b_blue.drawString(g, st, num2 + 5, num3 + 3, 0);
+                     mFont.tahoma_7_green2.drawString(g, LocalTraining.IsPlaying ? OfflinePotentialLabel(Char.myCharz(), false, 0) : NinjaUtil.getMoneys(Char.myCharz().cHPGoc + 1000) + " " + mResources.potential + ": " + mResources.increase + " " + Char.myCharz().hpFrom1000TiemNang, num2 + 5, num3 + 15, 0);
+                 }
+                 if (i == 1)
+                 {
+                     SmallImage.drawSmallImage(g, 569, num5 + 4, num6 + 4, 0, 0);
+-                    string st2 = mResources.KI + " " + mResources.root + ": " + NinjaUtil.getMoneys(Char.myCharz().cMPGoc);
++                    string st2 = mResources.KI + " " + mResources.root + ": " + NinjaUtil.getMoneys(LocalTraining.IsPlaying ? LocalTraining.EffectiveBaseKi(Char.myCharz()) : Char.myCharz().cMPGoc);
+                     mFont.tahoma_7b_blue.drawString(g, st2, num2 + 5, num3 + 3, 0);
+                     mFont.tahoma_7_green2.drawString(g, LocalTraining.IsPlaying ? OfflinePotentialLabel(Char.myCharz(), false, 1) : NinjaUtil.getMoneys(Char.myCharz().cMPGoc + 1000) + " " + mResources.potential + ": " + mResources.increase + " " + Char.myCharz().mpFrom1000TiemNang, num2 + 5, num3 + 15, 0);
+                 }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -1287,8 +1287,8 @@
+         internal void ApplyEquipment()
+         {
+             long oldHealthLimit = player.cHPFull;
+-            player.cHPFull = player.cHPGoc;
+-            player.cMPFull = player.cMPGoc;
++            player.cHPFull = LocalTraining.EffectiveBaseHealth(player);
++            player.cMPFull = LocalTraining.EffectiveBaseKi(player);
+             player.cDamFull = LocalTraining.EffectiveBaseAttack(player);
+             player.cDefull = player.cDefGoc;
+             player.cCriticalFull = player.cCriticalGoc;
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiEconomy.cs
+@@ -197,10 +197,40 @@
+             return count;
+         }
+ 
++        private const long AiBaseHpKiCap = 600000L;
++        private const long AiBaseAttackCap = 31000L;
++
++        internal static void AiBaseStats(Citizen c, out long hp, out long ki, out long damage)
++        {
++            // Apply the caps to the active base only; preserve legacy values in serialized saves.
++            hp=Num.Max(1L,Num.Min(AiBaseHpKiCap,c.baseHp));
++            ki=Num.Max(1L,Num.Min(AiBaseHpKiCap,c.baseKi));
++            damage=Num.Max(1L,Num.Min(AiBaseAttackCap,c.baseDamage));
++        }
++
++        internal static bool AiPotentialQuote(long basis,int stat,int count,long[] critPrices,out long price,out long gain)
++        {
++            price=gain=0;
++            // The act of upgrading is doubled, not the reward or the number of purchased points.
++            if(stat==1)return false; // Bot KI is neither spent on by AI nor consumed by skills.
++            long cap=stat==0?AiBaseHpKiCap:stat==2?AiBaseAttackCap:stat==4?10L:long.MaxValue;
++            if(basis<0||basis>=cap||
++                !NroSafeStats.TryPotentialQuote(basis,long.MaxValue,stat,count,critPrices,out long nativePrice,out long nativeGain))
++                return false;
++
++            long room=cap-basis, doubled=nativeGain*2L;
++            // Don't charge for a 10-point purchase near the cap; try one point instead.
++            // That last single point may be used to fill a partial remainder.
++            if(count>1&&doubled>room)return false;
++            price=nativePrice;
++            gain=Num.Min(room,doubled);
++            return true;
++        }
++
+         internal void AiStats(Citizen c,out long hp,out long ki,out long damage,out long armor,out int crit)
+         {
+             EnsureAiCatalog();
+-            hp=Num.Max(1L,c.baseHp); ki=Num.Max(1L,c.baseKi); damage=Num.Max(1L,c.baseDamage);
++            AiBaseStats(c,out hp,out ki,out damage);
+             armor=Num.Max(0L,c.baseArmor); crit=Num.Max(0,c.baseCrit);
+             int attackPercent=0,hpPercent=0,kiPercent=0,attackStars=0,holes=0;
+             if (c.body!=null)
+@@ -353,7 +383,8 @@
+             if(data==null)return -1;
+             var raw=AiGearValue(data,gear?.level??0);
+             int open=gear==null?0:Num.Max(0,Num.Min(MaxSockets,gear.sockets));
+-            return NroSafeStats.Add(raw,NroSafeStats.Add(NroSafeStats.Multiply(NroSafeStats.PercentOf(c.baseDamage,open*3+AiCountCrystals(gear,AttackCrystal)*3),200L),NroSafeStats.Multiply(NroSafeStats.PercentOf(c.baseHp,open*10),2L)));
++            AiBaseStats(c,out long hp,out _,out long damage);
++            return NroSafeStats.Add(raw,NroSafeStats.Add(NroSafeStats.Multiply(NroSafeStats.PercentOf(damage,open*3+AiCountCrystals(gear,AttackCrystal)*3),200L),NroSafeStats.Multiply(NroSafeStats.PercentOf(hp,open*10),2L)));
+         }
+         private bool AiEquipFromBag(Citizen c,ref uint seed,bool wardrobe,out string name)
+         {
+@@ -492,7 +523,7 @@
+                 long basis=stat==0?c.baseHp:stat==2?c.baseDamage:stat==3?c.baseArmor:c.baseCrit;
+                 for(int quantity=stat==4?1:10;quantity>=1;quantity=quantity==10?1:0)
+                 {
+-                    if(!NroSafeStats.TryPotentialQuote(basis,stat==4?10:long.MaxValue,stat,quantity,Panel.t_tiemnang,
++                    if(!AiPotentialQuote(basis,stat,quantity,Panel.t_tiemnang,
+                         out long price,out long gain)||c.potential<price)continue;
+                     c.potential-=price;
+                     switch(stat)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20World.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20World.cs
+@@ -48,11 +48,11 @@
+                 var a=(Ai20Goal)c.goal;return a!=Ai20Goal.Hunt&&a!=Ai20Goal.Contest&&a!=Ai20Goal.Arena&&a!=Ai20Goal.Duel&&a!=Ai20Goal.Dungeon;}
+             internal void Maxima(CitizenSave c,out long hp,out long ki,out long damage,out long armor,out int crit)
+             {if(account!=null){account.AiStats(c,out hp,out ki,out damage,out armor,out crit);return;}
+-                hp=c.baseHp;ki=c.baseKi;damage=c.baseDamage;armor=c.baseArmor;crit=c.baseCrit;}
++                OfflineEconomy.AiBaseStats(c,out hp,out ki,out damage);armor=c.baseArmor;crit=c.baseCrit;}
+             static void BootstrapStat(ref long basis,ref long budget,int stat,int cap)
+             {
+                 long allocation=budget/2;int lo=1,hi=cap,best=0; long cost=0,gain=0;
+-                while(lo<=hi){int n=lo+(hi-lo)/2;if(NroSafeStats.TryPotentialQuote(basis,long.MaxValue,stat,n,null,out var p,out var g)&&p<=allocation)
++                while(lo<=hi){int n=lo+(hi-lo)/2;if(OfflineEconomy.AiPotentialQuote(basis,stat,n,null,out var p,out var g)&&p<=allocation)
+                     {best=n;cost=p;gain=g;lo=n+1;}else hi=n-1;}
+                 if(best>0){basis+=gain;budget-=cost;}
+             }
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Ai20Schedule.cs
+@@ -135,7 +135,7 @@
+                     if(g==Ai20Goal.Pickup){if(hasDrop(c))v+=55;else v-=100;}
+                     if(g==Ai20Goal.Potential){if(c.potential<1)v-=100;else v+=4;}
+                     if((int)c.goal==i)v-=4+M.Min(4,c.run)*9;
+-                    if(g==Ai20Goal.Rest&&c.hp<c.baseHp/2)v+=44;
++                    if(g==Ai20Goal.Rest){OfflineEconomy.AiBaseStats(c,out long baseHp,out _,out _);if(c.hp<baseHp/2)v+=44;}
+                     if(g==Ai20Goal.Dungeon)v=-100; // Only the player can start a dungeon.
+                     if(g==Ai20Goal.Party&&OfflineAiSocial.GroupLeader(Ids[c.index])!=null)v+=22;
+                     if(v>score){best=i;score=v;}}
+NRO_R73_PATCH
+git apply --check --whitespace=nowarn "$nro_r73_patch"
+git apply --whitespace=nowarn "$nro_r73_patch"
+rm -f -- "$nro_r73_patch"
+trap - EXIT
