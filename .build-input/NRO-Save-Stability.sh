@@ -39409,3 +39409,368 @@ git apply --check --whitespace=nowarn "$nro_r63_patch"
 git apply --whitespace=nowarn "$nro_r63_patch"
 rm -f -- "$nro_r63_patch"
 trap - EXIT
+
+# R64: Khi Gas route, party combat, and auto-training.
+nro_r64_patch=$(mktemp)
+trap 'rm -f -- "$nro_r64_patch"' EXIT
+cat > "$nro_r64_patch" <<'NRO_R64_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LivingWorldActors.cs
+@@ -1035,8 +1035,15 @@
+                 long dx=global::System.Math.Abs((long)player.cx-ch.cx),dy=global::System.Math.Abs((long)player.cy-ch.cy);
+                 if(wantsTalk&&dx<=72&&dy<=50)OfflineLivingWorld.TryRivalOffer(u.profile);
+                 if(companion&&!hasRush&&(dx>112||dy>64)||wantsTalk&&dx<=170&&dy<=100&&LocalTraining.CanOpenSaveOverlay()){
+-                    Release(u);if(wantsTalk&&dx<=72&&dy<=50)return;
+-                    BeginStep(u,player.cx+(ch.cx<player.cx?-42:42),player.cy);return;
++                    if(!dungeonParty)Release(u);
++                    if(wantsTalk&&dx<=72&&dy<=50)return;
++                    int leaderX=player.cx+(ch.cx<player.cx?-42:42);
++                    if(BeginStep(u,leaderX,player.cy) ||
++                       dungeonParty&&dx>112&&BeginStep(u,leaderX,ch.cy)){
++                        if(dungeonParty)Release(u);
++                        return;
++                    }
++                    if(!dungeonParty)return;
+                 }
+             }
+             if(!companion&&w.Destination(u.profile.Id)>=-1){
+@@ -1052,7 +1059,8 @@
+             if(!activity){Release(u);RefreshNativeStats(u,w,c,f,now,false);if(!companion)BetweenEncounters(u,w,c,now,field);return;}
+             bool boss=c.goal==(int)Ai20Goal.Hunt||c.goal==(int)Ai20Goal.Contest;
+             if(now>=u.skipUntil)u.skip=null;
+-            Mob preferred=hasRush?u.factionRushTarget:aid??(u.target!=null&&u.target.isBoss==boss?u.target:null);
++            Mob preferred=hasRush?u.factionRushTarget:aid??(dungeonParty?player?.mobFocus:null)??
++                (u.target!=null&&u.target.isBoss==boss?u.target:null);
+             Mob found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,boss,preferred,u.skip);
+             if(found==null&&(boss&&field||companion&&LocalTraining.InDungeon))
+                 found=LocalTraining.FindLivingTarget(ch.charID,ch.cx,ch.cy,!boss,null,u.skip);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -580,8 +580,14 @@
+             TileMap.vCurrItem.removeAllElements();
+             foreach (LocalWorldCatalog.Portal link in map.portals)
+             {
++                string caption = link.name;
++                if (InDungeon && dungeons.ActiveId == 3 && dungeons.AllowsTravel(map.id))
++                {
++                    int routeMap = dungeons.RouteDestination(link.mapId, true);
++                    if (routeMap != link.mapId) caption = LocalWorldCatalog.FindMap(routeMap)?.name ?? caption;
++                }
+                 var waypoint = new Waypoint((short)link.minX, (short)link.minY, (short)link.maxX, (short)link.maxY,
+-                    link.enter != 0, link.offline != 0, link.name);
++                    link.enter != 0, link.offline != 0, caption);
+                 if (waypoint.popup != null)
+                 {
+                     waypoint.popup.isPaint = true;
+@@ -2233,19 +2239,45 @@
+             return true;
+         }
+ 
++        private static bool TrainBasicSkill(Char p, Skill sk)
++        {
++            if (sk?.template == null || !sk.template.isAttackSkill()) return false;
++            int id = sk.template.id;
++            return p.cgender == 0 ? (id == 0 || id == 1 || id == 9) :
++                p.cgender == 1 ? (id == 2 || id == 3) : p.cgender == 2 && (id == 4 || id == 5);
++        }
++
++        private static Skill TrainCandidate(Char p, int i)
++        {
++            int hotbar = GameScr.onScreenSkill.Length;
++            return i < hotbar ? GameScr.onScreenSkill[i] : p.vSkillFight.elementAt(i - hotbar) as Skill;
++        }
++
++        private static bool TrainReady(Char p, Skill sk, float now, long ms, out int id)
++        {
++            id = sk?.template?.id ?? -1;
++            if ((uint)id >= (uint)trainRetryUntil.Length ||
++                (sk.template.maxPoint > 0 && sk.point <= 0) ||
++                ms - sk.lastTimeUseThisSkill < sk.coolDown || now < trainRetryUntil[id] ||
++                (id == 9 && (p.cgender != 0 || !sk.template.isAttackSkill()))) return false;
++            long cost = sk.template.manaUseType == 1 ? NroSafeStats.PercentOf(p.cMPFull, sk.manaUse) :
++                sk.template.manaUseType == 2 ? global::System.Math.Max(1L, sk.manaUse) : sk.manaUse;
++            return cost >= 0 && cost <= p.cMP;
++        }
++
+         private static Skill TrainSkillAt(Char p, Mob target, int x, int y, float now, long ms,
+             bool movement, bool ordinary)
+         {
+             Skill choice = null;
+-            foreach (Skill sk in GameScr.onScreenSkill)
+-            {
+-                if (sk?.template == null || (sk.template.maxPoint > 0 && sk.point <= 0)) continue;
+-                int id = sk.template.id;
+-                if (id < 0 || ms - sk.lastTimeUseThisSkill < sk.coolDown || now < trainRetryUntil[id]) continue;
+-                // The bundled Earth Kaioken remains the real learned attack, not a substitute
+-                // for another race, a removed hotbar skill, or a free attack while low on KI.
+-                if (id == 9 && (p.cgender != 0 || !sk.template.isAttackSkill())) continue;
+-                if (ordinary && id != 1 && id != 9) continue;
++            int hotbar = GameScr.onScreenSkill.Length;
++            int count = hotbar + (p.vSkillFight?.size() ?? 0);
++            for (int i = 0; i < count; i++)
++            {
++                // Honor equipped rotation first. Borrow learned basics only if no equipped cast fits.
++                if (i == hotbar && choice != null) break;
++                Skill sk = TrainCandidate(p, i);
++                if (!TrainReady(p, sk, now, ms, out int id) ||
++                    ((ordinary || i >= hotbar) && !TrainBasicSkill(p, sk))) continue;
+                 bool support = id == 19 || id == 27;
+                 if (support && (movement || (id == 19 ? HasShield(p) : now < transformedUntil))) continue;
+                 if (id == 24)
+@@ -2254,11 +2286,9 @@
+                 }
+                 else if (!support && id != ImperialSwordSkillId &&
+                     (Mathf.Abs(target.getX() - x) > sk.dx || Mathf.Abs(target.getY() - y) > sk.dy)) continue;
+-                if ((id == 1 || id == 9) && (!GameScr.gI().isMeCanAttackMob(target) || !TrainTargetLine(x, y, target.getY()))) continue;
+-                long cost = sk.template.manaUseType == 1 ? NroSafeStats.PercentOf(p.cMPFull, sk.manaUse) :
+-                    sk.template.manaUseType == 2 ? global::System.Math.Max(1L, sk.manaUse) : sk.manaUse;
+-                if (cost > p.cMP) continue;
+-                if (ordinary && id == 9) return sk;
++                if (TrainBasicSkill(p, sk) &&
++                    (!GameScr.gI().isMeCanAttackMob(target) || !TrainTargetLine(x, y, target.getY()))) continue;
++                if (ordinary && id == 9 && i < hotbar) return sk;
+                 if (choice == null || choice.coolDown < sk.coolDown) choice = sk;
+             }
+             return choice;
+@@ -2266,16 +2296,13 @@
+ 
+         private static bool TrainHasReadyTravelSkill(Char p, float now, long ms, bool ordinary)
+         {
+-            foreach (Skill sk in GameScr.onScreenSkill)
+-            {
+-                if (sk?.template == null || (sk.template.maxPoint > 0 && sk.point <= 0)) continue;
+-                int id = sk.template.id;
+-                if (id < 0 || id == 19 || id == 27 || (ordinary && id != 1 && id != 9) ||
+-                    (id == 9 && (p.cgender != 0 || !sk.template.isAttackSkill())) ||
+-                    ms - sk.lastTimeUseThisSkill < sk.coolDown || now < trainRetryUntil[id]) continue;
+-                long cost = sk.template.manaUseType == 1 ? NroSafeStats.PercentOf(p.cMPFull, sk.manaUse) :
+-                    sk.template.manaUseType == 2 ? global::System.Math.Max(1L, sk.manaUse) : sk.manaUse;
+-                if (cost <= p.cMP) return true;
++            int hotbar = GameScr.onScreenSkill.Length;
++            int count = hotbar + (p.vSkillFight?.size() ?? 0);
++            for (int i = 0; i < count; i++)
++            {
++                Skill sk = TrainCandidate(p, i);
++                if (TrainReady(p, sk, now, ms, out int id) && id != 19 && id != 27 &&
++                    (!(ordinary || i >= hotbar) || TrainBasicSkill(p, sk))) return true;
+             }
+             return false;
+         }
+@@ -2399,7 +2426,23 @@
+         private static float nextTrain, nextTrainCount, nextTrainSave, trainMoveReadyAt;
+         private static readonly float[] trainRetryUntil = new float[128];
+         private static Mob trainMob;
+-        private static int trainOrdinaryAttacks, trainNoOrdinaryPlans;
++        private static int trainOrdinaryAttacks;
++        private static Char trainSkillOwner;
++        private static Skill trainManualSkill, trainBorrowedSkill;
++
++        private static void RestoreTrainingSkill()
++        {
++            var p = trainSkillOwner;
++            if (p == null) return;
++            if (ReferenceEquals(p.myskill, trainBorrowedSkill) &&
++                (p.skillPaint != null || p.isPaintNewSkill || p.dart != null || p.arr != null ||
++                    p.isStandAndCharge || p.isFlyAndCharge || p.isUseSkillAfterCharge ||
++                    p.isWaitMonkey || p.isCharge || runtimeSkill != null ||
++                    swordTarget != null || ImperialCasting || TeleportSwordCasting)) return;
++            if (ReferenceEquals(p.myskill, trainBorrowedSkill)) p.myskill = trainManualSkill;
++            trainSkillOwner = null;
++            trainManualSkill = trainBorrowedSkill = null;
++        }
+         private static float trainIntroUntil, trainVisualSince = -1f, trainVisualLastTick;
+         private static SkillPaint trainObservedPaint;
+         private static PlayerDart trainObservedDart;
+@@ -2445,7 +2488,6 @@
+             trainApproach = null;
+             trainMoveReadyAt = trainIntroUntil = 0;
+             trainOrdinaryAttacks = 0;
+-            trainNoOrdinaryPlans = 0;
+             Array.Clear(trainRetryUntil, 0, trainRetryUntil.Length);
+             ClearTrainingWatch();
+         }
+@@ -2454,7 +2496,6 @@
+         {
+             if (!TrainingActive) return;
+             trainOrdinaryAttacks = 3;
+-            trainNoOrdinaryPlans = 0;
+             trainIntroUntil = Focus.Clock + intro;
+             ClearTrainingWatch();
+         }
+@@ -2495,6 +2536,7 @@
+ 
+         private static void TrainTick(float now)
+         {
++            RestoreTrainingSkill();
+             if(NroRingWorld.Captures){ClearTrainingWatch();return;}
+             if (NroPortableSaveMenu.BlocksGameplay || !MenuReady())
+             {
+@@ -2536,15 +2578,7 @@
+             Skill choice = null;
+             Vector2Int landing = Vector2Int.zero;
+             bool found = trainOrdinaryAttacks > 0 && FindTrainPlan(p, now, ms, true, out choice, out landing);
+-            if (found) trainNoOrdinaryPlans = 0;
+-            if (!found)
+-            {
+-                // If ordinary combat is unavailable (e.g. only a special is equipped),
+-                // permit the normal configured rotation after several *unpaused* attempts.
+-                if (trainOrdinaryAttacks > 0 && ++trainNoOrdinaryPlans < 8) return;
+-                trainNoOrdinaryPlans = 8;
+-                if (!FindTrainPlan(p, now, ms, false, out choice, out landing)) return;
+-            }
++            if (!found && !FindTrainPlan(p, now, ms, false, out choice, out landing)) return;
+             p.charFocus = null;
+             p.npcFocus = null;
+             p.itemFocus = null;
+@@ -2557,20 +2591,24 @@
+             }
+             if (choice == null) return;
+             p.cdir = trainMob.x >= p.cx ? 1 : -1;
+-            p.myskill = choice;
++            if (!ReferenceEquals(p.myskill, choice))
++            {
++                if (trainSkillOwner != p) trainManualSkill = p.myskill;
++                trainSkillOwner = p;
++                trainBorrowedSkill = choice;
++                p.myskill = choice;
++            }
+             int chosenId = choice.template.id;
+             long startedBefore = choice.lastTimeUseThisSkill;
+             // doFire may return without starting anything. Back off this skill instead
+             // of retrying the same silent rejection ten times per second.
+             trainRetryUntil[chosenId] = now + .65f;
+             GameScr.gI().doFire(true, true, keepPosition: true, trainingCast: true);
++            RestoreTrainingSkill();
+             if (choice.lastTimeUseThisSkill == startedBefore) return;
+             trainRetryUntil[chosenId] = 0;
+-            if ((chosenId == 1 || chosenId == 9) && trainOrdinaryAttacks > 0)
+-            {
++            if (TrainBasicSkill(p, choice) && trainOrdinaryAttacks > 0)
+                 trainOrdinaryAttacks--;
+-                trainNoOrdinaryPlans = 0;
+-            }
+         }
+ 
+         private static bool SuperKameHits(int originX, int originY, int direction, int length, Mob mob)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -788,16 +788,17 @@
+         private const long LivingSearchRadius = 420L, LivingReach = 420L, LivingVertical = 160L;
+         private static int LivingIndex(int owner)=>-20000-owner;
+         private static bool LivingId(int owner)=>owner<=-20000&&owner>-20020;
+-        private static bool HasLivingLease(Actor a,int owner,float now)
+-        {
+-            if(!a.mob.isBoss)return a.livingOwner==owner&&a.livingLeaseUntil>now;
++        private bool SharedLivingLease(Actor a) => a.mob.isBoss || dungeonStage!=null;
++        private bool HasLivingLease(Actor a,int owner,float now)
++        {
++            if(!SharedLivingLease(a))return a.livingOwner==owner&&a.livingLeaseUntil>now;
+             int i=LivingIndex(owner);
+             if(i>=0&&i<20&&a.livingBossUntil!=null&&a.livingBossUntil[i]>now)return true;
+             return false;
+         }
+-        private static void SetLivingLease(Actor a,int owner,float now)
+-        {
+-            if(!a.mob.isBoss){a.livingOwner=owner;a.livingLeaseUntil=now+LivingLease;return;}
++        private void SetLivingLease(Actor a,int owner,float now)
++        {
++            if(!SharedLivingLease(a)){a.livingOwner=owner;a.livingLeaseUntil=now+LivingLease;return;}
+             if(a.livingBossUntil==null)a.livingBossUntil=new float[20];
+             a.livingBossUntil[LivingIndex(owner)]=now+LivingLease;
+         }
+@@ -807,9 +808,9 @@
+             int index=LivingIndex(owner);
+             if(a.livingBossUntil!=null&&index>=0&&index<20)a.livingBossUntil[index]=0;
+         }
+-        private static bool OpenLivingLease(Actor a,int owner,float now)
+-        {
+-            if(!a.mob.isBoss)return a.livingOwner==0||a.livingOwner==owner||a.livingLeaseUntil<=now;
++        private bool OpenLivingLease(Actor a,int owner,float now)
++        {
++            if(!SharedLivingLease(a))return a.livingOwner==0||a.livingOwner==owner||a.livingLeaseUntil<=now;
+             if(a.livingBossUntil==null||HasLivingLease(a,owner,now))return true;
+             int live=0;
+             for(int i=0;i<20;i++)if(a.livingBossUntil[i]>now&&++live==3)return false;
+@@ -823,7 +824,7 @@
+                 mob.status==0||mob.status==1||mob.hp<=0L||mob.templateId==0||mob.templateId==82||
+                 mob.isBoss!=wantsBoss||LocalTraining.TeleportSwordLocks(mob)||!OpenLivingLease(actor,owner,now))
+                 return false;
+-            if(!mob.isBoss)return !actor.humanClaimed&&!LocalTraining.LivingPlayerFocus(mob)&&
++            if(!mob.isBoss)return (dungeonStage!=null||!actor.humanClaimed&&!LocalTraining.LivingPlayerFocus(mob))&&
+                 !LocalTraining.ProtectLivingWorldMob(mob.templateId);
+             // Do not steal required quest boss phases or the final hit of an actively contested
+             // human fight. Other bosses can actually be won by an AI on the active map.
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineDungeons.cs
+@@ -122,9 +122,16 @@
+ 
+         internal int RouteDestination(int request, bool throughPortal)
+         {
++            if (!throughPortal) return request;
++            // In Khí Gas Lv110 the desert's east exit points back to stage 2
++            // in the world catalog, but it is the entrance to Lychee in this instance.
++            // TryMove still requires a loaded, cleared stage before advancing.
++            if (current.id == 3 && stage + 1 < current.maps.Length &&
++                current.maps[stage] == 147 && request == 152 && current.maps[stage + 1] == 148)
++                return current.maps[stage + 1];
+             int index = Array.IndexOf(current.maps, request);
+             // Some original portals point later in the route or skip disconnected ải.
+-            return throughPortal && index > stage + 1 ? current.maps[stage + 1] : request;
++            return index > stage + 1 ? current.maps[stage + 1] : request;
+         }
+ 
+         internal bool TryMove(int destination)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineLivingWorld.cs
+@@ -345,6 +345,17 @@
+         internal static Session World => LocalTraining.AchievementWallet?.LivingWorld;
+         internal static bool DuelActive => OfflineLivingDuel.Active;
+         internal static Profile ProfileFor(string id) => World?.ProfileById(id);
++        internal static string BotRaceSuffix(int actorId)
++        {
++            int index=-20000-actorId;
++            if(index<0||index>=Citizens.Length)return "";
++            switch(Citizens[index].Planet){
++                case 0:return " - TĐ";
++                case 1:return " - NM";
++                case 2:return " - XD";
++                default:return "";
++            }
++        }
+         internal static bool IsActor(Char actor) => actor!=null &&
+             (Presence.ContainsKey(actor) || (actor.charID<=-20000 && actor.charID > -20000-Citizens.Length));
+ 
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineRosterHud.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineRosterHud.cs
+@@ -98,9 +98,10 @@
+                 {
+                     cell.actor=actor;cell.id=actor.charID;cell.name=actor.cName;cell.hp=actor.cHP;
+                     cell.maxHp=actor.cHPFull;cell.gender=actor.cgender;
+-                    string race=cell.gender==0?"TĐ":cell.gender==1?"NM":"XD";
++                    string race=OfflineLivingWorld.BotRaceSuffix(cell.id);
++                    if(race.Length==0)race=cell.gender==0?" - TĐ":cell.gender==1?" - NM":" - XD";
+                     cell.vitals=" ["+NinjaUtil.NumberTostring2(cell.hp)+"/"+
+-                        NinjaUtil.NumberTostring2(cell.maxHp)+"] - "+race;
++                        NinjaUtil.NumberTostring2(cell.maxHp)+"]"+race;
+                     cell.text=cell.name+cell.vitals;
+                 }
+                 var font=NroRingWorld.IsLiveOpponent(actor)?mFont.tahoma_7_red:
+--- a/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/Panel.cs
+@@ -4029,7 +4029,10 @@
+             offlinePartyFreshAt=UnityEngine.Time.unscaledTime+.4f;
+             offlinePartySize=OfflineAiSocial.ReadPlayerParty(offlinePartyIds);
+             for(int i=0;i<offlinePartyNames.Length;i++)
+-                offlinePartyNames[i]=offlinePartyIds[i]==null?null:OfflineLivingWorld.ProfileFor(offlinePartyIds[i])?.Name;
++            {
++                var member=offlinePartyIds[i]==null?null:OfflineLivingWorld.ProfileFor(offlinePartyIds[i]);
++                offlinePartyNames[i]=member==null?null:member.Name+OfflineLivingWorld.BotRaceSuffix(member.ActorId);
++            }
+         }
+         private void PaintOfflineParty(mGraphics g)
+         {
+NRO_R64_PATCH
+git apply --check --whitespace=nowarn "$nro_r64_patch"
+git apply --whitespace=nowarn "$nro_r64_patch"
+rm -f -- "$nro_r64_patch"
+trap - EXIT
