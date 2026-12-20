@@ -34957,3 +34957,833 @@ edit("NroRingWorld.cs",[
  ('if(map>=0){map=-1;ToLobby();if(!string.IsNullOrEmpty(s.lastNotice))OfflineEconomy.Message(s.lastNotice);}',
   'if(map>=0){map=-1;ToLobby();string notice=NroCup.NoticeText(s);if(notice.Length>0)OfflineEconomy.Message(notice);}')])
 NRO_R49_PY
+
+# R50: Use authoritative rank vitals, target and touch routing in ranked play only.
+python3 - <<'NRO_R50_RANK'
+from pathlib import Path
+root=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def mod(name,pairs):
+    f=root/(name+'.cs')
+    payload=f.read_bytes()
+    for src,dst in pairs:
+        src,dst=src.encode(),dst.encode()
+        assert payload.count(src)==1,(name,src[:160],payload.count(src))
+        payload=payload.replace(src,dst)
+    f.write_bytes(payload)
+
+mod('NroRingWorld',[
+('''        static bool Here(NroCup.State s)''','''        static string rankedMissShown;
+        static bool Here(NroCup.State s)'''),
+('''            int x=Clamp(f.stunUntil>elapsed?f.x:p.cx,NroCupGround.Left(map),NroCupGround.Right(map));
+            int floor=NroCupGround.Top(map,x);
+            int y=Clamp(f.stunUntil>elapsed?floor-f.y:p.cy,12,floor);''','''            RankPosition(p,f,elapsed,out int x,out int height);
+            int floor=NroCupGround.Top(map,x),y=floor-height;'''),
+('''        internal static void Observe(NroCup.State s){
+            if(!Here(s)){map=queueMap=-1;return;}''','''        static void RankPosition(Char p,Ai20Fighter f,int elapsed,out int x,out int height){
+            bool held=f.stunUntil>elapsed;
+            x=Clamp(held?f.x:p.cx,NroCupGround.Left(map),NroCupGround.Right(map));
+            int floor=NroCupGround.Top(map,x);
+            height=held?Clamp(f.y,0,M.Max(0,floor-12)):floor-Clamp(p.cy,12,floor);
+        }
+        internal static void Observe(NroCup.State s){
+            if(!Here(s)){if(pursuitSkill!=null&&!pursuitPractice)ClearApproach();map=queueMap=-1;return;}'''),
+('''                if(map>=0){map=-1;ToLobby();string notice=NroCup.NoticeText(s);if(notice.Length>0)OfflineEconomy.Message(notice);}''','''                if(map>=0){if(pursuitSkill!=null&&!pursuitPractice)ClearApproach();map=-1;ToLobby();string notice=NroCup.NoticeText(s);if(notice.Length>0)OfflineEconomy.Message(notice);}'''),
+('''                map=s.arenaMap;session=s.sessionNo;bout=s.boutSerial;castAt=-1;dodgeAt=f.dodgeAt;''','''                if(pursuitSkill!=null&&!pursuitPractice)ClearApproach();
+                map=s.arenaMap;session=s.sessionNo;bout=s.boutSerial;castAt=-1;dodgeAt=f.dodgeAt;rankedMissShown=null;'''),
+('''            if(p.charFocus==null||LivingWorldActors.IdFor(p.charFocus.charID)!=e.id)
+                for(int i=0;i<GameScr.vCharInMap.size();i++){var c=GameScr.vCharInMap.elementAt(i) as Char;
+                    if(c!=null&&LivingWorldActors.IdFor(c.charID)==e.id){p.charFocus=c;p.mobFocus=null;p.npcFocus=null;break;}}''','''            if(RankMayAttack(m,s.liveMs-s.boutStartMs)){
+                BindRankedFocus(p);
+                string notice=s.lastNotice;
+                if(notice!=rankedMissShown&&notice!=null&&
+                    notice.StartsWith(NroCup.RankedMissPrefix,StringComparison.Ordinal)&&
+                    Hint(notice.Substring(NroCup.RankedMissPrefix.Length)))rankedMissShown=notice;
+                else if(notice==null||!notice.StartsWith(NroCup.RankedMissPrefix,StringComparison.Ordinal))rankedMissShown=null;
+            }'''),
+('''            if(!Human(out var m,out var ms)||ms<NroCup.RankedWarmupMs(m)||m.left.hp<=0||m.right.hp<=0)return false;
+            return Attached(NroCup.Current)&&arriving<=Time.realtimeSinceStartupAsDouble&&
+                LivingWorldActors.IdFor(actor.charID)==m.right.id;''','''            return Human(out var m,out int ms)&&RankMayAttack(m,ms)&&
+                LivingWorldActors.IdFor(actor.charID)==m.right.id;'''),
+('''        internal static bool TryTouchFighter(Char actor)''','''        static bool RankMayAttack(NroCup.Match m,int clock)=>Attached(NroCup.Current)&&arriving<=0&&
+            clock>=NroCup.RankedWarmupMs(m)&&m.left.hp>0&&m.right.hp>0;
+        static void BindRankedFocus(Char p){
+            // The stable participant ID, not any ordinary mob/NPC focus, owns this attack path.
+            if(!IsLiveOpponent(p.charFocus))p.charFocus=LivingWorldActors.ActiveEnemy();
+            p.mobFocus=null;p.npcFocus=null;p.itemFocus=null;
+            if(p.charFocus!=null)Char.isManualFocus=true;
+        }
+        internal static bool TryTouchFighter(Char actor)'''),
+('''        static Char pursuitOwner,pursuitTarget;
+        static Skill pursuitSkill;''','''        static Char pursuitOwner,pursuitTarget;
+        static string rankedRival;
+        static Skill pursuitSkill;'''),
+('''            pursuitSkill=null;pursuitTarget=null;pursuitOwner=null;pursuitPath=null;''','''            pursuitSkill=null;pursuitTarget=null;pursuitOwner=null;pursuitPath=null;rankedRival=null;'''),
+('''        static void Follow(Char p,Char enemy,Skill sk){''','''        static void FollowRanked(Char p,NroCup.Match m,Skill sk,Ai20Skill learned,int ownX){
+            var s=NroCup.Current;var foe=m.right;
+            if(pursuitPractice||pursuitSkill?.template?.id!=sk.template.id||rankedRival!=foe.id||
+                pursuitBout!=s.boutSerial||pursuitSession!=s.sessionNo||pursuitMap!=s.arenaMap){
+                ClearApproach();
+                pursuitOwner=p;pursuitSkill=sk;rankedRival=foe.id;pursuitMap=s.arenaMap;
+                pursuitPractice=false;pursuitBout=s.boutSerial;pursuitSession=s.sessionNo;
+                expires=Time.realtimeSinceStartup+5f;repath=0;
+            }
+            if(Time.realtimeSinceStartup<repath)return;
+            repath=Time.realtimeSinceStartup+.12f;
+            RankedPath(pursuitMap,ownX,foe.x,foe.y,learned.dx,learned.dy,out int x,out int y,out int dir);
+            if(pursuitPath==null)pursuitPath=new MovePoint(x,y);
+            pursuitPath.xEnd=x;pursuitPath.yEnd=y;
+            p.currentMovePoint=pursuitPath;p.endMovePointCommand=null;p.cdir=dir;
+        }
+        // Reach is measured above the deck; convert the target's authoritative
+        // height back into a map MovePoint at the actual destination column.
+        internal static void RankedPath(int mapId,int xFrom,int xTarget,int targetHeight,int rangeX,int rangeY,
+            out int x,out int y,out int dir){
+            dir=xTarget>=xFrom?1:-1;
+            int hold=M.Min(86,M.Max(0,rangeX-12));
+            x=Clamp(xTarget-dir*M.Min(hold,M.Abs(xTarget-xFrom)),NroCupGround.Left(mapId),NroCupGround.Right(mapId));
+            int floor=NroCupGround.Top(mapId,x);
+            int desiredHeight=M.Max(0,targetHeight-M.Max(0,rangeY-8));
+            y=Clamp(floor-desiredHeight,12,floor);
+        }
+        static void Follow(Char p,Char enemy,Skill sk){'''),
+('''        internal static void TickApproach(){
+            var sk=pursuitSkill;if(sk==null)return;
+            var p=pursuitOwner;var actor=pursuitTarget;
+            if(p==null||!ReferenceEquals(Char.myCharz(),p)||!ReferenceEquals(p.myskill,sk)||
+               TileMap.mapID!=pursuitMap||!ReferenceEquals(actor,p.charFocus)||!IsLiveOpponent(actor)||
+               pursuitPractice!=OfflineLivingDuel.Active||!pursuitPractice&&(NroCup.Current.boutSerial!=pursuitBout||NroCup.Current.sessionNo!=pursuitSession)||
+               Time.realtimeSinceStartup>=expires||KeyMove()||p.currentMovePoint!=null&&
+               !ReferenceEquals(p.currentMovePoint,pursuitPath)){
+                ClearApproach();return;
+            }
+            SendOrApproach(p,actor,sk);
+        }''','''        internal static void TickApproach(){
+            var sk=pursuitSkill;if(sk==null)return;
+            var p=pursuitOwner;
+            if(p==null||!ReferenceEquals(Char.myCharz(),p)||
+               (pursuitPractice?!ReferenceEquals(p.myskill,sk):p.myskill?.template?.id!=sk.template.id)||
+               TileMap.mapID!=pursuitMap||pursuitPractice!=OfflineLivingDuel.Active||
+               Time.realtimeSinceStartup>=expires||KeyMove()||p.currentMovePoint!=null&&
+               !ReferenceEquals(p.currentMovePoint,pursuitPath)){
+                ClearApproach();return;
+            }
+            if(!pursuitPractice){
+                var s=NroCup.Current;
+                if(s==null||s.boutSerial!=pursuitBout||s.sessionNo!=pursuitSession||
+                    !Human(out var m,out int clock)||m.right.id!=rankedRival||!RankMayAttack(m,clock)){
+                    ClearApproach();return;
+                }
+                SendRanked(p,sk,m,clock);return;
+            }
+            // Practice and wagered duels retain their existing map and focus policy.
+            var actor=pursuitTarget;
+            if(!ReferenceEquals(actor,p.charFocus)||!IsLiveOpponent(actor)){ClearApproach();return;}
+            SendOrApproach(p,actor,sk);
+        }'''),
+('''        static void Hint(string text){
+            if(string.IsNullOrEmpty(text)||Time.realtimeSinceStartup<nextHint)return;''','''        static bool Hint(string text){
+            if(string.IsNullOrEmpty(text)||Time.realtimeSinceStartup<nextHint)return false;'''),
+('''            var p=Char.myCharz();GameScr.startFlyText(text,p.cx,p.cy-32,0,-1,mFont.MISS);
+        }
+        static void SendOrApproach''','''            var p=Char.myCharz();if(p==null)return false;
+            GameScr.startFlyText(text,p.cx,p.cy-32,0,-1,mFont.MISS);return true;
+        }
+        static void SendRanked(Char p,Skill sk,NroCup.Match m,int clock){
+            BindRankedFocus(p);
+            var f=m.left;var learned=f.Skill(sk.template.id);
+            if(m.pendingLeft>=0||m.skillIntent>=0){ClearApproach();return;}
+            if(!Ai20Combat.Ready(f,learned,clock)){
+                ClearApproach();
+                Hint(NroCup.RankedSkillProblem(f,learned,clock));
+                return;
+            }
+            RankPosition(p,f,clock,out int x,out int height);
+            if(!Ai20Combat.StrokeReach(learned.id,learned.dx,learned.dy,M.Abs((long)x-m.right.x),M.Abs((long)height-m.right.y))){
+                FollowRanked(p,m,sk,learned,x);return;
+            }
+            ClearApproach();p.cdir=x<=m.right.x?1:-1;
+            if(!NroCup.Fight(0,learned.id,out var msg))Hint(msg);
+        }
+        static void SendOrApproach'''),
+('''            p.myskill=skill;
+            // Buttons always target''','''            p.myskill=skill;
+            if(!OfflineLivingDuel.Active){
+                if(Human(out var m,out int clock)){
+                    if(RankMayAttack(m,clock))SendRanked(p,skill,m,clock);
+                    else if(clock<NroCup.RankedWarmupMs(m)||arriving>0)Hint("Chờ hết đếm ngược");
+                }
+                return true;
+            }
+            // Buttons always target'''),
+('''        internal static void AttackFrame(ref int frame,ref int face){''','''        internal static bool TryRankedVitals(out long hp,out long hpMax,out long ki,out long kiMax){
+            hp=hpMax=ki=kiMax=0;
+            if(!Attached(NroCup.Current)||!Human(out var m,out _))return false;
+            hp=m.left.hp;hpMax=m.left.maxHp;ki=m.left.ki;kiMax=m.left.maxKi;return true;
+        }
+        internal static void AttackFrame(ref int frame,ref int face){'''),
+('''            if(s.active){var f=m.left;g.setColor(0x253245);g.fillRect(x-57,y+16,54,2);g.setColor(0x44b5ed);
+                g.fillRect(x-57,y+16,f.maxKi<=0?0:(int)(54d*f.ki/f.maxKi),2);}''','')])
+
+mod('NroCupRules',[
+('''        static void Impact(State s,Match m,bool left,int clock,bool human)''','''        internal const string RankedMissPrefix="Chiêu: ";
+        internal static string RankedSkillProblem(Ai20Fighter f,Ai20Skill skill,int clock){
+            if(skill==null)return "Chưa học chiêu này";
+            long cost=Ai20Combat.Cost(f,skill);
+            if(f.ki<cost)return "KI "+NroCombatLabels.Dotted(f.ki)+" / cần "+NroCombatLabels.Dotted(cost);
+            if(clock<f.stunUntil)return "Đang bị choáng";
+            if(clock<skill.readyAt)return "Chiêu đang hồi";
+            return "Đòn bị ngắt";
+        }
+        static void Impact(State s,Match m,bool left,int clock,bool human)'''),
+('''            }else if(left&&human)s.lastNotice="Đòn bị ngắt, thiếu KI hoặc mục tiêu ngoài tầm.";''','''            }else if(left&&human){
+                if(RankedBout(s)){
+                    var learned=source.Skill(skill);
+                    s.lastNotice=RankedMissPrefix+
+                        (Ai20Combat.Ready(source,learned,clock)&&!Ai20Combat.StrokeReach(learned.id,learned.dx,learned.dy,
+                            M.Abs((long)source.x-target.x),M.Abs((long)source.y-target.y))
+                        ?"Mục tiêu đã ngoài tầm":RankedSkillProblem(source,learned,clock));
+                }else s.lastNotice="Đòn bị ngắt, thiếu KI hoặc mục tiêu ngoài tầm.";
+            }''')])
+NRO_R50_RANK
+python3 - <<'NRO_R50_VITALS'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+
+def edit(name,*pairs):
+    p=D/(name+'.cs');raw=p.read_bytes();bom=raw.startswith(b'\xef\xbb\xbf');crlf=b'\r\n' in raw
+    old=raw.decode('utf-8-sig').replace('\r\n','\n');src=old
+    for a,b in pairs:
+        if src.count(b)==1:continue
+        if src.count(a)!=1:raise RuntimeError(f'{name} anchor {a[:120]!r}: {src.count(a)} matches')
+        src=src.replace(a,b,1)
+    if src!=old:p.write_bytes((b'\xef\xbb\xbf' if bom else b'')+(src.replace('\n','\r\n') if crlf else src).encode('utf-8'))
+
+edit('GameScr',
+    ('\t\tprivate void paintImageBar(mGraphics g, bool isLeft, Char c)',
+     '\t\tprivate void paintImageBar(mGraphics g, bool isLeft, Char c, bool useRankedSelf = false)'),
+    ('''\t\t\tint num5;
+\t\t\tint num6;
+\t\t\tint num7;
+\t\t\tint num8;
+\t\t\tif (c.charID == Char.myCharz().charID)''',
+     '''\t\t\tint num5;
+\t\t\tint num6;
+\t\t\tint num7;
+\t\t\tint num8;
+            // The actual ranked match vitals are display-only. The overworld
+            // HP/KI (including delayed loss bars) must never leak into this view.
+            long rankedHp=0,rankedHpMax=0,rankedKi=0,rankedKiMax=0;
+            bool ranked=useRankedSelf&&ReferenceEquals(c,Char.myCharz())&&
+                NroRingWorld.TryRankedVitals(out rankedHp,out rankedHpMax,out rankedKi,out rankedKiMax);
+            if(ranked)
+            {
+                num5=num7=NroSafeStats.Portion(rankedHp,rankedHpMax,(int)hpBarW);
+                num6=num8=NroSafeStats.Portion(rankedKi,rankedKiMax,mpBarW);
+            }
+\t\t\telse if (c.charID == Char.myCharz().charID)'''),
+    ('''\t\t\tif (Char.myCharz().cMP == 0L && GameCanvas.gameTick % 10 > 5)''',
+     '''\t\t\tif ((ranked ? rankedKi : Char.myCharz().cMP) == 0L && GameCanvas.gameTick % 10 > 5)'''),
+    ('''\t\t\t\tpaintImageBar(g, isLeft: true, Char.myCharz());''',
+     '''\t\t\t\tpaintImageBar(g, isLeft: true, Char.myCharz(), useRankedSelf: true);'''))
+
+edit('ModFunc',
+    ('''\t\t\tmFont.tahoma_7_red.drawStringBorder(g, NinjaUtil.getMoneys(Char.myCharz().cHP), 84 + imageWidth / 2, 4, mFont.CENTER, mFont.tahoma_7_grey);
+\t\t\tmFont.tahoma_7_blue1.drawStringBorder(g, NinjaUtil.getMoneys(Char.myCharz().cMP), 84 + imageWidth2 / 2, 17, mFont.CENTER, mFont.tahoma_7_grey);''',
+     '''            var hudPlayer=Char.myCharz();
+            long hudHp=hudPlayer.cHP,hudKi=hudPlayer.cMP;
+            if(NroRingWorld.TryRankedVitals(out long rankedHp,out _,out long rankedKi,out _))
+            {
+                hudHp=rankedHp;hudKi=rankedKi;
+            }
+\t\t\tmFont.tahoma_7_red.drawStringBorder(g, NinjaUtil.getMoneys(hudHp), 84 + imageWidth / 2, 4, mFont.CENTER, mFont.tahoma_7_grey);
+\t\t\tmFont.tahoma_7_blue1.drawStringBorder(g, NinjaUtil.getMoneys(hudKi), 84 + imageWidth2 / 2, 17, mFont.CENTER, mFont.tahoma_7_grey);'''))
+NRO_R50_VITALS
+python3 - <<'NRO_R50_TOUCH'
+from pathlib import Path
+import sys
+
+D=Path(sys.argv[1] if len(sys.argv)>1 else '.')/'Assets/Scripts/Assembly-CSharp/Game1'
+
+def prepare(name,*pairs):
+    path=D/(name+'.cs')
+    raw=path.read_bytes()
+    for old,new in pairs:
+        old,new=old.encode(),new.encode()
+        if raw.count(new)==1:
+            continue
+        if raw.count(old)!=1:
+            if b'\n' in old:
+                crlf=old.replace(b'\n',b'\r\n')
+                if raw.count(crlf)==1:
+                    old,new=crlf,new.replace(b'\n',b'\r\n')
+                elif raw.count(new.replace(b'\n',b'\r\n'))==1:
+                    continue
+            if raw.count(old)!=1:
+                raise RuntimeError(f'{path.name}: {old[:120]!r} has {raw.count(old)} matches')
+        raw=raw.replace(old,new,1)
+    return path,raw
+
+code=r'''        // Ranked touch is separate from legacy Unity mouse emulation: index 0
+        // still owns the joystick/mouse state and never enters the secondary path.
+        int rankedFinger=-1, rankedPrimary=-1, rankedButton=-2;
+        int rankedMap, rankedSession, rankedBout, rankedW, rankedH, rankedZoom, rankedKeyboard;
+        int rankedX, rankedY;
+        double rankedTouchAt;
+        Skill rankedSkill;
+
+        bool RankedTouchContext(out NroCup.State state)
+        {
+            state=NroCup.Current;
+            if(!GameCanvas.isTouch || !GameCanvas.isTouchControl || GameCanvas.currentScreen!=this ||
+               !LocalTraining.IsPlaying || !LocalTraining.WorldReady || Char.ischangingMap || LocalTraining.Flying ||
+               state?.active!=true || state.arenaMap!=TileMap.mapID || OfflineLivingDuel.Active || !NroRingWorld.Captures ||
+               Controller.isStopReadMessage || InfoDlg.isLock || mobCapcha!=null || isNotPaintTouchControl() ||
+               NewBagUI.GI().isShow || NroPortableSaveMenu.BlocksGameplay || ModFunc.isEditButton || ModFunc.isShowMenuChat)
+                return false;
+            var player=Char.myCharz();
+            return player!=null && !player.meDead && !player.isTeleport && player.cHP>0 && player.statusMe!=14 && player.statusMe!=5;
+        }
+
+        static bool RankedInRect(int px,int py,int x,int y,int w,int h)
+            => px>=x && px<=x+w && py>=y && py<=y+h;
+
+        int RankedControlAt(int x,int y,out Skill picked)
+        {
+            picked=null;
+            int dx=x-(GameCanvas.w-30),dy=y-(OfflineDodgeTop(46)+23);
+            if(dx*dx+dy*dy<=23*23)return -2; // The independent native dodge receiver owns this circle.
+            if(isAnalog!=0 && RankedInRect(x,y,xF,yF,40,40))
+            {
+                picked=Char.myCharz().myskill;
+                return -1;
+            }
+            if(!isHaveSelectSkill)return -2;
+            var slots=Main.isPC?keySkill:onScreenSkill;
+            int n=slots==null||xS==null||yS==null?0:global::System.Math.Min(global::System.Math.Min(slots.Length,
+                Main.isPC?slots.Length:nSkill),global::System.Math.Min(xS.Length,yS.Length));
+            for(int i=0;i<n;i++)
+            {
+                if(slots[i]==null || !RankedInRect(x,y,xSkill+xS[i]-2,yS[i]-2,30,30))continue;
+                picked=slots[i];
+                return i;
+            }
+            return -2;
+        }
+
+        internal void CancelRankedSecondaryTouch()
+        {
+            rankedFinger=-1;rankedPrimary=-1;rankedButton=-2;rankedSkill=null;
+        }
+
+        internal void ReadRankedSecondaryTouch()
+        {
+            int count=Input.touchCount;
+            if(count<2 || !RankedTouchContext(out var state))
+            {
+                if(rankedFinger>=0)CancelRankedSecondaryTouch();
+                return;
+            }
+            var first=Input.GetTouch(0);
+            if(first.phase==TouchPhase.Ended || first.phase==TouchPhase.Canceled)
+            {
+                CancelRankedSecondaryTouch();
+                return;
+            }
+            int zoom=mGraphics.zoomLevel, keyboard=mGraphics.addYWhenOpenKeyBoard;
+            double now=Time.realtimeSinceStartupAsDouble;
+            if(rankedFinger>=0 && (first.fingerId!=rankedPrimary || now-rankedTouchAt>.8 ||
+                rankedMap!=TileMap.mapID || rankedSession!=state.sessionNo || rankedBout!=state.boutSerial ||
+                rankedW!=GameCanvas.w || rankedH!=GameCanvas.h || rankedZoom!=zoom || rankedKeyboard!=keyboard))
+            {
+                CancelRankedSecondaryTouch();
+                return;
+            }
+            for(int i=1;i<count;i++)
+            {
+                var touch=Input.GetTouch(i);
+                if(rankedFinger>=0 && touch.fingerId!=rankedFinger)continue;
+                int x=(int)(touch.position.x/zoom),y=(int)((Screen.height-touch.position.y)/zoom)+keyboard;
+                if(rankedFinger<0)
+                {
+                    if(touch.phase!=TouchPhase.Began)continue;
+                    int button=RankedControlAt(x,y,out var skill);
+                    if(button==-2 || skill==null)continue;
+                    rankedFinger=touch.fingerId;rankedPrimary=first.fingerId;rankedButton=button;rankedSkill=skill;
+                    rankedMap=TileMap.mapID;rankedSession=state.sessionNo;rankedBout=state.boutSerial;
+                    rankedW=GameCanvas.w;rankedH=GameCanvas.h;rankedZoom=zoom;rankedKeyboard=keyboard;
+                    rankedX=x;rankedY=y;rankedTouchAt=now;
+                    return;
+                }
+                if(touch.phase==TouchPhase.Canceled || global::System.Math.Abs(x-rankedX)>9 || global::System.Math.Abs(y-rankedY)>9)
+                {
+                    CancelRankedSecondaryTouch();
+                    return;
+                }
+                if(touch.phase!=TouchPhase.Ended)return;
+                int released=RankedControlAt(x,y,out var picked);
+                bool fire=released==rankedButton && ReferenceEquals(picked,rankedSkill);
+                CancelRankedSecondaryTouch(); // Neither lingering Ended events nor another finger can fire this capture.
+                if(!fire)return;
+                if(released>=0){selectedIndexSkill=released;keyTouchSkill=released;}
+                else mScreen.keyTouch=5;
+                // Don't clear primary pointer/key state: user may still be holding the joystick.
+                NroRingWorld.TrySkill(picked);
+                return;
+            }
+            if(rankedFinger>=0)CancelRankedSecondaryTouch();
+        }
+
+        bool ReadRankedPrimaryRelease()
+        {
+            if(!GameCanvas.isPointerClick || !GameCanvas.isPointerJustRelease || !RankedTouchContext(out _))return false;
+            int control=RankedControlAt(GameCanvas.px,GameCanvas.py,out var picked);
+            if(control==-2 || picked==null)return false;
+            return DuelPadRelease();
+        }
+
+'''
+g=prepare('GameScr',('        bool DuelPadRelease(){',code+'        bool DuelPadRelease(){'),
+    ('            // Other action inputs stay locked during a cinematic;', 
+     '            if (ReadRankedPrimaryRelease()) return;\n            // Other action inputs stay locked during a cinematic;'))
+m=prepare('Main',('                    LocalTraining.ExtraDodgeTouch();\n                    PollGameplayPointer();',
+                   '                    LocalTraining.ExtraDodgeTouch();\n                    GameScr.instance?.ReadRankedSecondaryTouch();\n                    PollGameplayPointer();'),
+                 ('            blockPointerUntilLift = true;',
+                  '            blockPointerUntilLift = true;\n            GameScr.instance?.CancelRankedSecondaryTouch();'))
+for p,data in (g,m):
+    if p.read_bytes()!=data:p.write_bytes(data)
+NRO_R50_TOUCH
+python3 - <<'NRO_R50_SHIELD'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(name,*pairs):
+    p=D/(name+'.cs')
+    original=p.read_bytes()
+    changed=original
+    for a,b in pairs:
+        a,b=a.encode(),b.encode()
+        if changed.count(b)==1:continue
+        assert changed.count(a)==1,(name,a[:120],changed.count(a))
+        changed=changed.replace(a,b)
+    if changed!=original:p.write_bytes(changed)
+
+edit('NroRingWorld',
+('''        internal static bool TryRankedVitals(out long hp,out long hpMax,out long ki,out long kiMax){''','''        // Return whether this actor belongs to the ranked snapshot, even when
+        // shield time is zero. The visual caller must not use the field timer then.
+        internal static bool TryRankedShieldSnapshot(Char actor,out Ai20Fighter fighter,out long clock){
+            fighter=null;clock=0;
+            if(actor==null||!actor.me||!ReferenceEquals(actor,Char.myCharz())||
+                OfflineLivingDuel.Active||!Human(out var m,out int elapsed)||m.left.id!=NroCup.PlayerId)return false;
+            fighter=m.left;clock=elapsed;return true;
+        }
+        internal static bool TryRankedVitals(out long hp,out long hpMax,out long ki,out long kiMax){'''),
+('''            if(!Ai20Combat.Ready(f,learned,clock)){
+                ClearApproach();
+                Hint(NroCup.RankedSkillProblem(f,learned,clock));''','''            if(learned!=null&&learned.id==19&&f.shieldUntil>clock){
+                ClearApproach();Hint("Khiên đang bật");return;
+            }
+            if(!Ai20Combat.Ready(f,learned,clock)){
+                ClearApproach();
+                Hint(NroCup.RankedSkillProblem(f,learned,clock));'''))
+edit('LocalTraining',
+('''        private static float ShieldVisualRemaining(Char player)
+        {
+            if (OfflineLivingDuel.WagerActive)''','''        private static float ShieldVisualRemaining(Char player)
+        {
+            if (NroRingWorld.TryRankedShieldSnapshot(player,out var ranked,out long rankClock))
+                return PkAuraVisuals.ShieldMs(ranked,rankClock)*.001f;
+            if (OfflineLivingDuel.WagerActive)'''),
+('''            if (OfflineLivingDuel.TryWagerAuraSnapshot(player,out var source,out long clock))
+                PkAuraVisuals.PaintPlayerPassive(graphics,player,source,clock);
+            else if (!OfflineLivingDuel.WagerActive && HasShield(player))''','''            if (NroRingWorld.TryRankedShieldSnapshot(player,out var ranked,out long rankClock))
+                PkAuraVisuals.PaintPlayerPassive(graphics,player,ranked,rankClock);
+            else if (OfflineLivingDuel.TryWagerAuraSnapshot(player,out var source,out long clock))
+                PkAuraVisuals.PaintPlayerPassive(graphics,player,source,clock);
+            else if (!OfflineLivingDuel.WagerActive && HasShield(player))'''))
+NRO_R50_SHIELD
+
+# R51: Small generated Huyet Loi atlas for the ranked human's existing shield only.
+python3 - <<'NRO_R51_HUYET_LOI'
+from pathlib import Path
+import base64,hashlib
+g=Path('Assets/Scripts/Assembly-CSharp/Game1')
+training=g/'LocalTraining.cs'
+old=b"""            if (NroRingWorld.TryRankedShieldSnapshot(player,out var ranked,out long rankClock))
+                PkAuraVisuals.PaintPlayerPassive(graphics,player,ranked,rankClock);
+            else if (OfflineLivingDuel.TryWagerAuraSnapshot(player,out var source,out long clock))"""
+new=b"""            if (NroRingWorld.TryRankedShieldSnapshot(player,out var ranked,out long rankClock))
+            {
+                if (!NroHuyetLoiShield.Paint(graphics,player,ranked,rankClock))
+                    PkAuraVisuals.PaintPlayerPassive(graphics,player,ranked,rankClock);
+            }
+            else if (OfflineLivingDuel.TryWagerAuraSnapshot(player,out var source,out long clock))"""
+raw=training.read_bytes()
+assert raw.count(old)==1, 'Expected exact R50 human shield visual dispatch'
+png=base64.b64decode("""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
+""".replace("\n",""),validate=True)
+assert hashlib.sha256(png).hexdigest()=='491d356424d998d7e4c6ecd00ca1521a18e8007b16500c94d293f9b4f24982d5'
+d=Path("Assets/Resources/RankedEffects")
+writes={
+    g/'NroHuyetLoiShield.cs':b'using UnityEngine;\nusing M=System.Math;\n\nnamespace Game1\n{\n    // Human ranked presentation only. The ranked engine owns activation,\n    // damage immunity, mana, cooldown, the clock, and the HUD timer.\n    internal static class NroHuyetLoiShield\n    {\n        internal const int TileW=128,TileH=152,Frames=4;\n        static Texture2D atlas;\n        static bool failed;\n\n        static Texture2D Sheet()\n        {\n            if(atlas!=null||failed)return atlas;\n            var bytes=Resources.Load<TextAsset>("RankedEffects/HuyetLoi");\n            if(bytes==null){failed=true;return null;}\n            var t=new Texture2D(2,2,TextureFormat.RGBA32,false);\n            try\n            {\n                if(!ImageConversion.LoadImage(t,bytes.bytes,true)||t.width!=TileW||t.height!=TileH*Frames)\n                {\n                    failed=true;Object.Destroy(t);return null;\n                }\n                t.name="NRO Huyet Loi shield";\n                t.hideFlags=HideFlags.HideAndDontSave;\n                t.wrapMode=TextureWrapMode.Clamp;\n                t.filterMode=FilterMode.Bilinear;\n                return atlas=t;\n            }\n            finally{Resources.UnloadAsset(bytes);}\n        }\n\n        internal static int BoltFrame(long age)\n        {\n            if(age<0)return 0;\n            if(age<75)return 1;\n            if(age<142)return 2;\n            if(age<205)return 3;\n            if(age<710)return 0;\n            long beat=age-710;\n            return beat%940<86?1+(int)(beat/940%3):0;\n        }\n\n        internal static Rect LayerUv(int i)=>new Rect(0f,(Frames-1-i)/(float)Frames,1f,1f/Frames);\n        internal static Rect Bounds(float x,float feet,float body)\n        {\n            // Clear interior, slightly below the feet. Use the same body\n            // measuring path as the player-compatible NPC size calculations.\n            float h=Mathf.Clamp(body,34f,75f)*1.65f;\n            float w=h*TileW/TileH;\n            return new Rect(x-.5f*w,feet-.822f*h,w,h);\n        }\n\n        internal static bool Paint(mGraphics graphics,Char player,Ai20Fighter fighter,long clock)\n        {\n            long left=PkAuraVisuals.ShieldMs(fighter,clock);\n            if(left<=0||graphics==null||player==null||!player.me||\n                player.isTeleport||Event.current==null||Event.current.type!=EventType.Repaint)return true;\n            Rect r=Bounds(player.cx+graphics.getTranslateX(),player.cy+graphics.getTranslateY(),\n                NroAiBodyFit.PlayerBodyHeight());\n            if(r.xMax<0||r.yMax<0||r.xMin>=GameCanvas.w||r.yMin>=GameCanvas.h)return true;\n            var tex=Sheet();\n            if(tex==null)return false; // Reuse the native ranked shield on a missing asset.\n            int z=M.Max(1,mGraphics.zoomLevel);\n            r=new Rect(r.x*z,r.y*z,r.width*z,r.height*z);\n            var skill=fighter.Skill(19);\n            long full=1000L*M.Max(1,skill?.damage??1);\n            long age=left<=full?full-left:clock;\n            int bolt=BoltFrame(age);\n            Color before=GUI.color;\n            try\n            {\n                GUI.color=new Color(1f,1f,1f,left>=170L?1f:.75f+.25f*(left/170f));\n                GUI.DrawTextureWithTexCoords(r,tex,LayerUv(0),true);\n                if(bolt!=0)GUI.DrawTextureWithTexCoords(r,tex,LayerUv(bolt),true);\n            }\n            finally{GUI.color=before;}\n            return true;\n        }\n    }\n}\n',
+    g/'NroHuyetLoiShield.cs.meta':b'fileFormatVersion: 2\nguid: 5af74495ae234d3eabb19faf89964642\n',
+    d/'HuyetLoi.bytes':png,
+    d/'HuyetLoi.bytes.meta':b'fileFormatVersion: 2\nguid: 782da15c67024ccea41ee00c00a78521\n',
+    Path('Assets/Resources/RankedEffects.meta'):b'fileFormatVersion: 2\nguid: 40a46ff1e96b4d62a79662e56f0b021\nfolderAsset: yes\n',
+}
+for f in writes:assert not f.exists(), str(f)
+for f,data in writes.items():
+    f.parent.mkdir(parents=True,exist_ok=True)
+    f.write_bytes(data)
+training.write_bytes(raw.replace(old,new))
+NRO_R51_HUYET_LOI
