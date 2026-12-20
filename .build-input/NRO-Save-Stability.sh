@@ -35787,3 +35787,695 @@ for f,data in writes.items():
     f.write_bytes(data)
 training.write_bytes(raw.replace(old,new))
 NRO_R51_HUYET_LOI
+
+# R52: Allow explicit ranked bean use through a single durable arena/bean transaction.
+python3 - <<'NRO_R52_RANK_BEAN'
+from pathlib import Path
+d=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(name,*pairs):
+    p=d/(name+'.cs')
+    old=p.read_bytes();cur=old
+    for src,dst in pairs:
+        src,dst=src.encode(),dst.encode()
+        if cur.count(dst)==1:continue
+        assert cur.count(src)==1,(p,src[:165],cur.count(src))
+        cur=cur.replace(src,dst)
+    if cur!=old:p.write_bytes(cur)
+
+edit('GameScr',
+('''\t\tpublic void doUseHP()
+\t\t{
+            if(NroRingWorld.Captures){OfflineEconomy.Message("Đấu bằng bộ chỉ số của trận, không dùng đậu trong túi.");return;}''','''\t\tpublic void doUseHP()=>DoUseHP(true);
+        internal void DoUseHP(bool deliberate)
+\t\t{
+            if(NroRingWorld.Captures)
+            {
+                if(NroCup.RankedBeanContext)
+                {
+                    if(deliberate&&LocalTraining.AchievementWallet?.TryUseRankedQuickBean()==true)PlayBeanEffect();
+                }
+                else OfflineEconomy.Message("Đấu bằng bộ chỉ số của trận, không dùng đậu trong túi.");
+                return;
+            }'''),
+('''\t\t\tif (Char.myCharz().cHP <= Char.myCharz().cHPFull * 20 / 100 || Char.myCharz().cMP <= Char.myCharz().cMPFull * 20 / 100)
+\t\t\t{
+\t\t\t\tdoUseHP();
+\t\t\t}''','''\t\t\tif (Char.myCharz().cHP <= Char.myCharz().cHPFull * 20 / 100 || Char.myCharz().cMP <= Char.myCharz().cMPFull * 20 / 100)
+\t\t\t{
+\t\t\t\tDoUseHP(false);
+\t\t\t}'''))
+edit('OfflineEconomy',
+('''        private bool TryUseBean(int index, bool notify)
+        {
+            Item item = player.arrItemBag[index];''','''        private bool TryUseBean(int index, bool notify)
+        {
+            // All real bag-use paths converge here. The silent quick call is
+            // also used by auto-train and must never decide to heal in ranked.
+            if(NroCup.RankedBeanContext)return notify&&TryUseRankedBean(index);
+            Item item = player.arrItemBag[index];'''),
+('''        internal void Unequip(int index)''','''        internal bool TryUseRankedQuickBean()=>TryUseRankedBean(UnlimitedBeanSlot);
+
+        private bool TryUseRankedBean(int index)
+        {
+            var bag=player?.arrItemBag;
+            Item bean=bag!=null&&index>=0&&index<bag.Length?bag[index]:null;
+            if(!NroCup.TryRankedBean(this,index,bean,out string notice))
+            {
+                if(!string.IsNullOrEmpty(notice))Message(notice);
+                return false;
+            }
+            return true;
+        }
+
+        private bool writingRankedBean,rankedBeanStorageFault;
+        internal bool CommitRankedBean(NroCup.State ranked,int index,Item bean,out string notice)
+        {
+            notice="Đậu Thần không còn trong hành trang.";
+            var bag=player?.arrItemBag;
+            if(wallet==null||bag==null||index<0||index>=bag.Length||
+                !ReferenceEquals(bag[index],bean)||bean?.template?.type!=Item.TYPE_DAUTHAN||
+                bean.quantity<=0||bean.isLock)return false;
+            if(writingRankedBean||rankedBeanStorageFault||!LocalTraining.CanCommitAchievementReward(this))
+            {
+                notice="Chưa lưu được Đậu Thần. Hãy thử lại sau.";return false;
+            }
+            long now=BeanClock,previousReady=wallet.beanReadyAt;
+            if(now<previousReady)
+            {
+                notice="Đậu Thần hồi sau "+((BeanRemainingMs+999)/1000)+" giây.";return false;
+            }
+
+            var previousCup=wallet.tournament;
+            var previousBag=wallet.bag;
+            int quantity=bean.quantity;
+            bool finite=!IsUnlimitedBean(bean),read=false;
+            string previous=null;
+            writingRankedBean=true;
+            try
+            {
+                previous=NroSaveCopy.GetGameString(saveKey);read=true;
+                // One persisted wallet snapshot includes both arena vitals
+                // and the bag/shared cooldown. Never heal the world Char.
+                wallet.tournament=ranked;
+                wallet.beanReadyAt=now+BeanCooldownMs;
+                if(finite&&--bean.quantity==0)bag[index]=null;
+                Save();
+                PlayerPrefs.Save();
+            }
+            catch(Exception error)
+            {
+                wallet.tournament=previousCup;wallet.beanReadyAt=previousReady;wallet.bag=previousBag;
+                bean.quantity=quantity;bag[index]=bean;
+                if(read)
+                {
+                    try { NroSaveCopy.SetGameString(saveKey,previous);PlayerPrefs.Save(); }
+                    catch(Exception rollback){rankedBeanStorageFault=true;Debug.LogException(rollback);}
+                }
+                LocalTraining.RequestAchievementSave();Debug.LogException(error);
+                notice=rankedBeanStorageFault?"Chưa xác nhận được bản lưu. Hãy mở lại game trước khi dùng đậu."
+                    :"Không lưu được Đậu Thần. Chưa dùng đậu.";return false;
+            }
+            finally{writingRankedBean=false;}
+            // Defer item lifecycle/metadata until the new snapshot is durable.
+            if(finite&&bean.quantity==0)
+            {
+                progress.Remove(bean);
+                LocalTraining.OnDiscipleItemRemoved(bean);
+            }
+            LocalTraining.RequestAchievementSave();
+            notice="";return true;
+        }
+
+        internal void Unequip(int index)'''))
+edit('NroCupBridge',
+('''        static bool Commit(OfflineEconomy w,State s,int award,out string msg)
+        {
+            msg="Chưa lưu được Đại hội.";''','''        static bool Commit(OfflineEconomy w,State s,int award,out string msg)
+            =>CommitAction(w,s,award,-1,null,out msg);
+        static bool CommitAction(OfflineEconomy w,State s,int award,int beanSlot,Item bean,out string msg)
+        {
+            msg="Chưa lưu được Đại hội.";'''),
+('''            if(!w.CommitTournament(s,award,out msg))return false;''','''            if(beanSlot>=0?!w.CommitRankedBean(s,beanSlot,bean,out msg):!w.CommitTournament(s,award,out msg))return false;'''),
+('''        internal static bool Fight(int match,int skill,out string msg)''','''        internal static bool RankedBeanContext=>!OfflineLivingDuel.Active&&Present()&&Current?.active==true;
+
+        internal static bool TryRankedBean(OfflineEconomy caller,int slot,Item bean,out string msg)
+        {
+            msg="Chỉ dùng Đậu Thần trong lượt thi đấu của bạn.";
+            if(!RankedBeanContext||caller==null||caller!=LocalTraining.AchievementWallet)return false;
+            if(slot<0||bean?.template?.type!=Item.TYPE_DAUTHAN||bean.quantity<=0||bean.isLock)
+            {
+                msg="Đậu Thần không còn trong hành trang.";return false;
+            }
+            DateTime utc=DateTime.UtcNow;
+            if(!Prepare(utc,out var w,out var s,out msg))return false;
+            if(caller!=w||!PlayerAction(s,utc,ProcessSession,out var m))
+            {
+                msg="Chờ hết đếm ngược và còn sống mới dùng được Đậu Thần.";return false;
+            }
+            var f=m.left;
+            int clock=s.liveMs-s.boutStartMs;
+            if(f.stunUntil>clock||Ai20Combat.BoundByFaction(f,clock))
+            {
+                msg="Đang bị khống chế, chưa dùng được Đậu Thần.";return false;
+            }
+            if(f.hp>=f.maxHp&&f.ki>=f.maxKi)
+            {
+                msg="HP và KI trên võ đài đang đầy.";return false;
+            }
+            bool emergency=f.maxHp>0&&(decimal)f.hp*4m<f.maxHp;
+            // Work only on Prepare's detached copy. A rejected save leaves
+            // the old live match and its existing input intents intact.
+            f.hp=f.maxHp;f.ki=f.maxKi;
+            if(!CommitAction(w,s,0,slot,bean,out msg))return false;
+            if(emergency)NroAchievements.Record("panic-bean");
+            return true;
+        }
+
+        internal static bool Fight(int match,int skill,out string msg)'''))
+
+
+# Preserve pre-existing auto-use behavior outside a ranked bout. Explicit
+# ranked presses (including the second finger) are the only new bean source.
+edit('ModFunc',
+('GameScr.gI().doUseHP();','GameScr.gI().DoUseHP(false);'))
+edit('Mod/XMAP/PickMobController',
+('GameScr.gI().doUseHP();','GameScr.gI().DoUseHP(false);'))
+edit('AutoItem',
+('Service.gI().useItem(0, 1, item.indexUI, -1);',
+ 'if(!NroCup.RankedBeanContext||item2.template.type!=Item.TYPE_DAUTHAN)\r\n\t\t\t\t\tService.gI().useItem(0, 1, item.indexUI, -1);'))
+
+edit('GameScr',
+('            if(dx*dx+dy*dy<=23*23)return -2; // The independent native dodge receiver owns this circle.\n            if(isAnalog!=0',
+ '            if(dx*dx+dy*dy<=23*23)return -2; // The independent native dodge receiver owns this circle.\n            int heart=isAnalog!=0?34:40;\n            if(RankedInRect(x,y,xHP,yHP,heart,heart))return -3;\n            if(isAnalog!=0'),
+('if(button==-2 || skill==null)continue;',
+ 'if(button==-2 || button!=-3&&skill==null)continue;'),
+('                if(!fire)return;\n                if(released>=0)','                if(!fire)return;\n                if(released==-3){doUseHP();return;}\n                if(released>=0)'),
+('            int control=RankedControlAt(GameCanvas.px,GameCanvas.py,out var picked);\n            if(control==-2 || picked==null)return false;','            int control=RankedControlAt(GameCanvas.px,GameCanvas.py,out var picked);\n            if(control==-3){\n                GameCanvas.clearAllPointerEvent();\n                GameCanvas.keyPressed[10]=false;doUseHP();return true;\n            }\n            if(control==-2 || picked==null)return false;'))
+NRO_R52_RANK_BEAN
+
+# R53: Correct ranked skill readout and reuse original human ranked effects.
+python3 - <<'NRO_R53_CORE'
+from pathlib import Path
+root=Path('Assets/Scripts/Assembly-CSharp/Game1')
+def edit(name,*pairs):
+    path=root/(name+'.cs')
+    base=path.read_bytes()
+    out=base
+    for a,b in pairs:
+        a,b=a.encode(),b.encode()
+        if out.count(b)==1:continue
+        assert out.count(a)==1,(name,a[:160],out.count(a))
+        out=out.replace(a,b)
+    if out!=base:path.write_bytes(out)
+
+edit('NroRingWorld',
+('''        internal static void Observe(NroCup.State s){''','''        internal static void Observe(NroCup.State s){
+            NroRankedImperialVoice.Observe(s);'''),
+('''        internal static bool TryRankedVitals(out long hp,out long hpMax,out long ki,out long kiMax){''','''        // Overlay only: same fighter deck and clock used by PlayRound/Impact.
+        // Never read or update the normal Skill's real-time timestamp.
+        internal static bool TryRankedSkillCooldown(int id,out long remaining,out int duration){
+            remaining=0;duration=0;
+            if(OfflineLivingDuel.Active||!Human(out var m,out int clock)||m.left.id!=NroCup.PlayerId)return false;
+            var skill=m.left.Skill(id);
+            if(skill==null)return false;
+            duration=M.Max(1,skill.cooldown);
+            remaining=skill.readyAt>clock?skill.readyAt-clock:0L;
+            return true;
+        }
+        internal static bool TryRankedVitals(out long hp,out long hpMax,out long ki,out long kiMax){'''))
+
+edit('NroCupRules',
+('''            if(clock<skill.readyAt)return "Chiêu đang hồi";
+            return "Đòn bị ngắt";''','''            if(clock<skill.readyAt)return "Chiêu đang hồi · còn "+(1+(skill.readyAt-clock-1)/1000)+" giây";
+            return "Đòn bị ngắt";'''))
+
+p=root/'NroRankedImperialVoice.cs'
+code='''namespace Game1
+{
+    // A short voice cue follows actual committed ranked #22 windup only.
+    // Keep the existing SFX volume/foreground gates and the original asset.
+    internal static class NroRankedImperialVoice
+    {
+        static object token;
+        static int arenaMap,session,ordinal,cue=-1,impact;
+        static bool resolved;
+
+        static void Clear()
+        {
+            if(token!=null)NhatKiemVoice.Cancel(token);
+            token=null;cue=-1;resolved=false;
+        }
+
+        internal static void Observe(NroCup.State s)
+        {
+            var p=Char.myCharz();
+            if(s==null||s.matches==null||s.matches.Length==0||
+                !LocalTraining.IsPlaying||!LocalTraining.WorldReady||Char.ischangingMap||
+                s.arenaMap!=TileMap.mapID||OfflineLivingDuel.Active||p==null)
+            {
+                Clear();return;
+            }
+            var m=s.matches[0];
+            if(m?.left==null||m.right==null||m.left.id!=NroCup.PlayerId||m.left.hp<=0||m.walkover)
+            {
+                Clear();return;
+            }
+            if(arenaMap!=s.arenaMap||session!=s.sessionNo||ordinal!=s.serial)
+            {
+                Clear();arenaMap=s.arenaMap;session=s.sessionNo;ordinal=s.serial;
+            }
+            const int voiceSkill=LocalTraining.ImperialSwordSkillId;
+            if(s.active&&s.boutKind==2&&s.liveMs-s.boutStartMs>=NroCup.RankedWarmupMs(m)&&
+                m.pendingLeft==voiceSkill)
+            {
+                if(cue==m.leftCue)return;
+                Clear();cue=m.leftCue;impact=m.leftImpact;token=new object();
+                NhatKiemVoice.Begin(p,token);
+            }
+            else if(token!=null&&!resolved)
+            {
+                // A hit, a successful guarded miss, or a terminal KO can
+                // let the spoken line finish. An interrupted cast must not.
+                if(m.left.lastSkill==voiceSkill&&m.left.lastCastAt>=impact)resolved=true;
+                else
+                {
+                    NhatKiemVoice.Cancel(token);token=null;
+                }
+            }
+        }
+    }
+}
+'''
+if p.exists():assert p.read_text()==code
+else:p.write_text(code)
+p.with_suffix('.cs.meta').write_text('fileFormatVersion: 2\nguid: 95a375aaf8e4483db64dc83bdd85750d\n')
+NRO_R53_CORE
+python3 - <<'NRO_R53_HOTBAR'
+from pathlib import Path
+D=Path('Assets/Scripts/Assembly-CSharp/Game1')
+
+def replace(name, before, after):
+    p=D/name; data=p.read_bytes(); old=data.decode('utf-8-sig').replace('\r\n','\n')
+    if old.count(after)==1:return
+    if old.count(before)!=1:raise RuntimeError(f'{name}: expected one native hotbar anchor, found {old.count(before)}')
+    new=old.replace(before,after,1)
+    p.write_bytes((b'\xef\xbb\xbf' if data.startswith(b'\xef\xbb\xbf') else b'')+
+                  (new.replace('\n','\r\n') if b'\r\n' in data else new).encode('utf-8'))
+
+replace('Skill.cs', '''\t\tpublic void paint(int x, int y, mGraphics g)
+\t\t{
+\t\t\tSmallImage.drawSmallImage(g, template.iconId, x, y, 0, StaticObj.VCENTER_HCENTER);
+\t\t\tlong num = mSystem.currentTimeMillis() - lastTimeUseThisSkill;
+\t\t\tif (num < coolDown)
+\t\t\t{
+\t\t\t\tg.setColor(2721889, 0.7f);
+\t\t\t\tif (paintCanNotUseSkill && GameCanvas.gameTick % 6 > 2)
+\t\t\t\t{
+\t\t\t\t\tg.setColor(876862);
+\t\t\t\t}
+\t\t\t\tint num2 = (int)(num * 20 / coolDown);
+\t\t\t\tg.fillRect(x - 10, y - 10 + num2, 20, 20 - num2);
+\t\t\t}
+\t\t\telse
+\t\t\t{
+\t\t\t\tpaintCanNotUseSkill = false;
+\t\t\t}
+\t\t}''','''\t\tpublic void paint(int x, int y, mGraphics g)
+\t\t{
+\t\t\tPaintIcon(x,y,g);
+\t\t\tlong num = mSystem.currentTimeMillis() - lastTimeUseThisSkill;
+\t\t\tif (num < coolDown)
+\t\t\t{
+                PaintCooldownSweep(x,y,g,num,coolDown,paintCanNotUseSkill);
+\t\t\t}
+\t\t\telse
+\t\t\t{
+\t\t\t\tpaintCanNotUseSkill = false;
+\t\t\t}
+\t\t}
+
+        // The native arena hotbar reads the active human match clock. Never
+        // write native timestamps or the overworld rejection flash while ranked.
+        internal void PaintHotbar(int x,int y,mGraphics g)
+        {
+            if(!NroRingWorld.TryRankedSkillCooldown(template.id,out long remaining,out int duration))
+            {
+                paint(x,y,g);
+                return;
+            }
+            PaintIcon(x,y,g);
+            if(remaining>0&&duration>0)
+            {
+                long elapsed=duration-global::System.Math.Min(remaining,(long)duration);
+                PaintCooldownSweep(x,y,g,elapsed,duration,false);
+            }
+        }
+
+        private void PaintIcon(int x,int y,mGraphics g)
+        {
+            SmallImage.drawSmallImage(g,template.iconId,x,y,0,StaticObj.VCENTER_HCENTER);
+        }
+
+        private static void PaintCooldownSweep(int x,int y,mGraphics g,long elapsed,int duration,bool flash)
+        {
+            g.setColor(2721889,0.7f);
+            if(flash&&GameCanvas.gameTick%6>2)g.setColor(876862);
+            int offset=(int)(elapsed*20/duration);
+            g.fillRect(x-10,y-10+offset,20,20-offset);
+        }''')
+
+replace('GameScr.cs',
+    '                            skill.paint(GameScr.xSkill + GameScr.xS[i] + 13, GameScr.yS[i] + 13, g);',
+    '                            skill.PaintHotbar(GameScr.xSkill + GameScr.xS[i] + 13, GameScr.yS[i] + 13, g);')
+NRO_R53_HOTBAR
+python3 - <<'NRO_R53_VISUAL'
+from pathlib import Path
+import sys
+
+g=Path(sys.argv[1] if len(sys.argv)>1 else '.')/'Assets/Scripts/Assembly-CSharp/Game1'
+def edit(name,*pairs):
+    path=g/(name+'.cs')
+    raw=path.read_bytes()
+    for old,new in pairs:
+        old,new=old.encode(),new.encode()
+        if raw.count(new)==1:continue
+        if raw.count(old)!=1 and raw.count(old.replace(b'\n',b'\r\n'))==1:
+            old,new=old.replace(b'\n',b'\r\n'),new.replace(b'\n',b'\r\n')
+        if raw.count(old)!=1:raise RuntimeError(f'{name}: {old[:150]!r} ({raw.count(old)})')
+        raw=raw.replace(old,new,1)
+    if path.read_bytes()!=raw:path.write_bytes(raw)
+
+edit('NroRingWorld',
+('''        internal static void AttackFrame(ref int frame,ref int face){''','''        // Exact local ranked participant, never a spectating AI bout, practice or wager.
+        // Resolver calls may pass the transactional State before publication.
+        internal static bool TryRankedVisualPair(NroCup.State s,NroCup.Match exact,
+            out Char hero,out Char rival,out int clock){
+            hero=rival=null;clock=0;
+            if(OfflineLivingDuel.Active||!Here(s)||!s.active||!Attached(s)||arriving>0||
+                s.matches==null||s.matches.Length==0)return false;
+            var match=s.matches[0];
+            int ms=s.liveMs-s.boutStartMs;
+            if(match==null||match.walkover||(exact!=null&&!ReferenceEquals(match,exact))||
+                match.left?.id!=NroCup.PlayerId||match.right==null||
+                ms<NroCup.RankedWarmupMs(match))return false;
+            if(!LivingWorldActors.TryArenaVisualBody(match.left.id,out hero)||
+                !LivingWorldActors.TryArenaVisualBody(match.right.id,out rival)||
+                !ReferenceEquals(hero,Char.myCharz())||!hero.me||rival==null||
+                LivingWorldActors.IdFor(rival.charID)!=match.right.id)return false;
+            clock=ms;return true;
+        }
+        internal static bool TryRankedVisualPair(NroCup.Match match,out Char hero,out Char rival,out int clock)=>
+            TryRankedVisualPair(NroCup.Current,match,out hero,out rival,out clock);
+
+        internal static void AttackFrame(ref int frame,ref int face){'''),
+('''            if(!Human(out var m,out int ms))return;var f=m.left;
+            long age=ms-f.lastCastAt;''','''            if(!Human(out var m,out int ms))return;var f=m.left;
+            if(PkDuelNativeVisuals.TryRankedPose(m,ms,out int pose,out int direction))
+            {frame=pose;face=direction;return;}
+            long age=ms-f.lastCastAt;'''),
+('''            if(!Human(out var m,out int ms))return;LivingWorldActors.PaintNativeFx(g,ch,m.left,ms);''','''            if(!Human(out var m,out int ms)||PkDuelNativeVisuals.OwnsRankedImpact(m,m.left))return;
+            LivingWorldActors.PaintNativeFx(g,ch,m.left,ms);'''))
+
+edit('PkDuelNativeVisuals',
+('''        public bool Hit,Critical,Human;''','''        public bool Hit,Critical,Human,Ranked;
+        public Ai20Fighter SourceFighter,TargetFighter;'''),
+('''        static Receipt player,bot,sleep;''','''        struct RankReceipt
+        {
+            internal Receipt entry;
+            internal int session,bout;
+            internal bool terminal;
+        }
+        static Receipt player,bot,sleep;
+        static RankReceipt rankedPlayer,rankedSleep;'''),
+('''        internal static bool TryReadPending(NroCup.Match m,int now,bool human,out PkVfxCue c)''','''        static bool HandlesRanked(int id)=>PkSwordVisuals.Handles(id)||NroRankPlayerNative.Handles(id);
+
+        internal static bool TryAuraSnapshot(Char actor,out Ai20Fighter fighter,out long clock)
+        {
+            if(OfflineLivingDuel.TryWagerAuraSnapshot(actor,out fighter,out clock))return true;
+            var s=NroCup.Current;
+            if(!NroRingWorld.TryRankedVisualPair(s,null,out var hero,out var rival,out int elapsed))return false;
+            var match=s.matches[0];
+            if(ReferenceEquals(actor,hero))fighter=match.left;
+            else if(ReferenceEquals(actor,rival))fighter=match.right;
+            else return false;
+            clock=elapsed;return true;
+        }
+
+        internal static bool TryRankedPending(NroCup.Match m,int now,out PkVfxCue c)
+        {
+            c=default;
+            if(!Ready||!NroRingWorld.TryRankedVisualPair(m,out var hero,out var rival,out _))return false;
+            int id=m?.pendingLeft??-1;
+            if(!HandlesRanked(id)||m.left.hp<=0||m.right.hp<=0||m.left.stunUntil>now||
+                now<m.leftCue||now>m.leftImpact||m.left.Skill(id)==null)return false;
+            c=RankCue(m,hero,rival,id,now,-1,false);return true;
+        }
+
+        static PkVfxCue RankCue(NroCup.Match m,Char hero,Char rival,int id,int now,int impact,bool hit)
+        {
+            var a=m.left;var b=m.right;int map=TileMap.mapID;
+            // Read simulation coordinates for an accepted receipt; projected bodies
+            // lag the simulation and can already be leaving the ring on a KO.
+            int sx=impact<0?hero.cx:a.x,tx=impact<0?rival.cx:b.x;
+            int sy=impact<0?hero.cy:NroCupGround.Top(map,sx)-a.y;
+            int ty=impact<0?rival.cy:NroCupGround.Top(map,tx)-b.y;
+            return new PkVfxCue{Id=id,Map=map,Clock=now,Started=m.leftCue,Age=M.Max(0,now-m.leftCue),
+                Windup=M.Max(1,m.leftImpact-m.leftCue),ImpactAge=impact,Human=true,Ranked=true,Hit=hit,
+                Critical=hit&&a.critical,Damage=hit?a.lastDamage:0L,Caster=hero,Target=rival,
+                CasterX=sx,CasterY=sy,TargetX=tx,TargetY=ty,Skill=a.Skill(id),SourceFighter=a,TargetFighter=b};
+        }
+
+        internal static bool RememberRanked(NroCup.State s,NroCup.Match m,Ai20Fighter a,Ai20Fighter b,
+            int id,int now,bool hit)
+        {
+            if(!Ready||!HandlesRanked(id)||m==null||!ReferenceEquals(a,m.left)||!ReferenceEquals(b,m.right)||
+                a?.lastSkill!=id||a.lastCastAt!=now||a.Skill(id)==null||
+                !NroRingWorld.TryRankedVisualPair(s,m,out var hero,out var rival,out _))return false;
+            // Continuous support is driven by the fighter timer; its accepted cast
+            // can still own the short native cast phase without restarting an aura.
+            long span=id==6?(hit?M.Max(0L,M.Min(60000L,b.stunUntil-now)):800L):
+                id==9?720L:PkSwordVisuals.Handles(id)?3500L:id==24?710L:800L;
+            if(span<=0)return false;
+            var c=RankCue(m,hero,rival,id,now,0,hit);
+            var entry=new Receipt{cue=c,born=Time.realtimeSinceStartup,span=span,owner=hero,
+                ownerId=hero.charID,targetId=rival.charID,wallet=LocalTraining.AchievementWallet};
+            rankedPlayer=new RankReceipt{entry=entry,session=s.sessionNo,bout=s.boutSerial,terminal=b.hp<=0};
+            if(id==6&&hit)rankedSleep=rankedPlayer;
+            return true;
+        }
+
+        static bool ReadRankedImpact(ref RankReceipt value,out PkVfxCue c)
+        {
+            c=default;var r=value.entry;
+            if(r.span<=0)return false;
+            var s=NroCup.Current;
+            if(!Ready||OfflineLivingDuel.Active||s==null||s.sessionNo!=value.session||
+                s.arenaMap!=r.cue.Map||TileMap.mapID!=r.cue.Map||
+                !ReferenceEquals(r.owner,Char.myCharz())||
+                !ReferenceEquals(r.wallet,LocalTraining.AchievementWallet)||
+                r.cue.Caster==null||r.cue.Target==null||
+                r.cue.Caster.charID!=r.ownerId||r.cue.Target.charID!=r.targetId||
+                LivingWorldActors.IdFor(r.targetId)!=r.cue.TargetFighter.id)
+            {value=default;return false;}
+            long elapsed;
+            if(s.active)
+            {
+                if(s.boutSerial!=value.bout||!NroRingWorld.TryRankedVisualPair(s,null,out var hero,out var rival,out int now)||
+                    !ReferenceEquals(hero,r.cue.Caster)||!ReferenceEquals(rival,r.cue.Target))
+                {value=default;return false;}
+                elapsed=now-r.cue.Clock;
+                // Do not render an impact from a rejected transactional State.
+                var m=s.matches[0];
+                if(elapsed<0)return false;
+                if(m.left.lastCastAt<r.cue.Clock || m.left.lastCastAt==r.cue.Clock&&m.left.lastSkill!=r.cue.Id)
+                {value=default;return false;}
+                c=r.cue;c.SourceFighter=m.left;c.TargetFighter=m.right;
+            }
+            else
+            {
+                if(!value.terminal||s.boutSerial!=value.bout&&s.boutSerial!=value.bout+1)
+                {value=default;return false;}
+                elapsed=(long)((Time.realtimeSinceStartup-r.born)*1000f);
+                c=r.cue;
+            }
+            if(elapsed<0||elapsed>=r.span){value=default;c=default;return false;}
+            c.ImpactAge=(int)elapsed;c.Clock=(int)M.Min(int.MaxValue,(long)c.Clock+elapsed);
+            c.Age=(int)M.Min(int.MaxValue,(long)c.Age+elapsed);
+            return true;
+        }
+
+        internal static bool OwnsRankedImpact(NroCup.Match m,Ai20Fighter f)=>
+            f!=null&&ReferenceEquals(f,m?.left)&&ReadRankedImpact(ref rankedPlayer,out var c)&&
+            c.Id==f.lastSkill&&c.Clock-c.ImpactAge==f.lastCastAt;
+
+        internal static bool TryRankedPose(NroCup.Match m,int now,out int pose,out int direction)
+        {
+            pose=direction=0;
+            if(TryRankedPending(m,now,out var c))
+                return NroRankPlayerNative.TryPose(c,out pose,out direction);
+            return ReadRankedImpact(ref rankedPlayer,out c)&&NroRankPlayerNative.TryPose(c,out pose,out direction);
+        }
+
+        internal static bool PaintRankedPending(mGraphics g,NroCup.Match m,int now)
+        {
+            if(!TryRankedPending(m,now,out var c)||!Cast(g,c))return false;
+            if(c.Age<385&&mFont.tahoma_7b_yellow!=null)
+                mFont.tahoma_7b_yellow.drawString(g,Ai20Combat.SkillName(c.Id),c.CasterX,c.CasterY-63,
+                    mFont.CENTER,mFont.tahoma_7b_dark);
+            return true;
+        }
+
+        internal static bool TryReadPending(NroCup.Match m,int now,bool human,out PkVfxCue c)'''),
+('''            if(PkBeamVisuals.Handles(c.Id))return PkBeamVisuals.Paint(g,c);
+            if(c.Human&&PkSwordVisuals.Handles(c.Id))''','''            if(c.Ranked)return PkSwordVisuals.Handles(c.Id)?PkSwordVisuals.Paint(g,c):NroRankPlayerNative.Paint(g,c);
+            if(PkBeamVisuals.Handles(c.Id))return PkBeamVisuals.Paint(g,c);
+            if(c.Human&&PkSwordVisuals.Handles(c.Id))'''),
+('''            if(!OfflineLivingDuel.WagerActive&&player.span<=0){c=default(PkVfxCue);return false;}''','''            if(!OfflineLivingDuel.Active)
+            {
+                var s=NroCup.Current;
+                var rankedMatch=s?.active==true&&s.matches!=null&&s.matches.Length>0?s.matches[0]:null;
+                if(rankedMatch!=null&&TryRankedPending(rankedMatch,s.liveMs-s.boutStartMs,out c)&&PkSwordVisuals.Handles(c.Id))return true;
+                if(ReadRankedImpact(ref rankedPlayer,out c)&&PkSwordVisuals.Handles(c.Id))return true;
+            }
+            if(!OfflineLivingDuel.WagerActive&&player.span<=0){c=default(PkVfxCue);return false;}'''),
+('''            PaintImpact(g,ref sleep,false);
+        }''','''            PaintImpact(g,ref sleep,false);
+            if(ReadRankedImpact(ref rankedPlayer,out var c))
+            {
+                var s=NroCup.Current;
+                var m=s?.active==true&&s.matches!=null&&s.matches.Length>0?s.matches[0]:null;
+                bool replaced=PkSwordVisuals.Handles(c.Id)&&m!=null&&
+                    TryRankedPending(m,s.liveMs-s.boutStartMs,out var next)&&PkSwordVisuals.Handles(next.Id);
+                if(!replaced&&!Cast(g,c))NroRingVfx.PaintWagerFallback(g,c);
+            }
+            if(ReadRankedImpact(ref rankedSleep,out var sleepCue)&&
+                (c.Id!=6||c.Clock-c.ImpactAge!=sleepCue.Clock-sleepCue.ImpactAge))
+                Cast(g,sleepCue);
+        }'''))
+
+edit('NroRingVfx',
+('''            flashes[next] = new Flash''','''            if(ranked&&PkDuelNativeVisuals.RememberRanked(s,match,src,dst,id,clock,hit))return;
+            flashes[next] = new Flash'''),
+('''                        PaintPending(g, m.left, m.right, m.pendingLeft, m.leftCue, m.leftImpact, now, true);''','''                        if(!PkDuelNativeVisuals.PaintRankedPending(g,m,now))
+                            PaintPending(g, m.left, m.right, m.pendingLeft, m.leftCue, m.leftImpact, now, true);'''))
+NRO_R53_VISUAL
+python3 - <<'NRO_R53_NONSWORD'
+#!/usr/bin/env python3
+"""Strict, optional native rank-human rendering, preserving existing paid/bot defaults."""
+from pathlib import Path
+import sys
+root=Path(sys.argv[1]) if len(sys.argv)>1 else Path('.')
+game=root/'Assets/Scripts/Assembly-CSharp/Game1'
+def patch(name,*edits):
+    p=game/(name+'.cs')
+    raw=p.read_bytes(); nl=b'\r\n' if b'\r\n' in raw else b'\n'
+    s=raw.decode('utf-8').replace('\r\n','\n')
+    for a,b in edits:
+        if s.count(b)==1:continue
+        if s.count(a)!=1:raise ValueError((name,s.count(a),a[:160]))
+        s=s.replace(a,b,1)
+    out=s.encode('utf-8').replace(b'\n',nl)
+    if raw!=out:p.write_bytes(out)
+
+patch('NroBotNativeVisuals',
+('''        private static bool Valid(BotVfxCue c) => c.Map == TileMap.mapID && c.Age >= 0 &&
+            c.ImpactAge >= -1 && c.Skill != null && c.Skill.id == c.Id && Handles(c.Id) &&
+            (c.Caster == null || !c.Caster.me) && c.Fighter?.id != "player";''',
+'''        private static bool Valid(BotVfxCue c,bool hero=false) => c.Map == TileMap.mapID && c.Age >= 0 &&
+            c.ImpactAge >= -1 && c.Skill != null && c.Skill.id == c.Id &&
+            (hero ? c.Caster!=null && c.Caster.me && c.Fighter?.id=="player" && NroRankPlayerNative.Handles(c.Id) :
+                Handles(c.Id) && (c.Caster == null || !c.Caster.me) && c.Fighter?.id != "player");'''),
+('''        private static SkillInfoPaint[] Rows(BotVfxCue c, out SkillPaint asset, out int launch)''',
+'''        private static SkillInfoPaint[] Rows(BotVfxCue c, out SkillPaint asset, out int launch,bool hero=false)'''),
+('''            if (UsesDart(c.Id))''','''            if (hero || UsesDart(c.Id))'''),
+('''        internal static bool TryPose(BotVfxCue c, out int pose, out int direction)
+        {
+            pose = -1;
+            direction = Direction(c);
+            if (!Valid(c)) return false;''',
+'''        internal static bool TryPose(BotVfxCue c, out int pose, out int direction) =>
+            Pose(c,out pose,out direction,false);
+
+        internal static bool TryRankedPlayerPose(BotVfxCue c,out int pose,out int direction) =>
+            Pose(c,out pose,out direction,true);
+
+        private static bool Pose(BotVfxCue c,out int pose,out int direction,bool hero)
+        {
+            pose = -1;
+            direction = Direction(c);
+            if (!Valid(c,hero)) return false;'''),
+('''            var rows = Rows(c, out _, out int launch);
+            if (rows == null) return false;
+            pose = rows[Row(c, rows.Length, launch)]?.status ?? -1;
+            return (uint)pose < 33;''',
+'''            var rows = Rows(c, out _, out int launch,hero);
+            if (rows == null) return false;
+            pose = rows[Row(c, rows.Length, launch)]?.status ?? -1;
+            return (uint)pose < (hero ? (Char.CharInfo?.Length??33) : 33);'''),
+('''        internal static bool Paint(mGraphics g, BotVfxCue c)
+        {
+            if (g == null || !Valid(c)) return false;''',
+'''        internal static bool Paint(mGraphics g,BotVfxCue c) => Draw(g,c,false);
+
+        internal static bool PaintRankedPlayer(mGraphics g,BotVfxCue c) => Draw(g,c,true);
+
+        private static bool Draw(mGraphics g,BotVfxCue c,bool hero)
+        {
+            if (g == null || !Valid(c,hero)) return false;'''),
+('''            var rows = Rows(c, out var asset, out int launch);
+            if (rows == null) return false;''',
+'''            var rows = Rows(c, out var asset, out int launch,hero);
+            if (rows == null) return false;'''),
+('''                if (c.Id == 9 && c.ImpactAge < 420)''',
+'''                if (!hero && c.Id == 9 && c.ImpactAge < 420)'''))
+
+patch('PkAuraVisuals',
+('''            if(p==null||!p.me||!OfflineLivingDuel.TryWagerAuraSnapshot(p,out var f,out long clock))return false;
+            if(TryInstinctTiming(f,clock,out age,out left))return true;''',
+'''            if(p==null||!p.me)return false;
+            if(NroRingWorld.TryRankedShieldSnapshot(p,out var ranked,out long rankClock))
+                return TryInstinctTiming(ranked,rankClock,out age,out left);
+            if(!OfflineLivingDuel.TryWagerAuraSnapshot(p,out var f,out long clock))return false;
+            if(TryInstinctTiming(f,clock,out age,out left))return true;'''),
+('''            if(c.Id==Solar&&c.Target!=null&&c.Skill!=null&&
+                OfflineLivingDuel.TryWagerAuraSnapshot(c.Target,out var target,out long clock))''',
+'''            if(c.Id==Solar&&c.Target!=null&&c.Skill!=null&&
+                ReadSolarTarget(c,out var target,out long clock))'''),
+('''        internal static void PaintKaioken(mGraphics g,int x,int y,float now,float left)''',
+'''        private static bool ReadSolarTarget(PkVfxCue c,out Ai20Fighter f,out long clock)
+        {
+            if(!c.Ranked)return OfflineLivingDuel.TryWagerAuraSnapshot(c.Target,out f,out clock);
+            return PkDuelNativeVisuals.TryAuraSnapshot(c.Target,out f,out clock) &&
+                object.ReferenceEquals(c.TargetFighter,f);
+        }
+
+        internal static void PaintKaioken(mGraphics g,int x,int y,float now,float left)'''))
+
+patch('LocalTraining',
+('''            if (OfflineLivingDuel.WagerActive)
+            {
+                if(PkAuraVisuals.TryPlayerInstinctTiming(p,out float paidAge,out float paidLeft))''',
+'''            if (OfflineLivingDuel.WagerActive || NroRingWorld.TryRankedShieldSnapshot(p,out _,out _))
+            {
+                if(PkAuraVisuals.TryPlayerInstinctTiming(p,out float paidAge,out float paidLeft))'''),
+('''            bool melee = !OfflineLivingDuel.WagerActive && now < meleeAuraUntil && player.cHP > 0 && !Flying;''',
+'''            bool melee = !OfflineLivingDuel.WagerActive && !NroRingWorld.TryRankedShieldSnapshot(player,out _,out _) &&
+                now < meleeAuraUntil && player.cHP > 0 && !Flying;'''))
+
+patch('Char',
+('''                bool hit=p.skillPaint!=null||p.isPaintNewSkill||(p.hongStrike>0 && elapsed<.28f);''',
+'''                int rankFrame=0;
+                bool rankedHit=!compact&&NroRankPlayerNative.TryCostumeFrame(p,out rankFrame);
+                bool hit=rankedHit||p.skillPaint!=null||p.isPaintNewSkill||(p.hongStrike>0 && elapsed<.28f);'''),
+('''                int frame=hit?16+Mathf.Min(3,(int)(Mathf.Max(0,elapsed)*14)):airPose?12+(int)(t*7)%4:run?8+(int)(t*12)%4:(int)(t*4)%8;''',
+'''                int frame=hit?16+(rankedHit?rankFrame:Mathf.Min(3,(int)(Mathf.Max(0,elapsed)*14))):airPose?12+(int)(t*7)%4:run?8+(int)(t*12)%4:(int)(t*4)%8;'''),
+('''            bool paid = me && isPaintBag && statusMe != 14 && OfflineLivingDuel.WagerActive;''',
+'''            bool paid = me && isPaintBag && statusMe != 14 && (OfflineLivingDuel.WagerActive ||
+                NroRingWorld.TryRankedShieldSnapshot(this,out _,out _));'''))
+
+p=game/'NroRankPlayerNative.cs'
+code=b'using UnityEngine;\n\nnamespace Game1\n{\n    // The ranked player has an authoritative cast receipt, not a PvE Skill\n    // activation. Share only loaded pose / dart / aura lookup and drawing.\n    internal static class NroRankPlayerNative\n    {\n        internal static bool Handles(int id) => (uint)id<=27 && id!=10 && id!=20 && id!=22;\n\n        private static bool Valid(PkVfxCue c) => c.Ranked && c.Human && c.Map==TileMap.mapID &&\n            c.Caster!=null && c.Caster.me && object.ReferenceEquals(c.Caster,Char.myCharz()) &&\n            c.SourceFighter?.id=="player" && c.Skill!=null && c.Skill.id==c.Id && Handles(c.Id);\n\n        private static BotVfxCue NativeCue(PkVfxCue c) => new BotVfxCue\n        {\n            Id=c.Id,Map=c.Map,Clock=c.Clock,Age=c.Age,Windup=c.Windup,ImpactAge=c.ImpactAge,\n            Caster=c.Caster,Fighter=c.SourceFighter,Skill=c.Skill,\n            CasterX=c.CasterX,CasterY=c.CasterY,TargetX=c.TargetX,TargetY=c.TargetY,\n            TargetHeight=c.Target?.ch??32,Hit=c.Hit,Critical=c.Critical,\n            Air=!TileMap.tileTypeAt(c.CasterX,c.CasterY,2)\n        };\n\n        internal static bool Paint(mGraphics g,PkVfxCue c)\n        {\n            if(g==null||!Valid(c))return false;\n            if(PkBeamVisuals.Handles(c.Id)&&PkBeamVisuals.Paint(g,c))return true;\n            // Shield visuals and their native fallback are already drawn by the\n            // Huy\xe1\xba\xbft L\xc3\xb4i layer. Likewise the definite Ultra state is a body layer.\n            if(c.ImpactAge>=0&&(c.Id==19||c.Id==27))return true;\n            bool painted=NroBotNativeVisuals.PaintRankedPlayer(g,NativeCue(c));\n            if(c.Id==6||c.Id==9)\n                return PkAuraVisuals.Paint(g,c) || painted;\n            return painted;\n        }\n\n        // H\xe1\xbb\x93ng Li\xc3\xaan is a whole-body atlas and has four authored cast frames,\n        // rather than indexed native parts. Preserve the costume and select\n        // those frames from the same actual ranked attack, without setting hongStrike.\n        internal static bool TryCostumeFrame(Char player,out int frame)\n        {\n            frame=0;\n            if(player==null||!player.me)return false;\n            var state=NroCup.Current;\n            if(!NroRingWorld.TryRankedVisualPair(state,null,out var owner,out _,out int now)||\n                !object.ReferenceEquals(player,owner))return false;\n            var match=state.matches[0];\n            if(PkDuelNativeVisuals.TryRankedPending(match,now,out var pending)&&Handles(pending.Id))\n            {\n                frame=Mathf.Clamp(4*pending.Age/System.Math.Max(1,pending.Windup),0,3);\n                return true;\n            }\n            var fighter=match.left;\n            if(match.pendingLeft>=0||!Handles(fighter.lastSkill)||\n                !PkDuelNativeVisuals.OwnsRankedImpact(match,fighter))return false;\n            long age=now-fighter.lastCastAt;\n            if(age<0||age>=(fighter.lastSkill==24?470:185))return false;\n            frame=age<75?2:3;\n            return true;\n        }\n\n        internal static bool TryPose(PkVfxCue c,out int pose,out int facing)\n        {\n            pose=0;facing=0;\n            if(!Valid(c))return false;\n            if(PkBeamVisuals.Handles(c.Id)&&PkBeamVisuals.TryPose(c,out pose,out facing))return true;\n            return NroBotNativeVisuals.TryRankedPlayerPose(NativeCue(c),out pose,out facing);\n        }\n    }\n}\n'
+for f,data in ((p,code),(p.with_suffix('.cs.meta'),b'fileFormatVersion: 2\nguid: 110f803c80554829afadaefb3ceb641c\n')):
+    if f.exists() and f.read_bytes()!=data:raise ValueError(str(f))
+    if not f.exists():f.write_bytes(data)
+NRO_R53_NONSWORD
