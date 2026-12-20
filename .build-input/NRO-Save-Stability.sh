@@ -44660,3 +44660,803 @@ git apply --check --whitespace=nowarn "$nro_r86_dice_patch"
 git apply --whitespace=nowarn "$nro_r86_dice_patch"
 rm -f -- "$nro_r86_dice_patch"
 trap - EXIT
+
+# R87: Làng Aru item wheel, Tài Xỉu loss lock and humanoid Thiên Sứ equip requirement.
+nro_r87_patch="$(mktemp)"
+trap 'rm -f -- "$nro_r87_patch"' EXIT
+cat > "$nro_r87_patch" <<'NRO_R87_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/GameScr.cs
+@@ -4572,6 +4572,7 @@
+ 
+ 		public override void update()
+ 		{
++            OfflineItemWheelUi.Tick();
+             OfflineTaiXiuUi.Tick();
+             OfflineAiChatUi.Tick();
+             OfflineAiChat.Tick();
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalTraining.cs
+@@ -1219,6 +1219,11 @@
+             {
+                 return;
+             }
++            if (npcId == OfflineItemWheelUi.NpcId && currentMap.id == OfflineItemWheelUi.MapId)
++            {
++                OfflineItemWheelUi.OpenFromNpc(economy);
++                return;
++            }
+             if (npcId == OfflineTaiXiuUi.NpcId && currentMap.id == OfflineTaiXiuUi.MapId)
+             {
+                 OfflineTaiXiuUi.OpenFromNpc(economy);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/LocalWorldActors.cs
+@@ -502,7 +502,10 @@
+                 mobs[BossTemplateStart + i] = new MobTemplate { name = definition.name, hp = definition.hp };
+             }
+             Mob.arrMobTemplate = mobs;
+-            Npc.arrNpcTemplate = new NpcTemplate[global::System.Math.Max(Definitions.npcs.Length, NroAchievementScreen.NpcTemplateId + 1)];
++            int maxNpcId = global::System.Math.Max(NroAchievementScreen.NpcTemplateId, OfflineItemWheelUi.NpcId);
++            foreach (LocalWorldCatalog.NpcDefinition definition in Definitions.npcs)
++                maxNpcId = global::System.Math.Max(maxNpcId, definition.id);
++            Npc.arrNpcTemplate = new NpcTemplate[maxNpcId + 1];
+             foreach (LocalWorldCatalog.NpcDefinition definition in Definitions.npcs)
+             {
+                 Npc.arrNpcTemplate[definition.id] = new NpcTemplate
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAccessories.cs
+@@ -576,9 +576,10 @@
+             int slot = DiscipleSlot(item);
+             if (slot < 0) { Message("Món này không mặc cho đệ tử được."); return; }
+             Char pet = Char.myPetz();
+-            if (pet.cPower < item.powerRequire)
+-            {
+-                Message("Đệ tử cần " + NinjaUtil.getMoneys(item.powerRequire) + " sức mạnh.");
++            long powerRequirement = HumanEquipmentPowerRequirement(item);
++            if (pet.cPower < powerRequirement)
++            {
++                Message("Đệ tử cần " + NinjaUtil.getMoneys(powerRequirement) + " sức mạnh.");
+                 return;
+             }
+             if (item.template.gender != 3 && item.template.gender != pet.cgender)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -34,6 +34,8 @@
+         {
+             public int gems;
+             public int greenDrops;
++            public int taiXiuLosses;
++            public long taiXiuLockedUntilUtcTicks;
+             public int porataMobKills; // Optional in old saves; counts recognized defeats from this version.
+             public int reviveDebt;
+             public long reviveDue;
+@@ -53,6 +55,7 @@
+             public int clothMask;
+             public int kitVersion;
+             public bool boardGiven, hongLienGiven;
++            public bool itemWheelGiftGiven; // One ordinary, sale-eligible Áo Thần Linh per save.
+             public Owned[] petBody;
+             public long trainingMs;
+             public bool trainingOn;
+@@ -172,6 +175,7 @@
+                     break;
+                 }
+             }
++            StageItemWheelGift();
+             ApplyEquipment();
+             UpdateBalance();
+         }
+@@ -572,7 +576,8 @@
+             return new Item
+             {
+                 template = template, itemId = offer.id, quantity = qty, buyGold = offer.price,
+-                info = template.description, content = string.Empty, powerRequire = template.strRequire,
++                info = template.description, content = string.Empty,
++                powerRequire = HumanEquipmentPowerRequirement(template.id, template.strRequire),
+                 itemOption = offer.options.Where(option => option.id >= 0 && option.id < GameScr.gI().iOptionTemplates.Length
+                     && GameScr.gI().iOptionTemplates[option.id] != null)
+                     .Select(option => new ItemOption(option.id, option.value)).ToArray()
+@@ -815,6 +820,19 @@
+         }
+ 
+         internal const int TaiXiuMaxStake = 1000;
++        private const int TaiXiuLossLimit = 3;
++
++        internal int TaiXiuLockSeconds => TaiXiuLockSecondsAt(DateTime.UtcNow.Ticks);
++        private int TaiXiuLockSecondsAt(long now)
++        {
++            if (wallet.taiXiuLockedUntilUtcTicks <= now) return 0;
++            long remaining = global::System.Math.Min(TimeSpan.TicksPerDay, wallet.taiXiuLockedUntilUtcTicks - now);
++            return (int)((remaining + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond);
++        }
++
++        internal static string TaiXiuLockText(int seconds)
++            => "Mở lại sau " + (seconds / 3600).ToString("00") + ":" +
++                (seconds % 3600 / 60).ToString("00") + ":" + (seconds % 60).ToString("00");
+ 
+         // Offline play only. Pick the side independently of the wager, then a
+         // uniform dice trio from that range. The two ranges have unequal counts.
+@@ -848,6 +866,15 @@
+                 error = "Chưa thể lưu ván Tài Xỉu lúc này. Hãy thử lại.";
+                 return false;
+             }
++            long now = DateTime.UtcNow.Ticks;
++            int lockSeconds = TaiXiuLockSecondsAt(now);
++            if (lockSeconds != 0)
++            {
++                error = TaiXiuLockText(lockSeconds);
++                return false;
++            }
++            int previousLosses = wallet.taiXiuLosses;
++            long previousDeadline = wallet.taiXiuLockedUntilUtcTicks;
+             int previousGems = wallet.gems;
+             if (previousGems < stake)
+             {
+@@ -879,12 +906,20 @@
+             {
+                 // Winning credits stake twice after charging stake; net change is +stake.
+                 wallet.gems = win ? previousGems + stake : previousGems - stake;
++                // The lock and the loss debit live in the same saved wallet as the gems.
++                // A win does not clear losses; beginning a round after expiry starts a clean cycle.
++                int losses = previousDeadline > 0 ? 0 : global::System.Math.Max(0, global::System.Math.Min(TaiXiuLossLimit - 1, previousLosses));
++                wallet.taiXiuLosses = win ? losses : losses + 1;
++                wallet.taiXiuLockedUntilUtcTicks = wallet.taiXiuLosses == TaiXiuLossLimit
++                    ? global::System.Math.Min(DateTime.MaxValue.Ticks, now + TimeSpan.TicksPerDay) : 0;
+                 Save();
+                 PlayerPrefs.Save();
+             }
+             catch (Exception err)
+             {
+                 wallet.gems = previousGems;
++                wallet.taiXiuLosses = previousLosses;
++                wallet.taiXiuLockedUntilUtcTicks = previousDeadline;
+                 try { NroSaveCopy.SetGameString(saveKey, previous); PlayerPrefs.Save(); }
+                 catch (Exception restoreError) { Debug.LogException(restoreError); }
+                 LocalTraining.RequestAchievementSave();
+@@ -997,6 +1032,7 @@
+             { GameCanvas.startOKDlg("Vật phẩm này hiện chưa có chức năng offline. Chưa trừ ngọc xanh."); return; }
+             string info = OfflineGearScreen.GearName(display) + "\n" + PriceLabel(offer.price);
+             if (offer.item == PorataTwo) info += "\n" + PorataTwoProgress();
++            if (IsAngelEquipment(offer.item)) info += "\n" + AngelEquipmentPowerNotice(display.powerRequire);
+             if (IsShopBoost(offer.item))
+                 info += "\nDùng trong Hành trang: " + ShopBoostText(offer.item) + " trong 10 phút.";
+             else if (IsHatMitOffer(offer))
+@@ -1240,11 +1276,14 @@
+             }
+             else if (EquipmentSlot(item) >= 0 && !LocalTraining.DiscipleFused)
+             {
+-                if (player.cPower < item.powerRequire || (!IsBoard(item) && item.template.gender != 3 && item.template.gender != player.cgender))
+-                {
+-                    Message(IsTrainingArmor(item.template.id)
+-                        ? "Cần " + NinjaUtil.getMoneys(item.powerRequire) + " Sức mạnh để mặc giáp này."
+-                        : "Chưa đủ điều kiện trang bị.");
++                long powerRequirement = HumanEquipmentPowerRequirement(item);
++                if (player.cPower < powerRequirement || (!IsBoard(item) && item.template.gender != 3 && item.template.gender != player.cgender))
++                {
++                    Message(IsAngelEquipment(item.template.id) && player.cPower < powerRequirement
++                        ? AngelEquipmentPowerNotice(powerRequirement)
++                        : IsTrainingArmor(item.template.id)
++                            ? "Cần " + NinjaUtil.getMoneys(powerRequirement) + " Sức mạnh để mặc giáp này."
++                            : "Chưa đủ điều kiện trang bị.");
+                     return;
+                 }
+                 int slot = EquipmentSlot(item);
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+@@ -109,6 +109,18 @@
+             state.crystals = (owned.crystals ?? Array.Empty<int>())
+                 .Where(IsCrystal).Take(state.sockets).Select(id => (short)id).ToArray();
+         }
++
++        internal const long AngelEquipmentStrength = 50_000_000_000L;
++        internal static bool IsAngelEquipment(int template) => template >= 1048 && template <= 1062;
++
++        private static long HumanEquipmentPowerRequirement(int template, long nativeRequirement) =>
++            IsAngelEquipment(template) ? global::System.Math.Max(AngelEquipmentStrength, nativeRequirement) : nativeRequirement;
++
++        private static long HumanEquipmentPowerRequirement(Item item) =>
++            HumanEquipmentPowerRequirement(item.template.id, item.powerRequire);
++
++        private static string AngelEquipmentPowerNotice(long requirement) =>
++            "Cần " + NinjaUtil.getMoneys(requirement) + " sức mạnh để mặc đồ Thiên Sứ.";
+ 
+         private static bool IsEquipmentStat(int option)
+         {
+@@ -276,7 +288,10 @@
+                 Unequip(slot.index);
+                 return "Đã tháo trang bị.";
+             }
+-            if (player.cPower < slot.item.powerRequire
++            long powerRequirement = HumanEquipmentPowerRequirement(slot.item);
++            if (IsAngelEquipment(slot.item.template.id) && player.cPower < powerRequirement)
++                return AngelEquipmentPowerNotice(powerRequirement);
++            if (player.cPower < powerRequirement
+                 || (slot.item.template.gender != 3 && slot.item.template.gender != player.cgender))
+                 return "Chưa đủ điều kiện trang bị.";
+             UseBag(slot.index);
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
+@@ -0,0 +1,156 @@
++using System;
++using UnityEngine;
++
++namespace Game1
++{
++    internal sealed partial class OfflineEconomy
++    {
++        internal const int ItemWheelSpan = 1000;
++        internal const int ItemWheelRedEnd = 486, ItemWheelBlackEnd = 972;
++        private bool itemWheelMutating;
++
++        private const int ItemWheelGiftOffer = -555;
++
++        private int StageItemWheelGift()
++        {
++            if (wallet.itemWheelGiftGiven || !offers.TryGetValue(ItemWheelGiftOffer, out var offer) ||
++                offer.item != -ItemWheelGiftOffer) return -1;
++            var bag = player.arrItemBag;
++            int slot = Array.IndexOf(bag, null);
++            if (slot < 0) return -1;
++            Item gift = CreateItem(offer, 1);
++            gift.indexUI = slot;
++            bag[slot] = gift;
++            wallet.itemWheelGiftGiven = true;
++            return slot;
++        }
++
++        // If an old bag was full on startup, let this same NPC deliver after a slot is cleared.
++        internal string ClaimItemWheelGift()
++        {
++            if (wallet.itemWheelGiftGiven) return "";
++            if (TileMap.mapID != 0 || !LocalTraining.CanCommitAchievementReward(this)) return "";
++            if (Array.IndexOf(player.arrItemBag, null) < 0) return "Dọn 1 ô hành trang để nhận Áo Thần Linh tặng.";
++            var oldBag = wallet.bag;
++            string previous = null;
++            int slot = -1;
++            try
++            {
++                previous = NroSaveCopy.GetGameString(saveKey);
++                slot = StageItemWheelGift();
++                if (slot < 0) return "";
++                Save(); PlayerPrefs.Save();
++            }
++            catch (Exception err)
++            {
++                if (slot >= 0)
++                {
++                    player.arrItemBag[slot] = null;
++                    wallet.itemWheelGiftGiven = false;
++                    wallet.bag = oldBag;
++                    try { NroSaveCopy.SetGameString(saveKey, previous); PlayerPrefs.Save(); }
++                    catch (Exception restoreError) { Debug.LogException(restoreError); }
++                    LocalTraining.RequestAchievementSave();
++                }
++                Debug.LogException(err);
++                return "Chưa lưu được áo tặng. Mở lại vòng quay để nhận.";
++            }
++            LocalTraining.RequestAchievementSave();
++            return "Đã nhận Áo Thần Linh ×1 để quay thử.";
++        }
++
++        internal static int ItemWheelColor(int roll) =>
++            roll < 0 || roll >= ItemWheelSpan ? -1 : roll < ItemWheelRedEnd ? 0 : roll < ItemWheelBlackEnd ? 1 : 2;
++
++        internal bool TryItemWheelQuote(int slot, out Item item, out int saleValue)
++        {
++            item = null; saleValue = 0;
++            var bag = player?.arrItemBag;
++            if (bag == null || slot < 0 || slot >= bag.Length) return false;
++            Item candidate = bag[slot];
++            if (candidate?.template == null || equipmentLoot == null) return false;
++            int id = candidate.template.id;
++            if (Array.IndexOf(equipmentLoot.monsters.family, id) < 0 &&
++                Array.IndexOf(equipmentLoot.bosses.family, id) < 0) return false;
++            if (!QuoteBagItem(candidate, out int price)) return false;
++            item = candidate; saleValue = price;
++            return true;
++        }
++
++        internal bool TrySpinItemWheel(int slot, Item expected, int chosenColor, out int roll,
++            out int payout, out string error)
++        {
++            roll = -1; payout = 0;
++            if (itemWheelMutating || !LocalTraining.CanCommitAchievementReward(this) ||
++                !LocalTraining.WorldReady || !LocalTraining.CanOpenSaveOverlay() || LocalTraining.InDungeon || LocalTraining.WaitingForRevive ||
++                LocalTraining.Flying || TileMap.mapID != 0)
++            {
++                error = "Chỉ quay tại Làng Aru khi đang đứng ngoài giao chiến.";
++                return false;
++            }
++            if (chosenColor < 0 || chosenColor > 2)
++            {
++                error = "Chọn Đỏ, Đen hoặc Vàng trước.";
++                return false;
++            }
++            if (!TryItemWheelQuote(slot, out var item, out int saleValue) || !ReferenceEquals(item, expected))
++            {
++                error = "Món đồ đã đổi hoặc không thể đặt. Chỉ nhận đồ Thần Linh và Hủy Diệt trong hành trang.";
++                return false;
++            }
++            long maxPayout = (long)saleValue * (chosenColor == 2 ? 35 : 2);
++            int gemsBefore = wallet.gems;
++            if (gemsBefore < 0 || maxPayout > int.MaxValue - (long)gemsBefore)
++            {
++                error = "Ví không đủ chỗ nhận thưởng. Chưa trừ đồ.";
++                return false;
++            }
++            string before;
++            try { before = NroSaveCopy.GetGameString(saveKey); }
++            catch (Exception readError)
++            {
++                Debug.LogException(readError);
++                error = "Không đọc được bản lưu. Chưa trừ đồ.";
++                return false;
++            }
++
++            var bag = player.arrItemBag;
++            var savedBag = wallet.bag;
++            int quantityBefore = item.quantity;
++            itemWheelMutating = true;
++            int result = -1, credited = 0;
++            try
++            {
++                result = UnityEngine.Random.Range(0, ItemWheelSpan);
++                credited = ItemWheelColor(result) == chosenColor ? (int)maxPayout : 0;
++                // The item is the stake, not the gems. A win exchanges it for the payout.
++                if (--item.quantity == 0) bag[slot] = null;
++                wallet.gems = gemsBefore + credited;
++                Save();                         // One wallet snapshot holds both bag and gems.
++                PlayerPrefs.Save();              // Do not reveal a roll before saving it.
++            }
++            catch (Exception saveError)
++            {
++                bag[slot] = item; item.quantity = quantityBefore;
++                wallet.gems = gemsBefore; wallet.bag = savedBag;
++                try { NroSaveCopy.SetGameString(saveKey, before); PlayerPrefs.Save(); }
++                catch (Exception restoreError) { Debug.LogException(restoreError); }
++                LocalTraining.RequestAchievementSave();
++                Debug.LogException(saveError);
++                error = "Không lưu được vòng quay. Đồ và ngọc không đổi.";
++                return false;
++            }
++            finally { itemWheelMutating = false; }
++
++            if (bag[slot] == null)
++            {
++                progress.Remove(item); trainingArmorTime.Remove(item); cardTime.Remove(item);
++                LocalTraining.OnDiscipleItemRemoved(item);
++            }
++            UpdateBalance();
++            LocalTraining.RequestAchievementSave();
++            roll = result; payout = credited; error = "";
++            return true;
++        }
++    }
++}
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 6ffb3ad22e9240f7b643231e72b6747a
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
+@@ -0,0 +1,355 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using UnityEngine;
++
++namespace Game1
++{
++    // A view of the live bag and wallet. The wallet is the only place that draws or commits a result.
++    internal static class OfflineItemWheelUi
++    {
++        internal const int MapId = 0, NpcId = 81;
++        private const double SpinSeconds = 2.4;
++        private const float FullTurn = 360;
++        private static readonly CultureInfo Vn = CultureInfo.GetCultureInfo("vi-VN");
++        private static readonly string[] ColorName = { "Đỏ", "Đen", "Vàng" };
++        private static readonly string[] ColorRule = { "48,6% · ×2", "48,6% · ×2", "2,8% · ×35" };
++        private static readonly int[] ColorInk = { 0xC33749, 0x353746, 0xE7AB3D };
++        private static readonly List<Choice> Choices = new List<Choice>();
++        private static OfflineEconomy owner;
++        private static GUIStyle title, text, small, leftText, bold;
++        private static Texture2D face;
++        private static bool open, confirm, spinning;
++        private static int page, color = -1, balanceBefore;
++        private static double spinStarted;
++        private static float spinFrom, spinTo, angle;
++        private static string status = "";
++        private static Choice chosen;
++        private static Result last;
++        private struct Choice
++        {
++            internal int Slot, Sale;
++            internal Item Item;
++            internal string Label => (Item?.template?.name ?? "Trang bị") + "  ·  Ô " + (Slot + 1);
++        }
++        private struct Result
++        {
++            internal string ItemName;
++            internal int Color, Payout;
++        }
++
++        internal static bool IsOpen => open && OnTable();
++        private static bool OnTable() => owner != null && LocalTraining.IsPlaying && LocalTraining.WorldReady &&
++            TileMap.mapID == MapId && !LocalTraining.InDungeon && !LocalTraining.WaitingForRevive &&
++            ReferenceEquals(owner, LocalTraining.AchievementWallet);
++
++        internal static void OpenFromNpc(OfflineEconomy wallet)
++        {
++            if (wallet == null || !ReferenceEquals(wallet, LocalTraining.AchievementWallet) ||
++                !LocalTraining.IsPlaying || !LocalTraining.WorldReady || TileMap.mapID != MapId ||
++                LocalTraining.InDungeon || LocalTraining.WaitingForRevive ||
++                NroPortableSaveMenu.BlocksGameplay || NroAchievementScreen.Open || OfflineLivingDuel.Active ||
++                GameCanvas.currentDialog != null) return;
++            if (!LocalTraining.CanOpenSaveOverlay())
++            {
++                OfflineEconomy.Message("Hãy kết thúc giao chiến hoặc đợi di chuyển xong.");
++                return;
++            }
++
++            owner = wallet;
++            page = 0; color = -1; chosen = default; last = default; status = "";
++            angle = 0; spinning = false; confirm = false;
++            status = wallet.ClaimItemWheelGift();
++            GatherChoices();
++            LocalTraining.CloseItemPanels();
++            SetOpen(true);
++        }
++
++        private static void SetOpen(bool show)
++        {
++            LocalTraining.SyncTrainingClockForOverlay();
++            open = show;
++            if (!show)
++            {
++                spinning = confirm = false;
++                owner = null; chosen = default;
++                Choices.Clear();
++            }
++            Main.main?.CancelInputForSaveOverlay();
++        }
++
++        internal static void Tick()
++        {
++            if (!open) return;
++            if (!OnTable()) { SetOpen(false); return; }
++            if (!spinning) return;
++            float t = Mathf.Clamp01((float)((Time.realtimeSinceStartupAsDouble - spinStarted) / SpinSeconds));
++            float rest = 1 - t;
++            angle = t >= 1 ? NormalizeAngle(spinTo) : Mathf.Lerp(spinFrom, spinTo, 1 - rest * rest * rest);
++            if (t < 1) return;
++            spinning = false;
++            GatherChoices();
++        }
++
++        private static float NormalizeAngle(float degrees)
++        {
++            float result = degrees % FullTurn;
++            return result < 0 ? result + FullTurn : result;
++        }
++
++        // The texture starts Red at twelve o'clock clockwise. Use the middle of the exact outcome bin.
++        private static float TargetAngle(int roll) =>
++            NormalizeAngle(-(roll + .5f) * FullTurn / OfflineEconomy.ItemWheelSpan);
++
++        private static void GatherChoices()
++        {
++            Choices.Clear();
++            var bag = Char.myCharz()?.arrItemBag;
++            if (bag == null) return;
++            for (int slot = 0; slot < bag.Length; slot++)
++                if (owner.TryItemWheelQuote(slot, out var item, out int sale))
++                    Choices.Add(new Choice { Slot = slot, Item = item, Sale = sale });
++        }
++
++        private static bool RecheckChoice()
++        {
++            if (chosen.Item != null && owner.TryItemWheelQuote(chosen.Slot, out var item, out int sale) &&
++                ReferenceEquals(item, chosen.Item) && sale == chosen.Sale) return true;
++            chosen = default;
++            confirm = false;
++            GatherChoices();
++            status = "Món đồ hoặc giá bán đã đổi. Chọn lại nhé.";
++            return false;
++        }
++
++        private static void AskConfirm()
++        {
++            if (!IsOpen || spinning || color < 0 || chosen.Item == null || !RecheckChoice()) return;
++            confirm = true;
++            status = "";
++        }
++
++        private static void StartSpin()
++        {
++            if (!IsOpen || spinning || !confirm || color < 0 || !RecheckChoice()) return;
++            confirm = false;
++            if (!LocalTraining.CanOpenSaveOverlay())
++            {
++                status = "Hãy kết thúc giao chiến hoặc đợi di chuyển xong.";
++                return;
++            }
++            int before = owner.Gems;
++            if (!owner.TrySpinItemWheel(chosen.Slot, chosen.Item, color, out int roll, out int payout, out string error))
++            {
++                status = string.IsNullOrEmpty(error) ? "Chưa thể quay. Đồ và ngọc không đổi." : error;
++                GatherChoices();
++                return;
++            }
++
++            last = new Result { ItemName = chosen.Item.template.name, Color = OfflineEconomy.ItemWheelColor(roll), Payout = payout };
++            chosen = default;
++            balanceBefore = before;
++            spinFrom = NormalizeAngle(angle);
++            spinTo = spinFrom + 5 * FullTurn + NormalizeAngle(TargetAngle(roll) - spinFrom);
++            spinStarted = Time.realtimeSinceStartupAsDouble;
++            spinning = true;
++            status = "";
++        }
++
++        private static string Amount(long x) => x.ToString("N0", Vn);
++        private static Color Tone(int rgb, float alpha = 1) =>
++            new Color(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f, (rgb & 255) / 255f, alpha);
++
++        private static void Fill(Rect r, int rgb, float alpha = 1)
++        {
++            var old = GUI.color;
++            GUI.color = Tone(rgb, alpha);
++            GUI.DrawTexture(r, Texture2D.whiteTexture);
++            GUI.color = old;
++        }
++
++        private static void Label(Rect r, string value, GUIStyle style, int rgb = 0xFFF0D4)
++        {
++            var old = GUI.contentColor;
++            GUI.contentColor = Tone(rgb);
++            GUI.Label(r, value, style);
++            GUI.contentColor = old;
++        }
++
++        private static bool Button(Rect r, string value, int rgb, bool active = true)
++        {
++            var old = GUI.backgroundColor;
++            bool previous = GUI.enabled;
++            GUI.backgroundColor = Tone(rgb);
++            GUI.enabled = previous && active;
++            bool clicked = GUI.Button(r, value);
++            GUI.enabled = previous;
++            GUI.backgroundColor = old;
++            return clicked;
++        }
++
++        internal static void Paint(float width, float height)
++        {
++            if (!IsOpen) return;
++            Tick();
++            if (!IsOpen) return;
++            if (title == null)
++            {
++                text = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 13 };
++                title = new GUIStyle(text) { fontSize = 19, fontStyle = FontStyle.Bold };
++                small = new GUIStyle(text) { fontSize = 11, wordWrap = true };
++                leftText = new GUIStyle(small) { alignment = TextAnchor.MiddleLeft };
++                bold = new GUIStyle(small) { fontSize = 14, fontStyle = FontStyle.Bold };
++            }
++            float w = Mathf.Min(704, width - 14), h = Mathf.Min(388, height - 12);
++            if (w < 240 || h < 190) return;
++            Fill(new Rect(0, 0, width, height), 0x110E1A, .84f);
++            GUI.BeginGroup(new Rect((width - w) * .5f, (height - h) * .5f, w, h));
++            try { Board(w, h); }
++            finally { GUI.EndGroup(); }
++        }
++
++        private static void Board(float w, float h)
++        {
++            Fill(new Rect(0, 0, w, h), 0xC59146);
++            Fill(new Rect(2, 2, w - 4, h - 4), 0x211C2A);
++            Fill(new Rect(3, 3, w - 6, 34), 0x39283A);
++            Label(new Rect(7, 3, w - 51, 34), "VÒNG QUAY MAY MẮN", title, 0xFFE2A1);
++            if (Button(new Rect(w - 41, 5, 34, 30), "×", 0xA65654, !spinning))
++            { SetOpen(false); return; }
++
++            float split = Mathf.Floor(w * .41f);
++            Fill(new Rect(split, 45, 1, h - 54), 0x5E4562);
++            DrawWheel(7, 42, split - 14, h - 50);
++            if (confirm) { PaintConfirm(new Rect(split + 8, 44, w - split - 16, h - 52)); return; }
++            PaintControls(new Rect(split + 8, 44, w - split - 16, h - 52));
++        }
++
++        private static void DrawWheel(float x, float y, float w, float h)
++        {
++            float size = Mathf.Min(w, h - 69);
++            float centerX = x + w / 2, centerY = y + 8 + size / 2;
++            Rect disc = new Rect(centerX - size / 2, centerY - size / 2, size, size);
++            if (face == null) face = MakeFace();
++            var matrix = GUI.matrix;
++            var c = GUI.color;
++            try
++            {
++                GUI.color = Color.white;
++                GUIUtility.RotateAroundPivot(angle, new Vector2(centerX, centerY));
++                GUI.DrawTexture(disc, face);
++            }
++            finally { GUI.matrix = matrix; GUI.color = c; }
++
++            // Fixed pointer lands on the selected sector; hub remains still while the rim rotates.
++            Label(new Rect(centerX - 13, y - 5, 26, 24), "▼", title, 0xFFF1B5);
++            Label(new Rect(centerX - size * .25f, centerY - 10, size * .5f, 20), "✦", title, 0xF6C97D);
++
++            float below = disc.yMax + 3;
++            if (spinning)
++                Label(new Rect(x, below, w, 43), "Đang quay…", bold, 0xF7D08B);
++            else if (status.Length != 0)
++                Label(new Rect(x, below, w, h - (below - y) - 19), status, small, 0xFFAB9A);
++            else if (last.ItemName != null)
++            {
++                int ink = last.Payout > 0 ? 0xA6E494 : 0xFFAB9A;
++                Label(new Rect(x, below, w, h - (below - y) - 19),
++                    "Ra " + ColorName[last.Color] + " · " + (last.Payout > 0 ? "+" + Amount(last.Payout) + " ngọc" : "Mất 1 món") +
++                    "\n" + last.ItemName, small, ink);
++            }
++            else Label(new Rect(x, below, w, h - (below - y) - 19), "Chỉ nhận đồ Thần Linh\nvà Hủy Diệt trong túi", small, 0xC5B9D4);
++
++            Label(new Rect(x, y + h - 20, w, 18), "Ngọc: " + Amount(spinning ? balanceBefore : owner.Gems), small, 0xA6E494);
++        }
++
++        private static void PaintControls(Rect r)
++        {
++            float rowsTop = r.y + 23, colorsY = r.yMax - 85;
++            float rowH = r.height < 222 ? 25 : 30;
++            int pageSize = Mathf.Max(1, Mathf.FloorToInt((colorsY - rowsTop - 22) / rowH));
++            int pages = Mathf.Max(1, (Choices.Count + pageSize - 1) / pageSize);
++            page = Mathf.Clamp(page, 0, pages - 1);
++            Label(new Rect(r.x, r.y, r.width, 21), "1. Chọn trang bị", bold);
++            if (Choices.Count == 0)
++                Label(new Rect(r.x, rowsTop, r.width, Mathf.Max(20, colorsY - rowsTop - 8)), "Không có trang bị hợp lệ.", small, 0xBEB4CD);
++            int first = page * pageSize;
++            int end = Mathf.Min(first + pageSize, Choices.Count);
++            for (int i = first; i < end; i++)
++            {
++                Choice entry = Choices[i];
++                bool selected = ReferenceEquals(chosen.Item, entry.Item) && chosen.Slot == entry.Slot;
++                Rect row = new Rect(r.x, rowsTop + (i - first) * rowH, r.width, rowH - 2);
++                if (Button(row, "", selected ? 0x5A8358 : 0x594065, !spinning))
++                {
++                    chosen = entry; RecheckChoice();
++                    if (chosen.Item != null) status = "";
++                    return;
++                }
++                Label(new Rect(row.x + 7, row.y, row.width - 14, row.height),
++                    (selected ? "✓ " : "") + entry.Label, leftText);
++            }
++            if (pages > 1)
++            {
++                float y = colorsY - 22;
++                if (Button(new Rect(r.x, y, 34, 20), "‹", 0x71557B, !spinning && page > 0)) page--;
++                if (Button(new Rect(r.xMax - 34, y, 34, 20), "›", 0x71557B, !spinning && page + 1 < pages)) page++;
++                Label(new Rect(r.x + 35, y, r.width - 70, 20), (page + 1) + "/" + pages, small, 0xC5B9D4);
++            }
++
++            Label(new Rect(r.x, colorsY - (pages == 1 ? 14 : 0), r.width, 17), pages == 1 ? "2. Chọn màu" : "", small);
++            float cw = (r.width - 6) / 3;
++            for (int i = 0; i < ColorName.Length; i++)
++            {
++                Rect opt = new Rect(r.x + i * (cw + 3), colorsY + 3, cw, 31);
++                if (Button(opt, "", ColorInk[i], !spinning)) { color = i; status = ""; }
++                Label(opt, (color == i ? "✓ " : "") + ColorName[i] + "\n" + ColorRule[i], small, 0xFFF0DA);
++            }
++            string quote = chosen.Item == null ? "Chưa chọn đồ" : color < 0 ? "Giá bán: " + Amount(chosen.Sale) :
++                "Trúng: +" + Amount((long)chosen.Sale * (color == 2 ? 35 : 2)) + " ngọc";
++            Label(new Rect(r.x, colorsY + 33, r.width, 20), quote, small, 0xF5CF92);
++            if (Button(new Rect(r.x, r.yMax - 30, r.width, 29), "QUAY", 0x976B45, !spinning && chosen.Item != null && color >= 0))
++                AskConfirm();
++        }
++
++        private static void PaintConfirm(Rect r)
++        {
++            long prize = (long)chosen.Sale * (color == 2 ? 35 : 2);
++            Label(new Rect(r.x, r.y + 2, r.width, 29), "XÁC NHẬN ĐẶT ĐỒ", bold, 0xFFE1A8);
++            Label(new Rect(r.x, r.y + 32, r.width, r.height - 68),
++                chosen.Label + "\nGiá bán: " + Amount(chosen.Sale) + " ngọc\n" + ColorName[color] + " · " + ColorRule[color] +
++                "\nTrúng: +" + Amount(prize) + " ngọc.\nQuay dùng 1 món; trượt không nhận ngọc.", small);
++            float b = (r.width - 5) / 2, y = r.yMax - 30;
++            if (Button(new Rect(r.x, y, b, 29), "Hủy", 0x6B546D)) confirm = false;
++            else if (Button(new Rect(r.x + b + 5, y, b, 29), "Quay ngay", 0xA67542)) StartSpin();
++        }
++
++        private static Texture2D MakeFace()
++        {
++            const int n = 256;
++            var t = new Texture2D(n, n, TextureFormat.RGBA32, false);
++            t.name = "NRO Item Wheel";
++            t.filterMode = FilterMode.Bilinear;
++            t.wrapMode = TextureWrapMode.Clamp;
++            var pixels = new Color32[n * n];
++            for (int y = 0; y < n; y++)
++            for (int x = 0; x < n; x++)
++            {
++                float dx = (2f * x + 1 - n) / n, dy = (2f * y + 1 - n) / n;
++                float radius = Mathf.Sqrt(dx * dx + dy * dy);
++                if (radius >= 1) continue;
++                float turns = NormalizeAngle(Mathf.Atan2(dx, dy) * Mathf.Rad2Deg) / FullTurn;
++                int bin = Mathf.Min(OfflineEconomy.ItemWheelSpan - 1, Mathf.FloorToInt(turns * OfflineEconomy.ItemWheelSpan));
++                int sector = OfflineEconomy.ItemWheelColor(bin);
++                int ink = radius > .965f ? 0x6E4526 : radius > .89f ? 0xE9C075 :
++                    radius < .175f ? 0x332434 : radius < .20f ? 0xD6AA69 : ColorInk[sector];
++                Color shade = Tone(ink);
++                float gain = 1.12f - radius * .20f + dy * .06f;
++                pixels[y * n + x] = new Color(shade.r * gain, shade.g * gain, shade.b * gain, 1);
++            }
++            t.SetPixels32(pixels);
++            t.Apply(false, true);
++            return t;
++        }
++    }
++}
++
+--- /dev/null
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 1732047ba98448e3a36e8abc1fffe487
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
+@@ -212,7 +212,10 @@
+                 { entered="";status=""; }
+ 
+             float x=w*.29f, gap=5, y=midBottom+2*row;
+-            if (Button(new Rect(gutter,y,w-2*gutter-x-gap,row+1),"ĐẶT CƯỢC",0x63A150,!playingRound && keyboard==null)) Play();
++            int lockSeconds = playingRound ? 0 : owner.TaiXiuLockSeconds;
++            string betLabel = lockSeconds == 0 ? "ĐẶT CƯỢC" : OfflineEconomy.TaiXiuLockText(lockSeconds);
++            if (Button(new Rect(gutter,y,w-2*gutter-x-gap,row+1),betLabel,0x63A150,
++                !playingRound && lockSeconds == 0 && keyboard==null)) Play();
+             if (Button(new Rect(w-gutter-x,y,x,row+1),"Lịch sử",0x448CBB,!playingRound && keyboard==null)) { historyScroll=Vector2.zero; historyPage=true; }
+         }
+ 
+--- a/Assets/Scripts/NroPortableSaveMenu.cs
++++ b/Assets/Scripts/NroPortableSaveMenu.cs
+@@ -8,7 +8,7 @@
+     private const string Slot = "Game1";
+     private static NroPortableSaveMenu instance;
+     internal static bool SaveOwnsModal => instance != null && (instance.opened || instance.picking);
+-    internal static bool BlocksGameplay => Game1.OfflineTaiXiuUi.IsOpen || Game1.OfflineAiChatUi.IsOpen || Game1.NroCupUi.IsOpen || SaveOwnsModal || Game1.OfflineLivingWorldUi.IsOpen; // Practice remains on the native game canvas.
++    internal static bool BlocksGameplay => Game1.OfflineItemWheelUi.IsOpen || Game1.OfflineTaiXiuUi.IsOpen || Game1.OfflineAiChatUi.IsOpen || Game1.NroCupUi.IsOpen || SaveOwnsModal || Game1.OfflineLivingWorldUi.IsOpen; // Practice remains on the native game canvas.
+ 
+     private static float MenuScale(Rect safe) => Mathf.Clamp(safe.height / 430f, 0.8f, 3f);
+     // Chat is drawn by the native canvas in full-screen pixels, SAVE and the banner use safe-area units.
+@@ -165,6 +165,7 @@
+         GUI.enabled = oldEnabled && !picking;
+         if (Game1.NroCupUi.IsOpen) { Game1.NroCupUi.Paint(width,height); return; }
+         if (Game1.OfflineTaiXiuUi.IsOpen) { Game1.OfflineTaiXiuUi.Paint(width,height); return; }
++        if (Game1.OfflineItemWheelUi.IsOpen) { Game1.OfflineItemWheelUi.Paint(width,height); return; }
+         if (!opened)Game1.OfflineWorldBanner.Paint(BannerRect(width));
+         if (Game1.OfflineLivingDuel.Active) return; // Practice controls remain on the native map.
+         if (Game1.OfflineAiChatUi.IsOpen)
+NRO_R87_PATCH
+git apply --check --whitespace=nowarn "$nro_r87_patch"
+git apply --whitespace=nowarn "$nro_r87_patch"
+rm -f -- "$nro_r87_patch"
+trap - EXIT
+python3 - <<'PY_NRO_R87_NPC'
+import json
+from pathlib import Path
+project=Path('.')
+data=project/'Assets/Resources/BundledGameData'
+world=data/'world_catalog.json'
+entities=data/'world_entities.json'
+w=json.loads(world.read_text(encoding='utf-8'))
+e=json.loads(entities.read_text(encoding='utf-8'))
+id=81 # id 80 is the dynamically-created achievement NPC.
+assert not any(n['id']==id for n in e['npcs']), "Wheel NPC template already in use"
+assert not any(n['typeId']==id for m in w['maps'] for n in m['npcs']), "Wheel NPC ID used elsewhere"
+model=next(n for n in e['npcs'] if n['id']==79)
+aru=next(m for m in w['maps'] if m['id']==0)
+assert all(abs(492-n['x'])>=72 for n in aru['npcs']) and abs(492-576)>=72
+assert all(not(p['minX']-36<492<p['maxX']+36) for p in aru['portals'])
+# Original Aru floor at x=492 is also the old Khu vực NPC tile. Use the normal data-driven ground finder.
+aru['npcs'].append({'typeId':id,'x':492,'y':432,'avatar':0,'offlinePlacement':True,'greeting':"Vòng Quay May Mắn"})
+e['npcs'].append(dict(model,id=id,name="Vòng Quay May Mắn"))
+for p,v in ((world,w),(entities,e)): p.write_text(json.dumps(v,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+PY_NRO_R87_NPC
