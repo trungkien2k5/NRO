@@ -46952,3 +46952,33 @@ git apply --check --whitespace=nowarn "$nro_r88_patch"
 git apply --whitespace=nowarn "$nro_r88_patch"
 rm -f -- "$nro_r88_patch"
 trap - EXIT
+
+# R89: Qualify Unity types in the R88 save-error path.
+nro_r89_patch="$(mktemp)"
+trap 'rm -f -- "$nro_r89_patch"' EXIT
+cat >"$nro_r89_patch" <<'NRO_R89_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+@@ -310,7 +310,7 @@
+             try { previous = NroSaveCopy.GetGameString(saveKey); }
+             catch (Exception ex)
+             {
+-                Debug.LogException(ex);
++                UnityEngine.Debug.LogException(ex);
+                 error = "Không đọc được bản lưu. Chưa thay đổi trang bị.";
+                 return false;
+             }
+@@ -319,7 +319,7 @@
+             {
+                 change();
+                 Save();
+-                PlayerPrefs.Save();
++                UnityEngine.PlayerPrefs.Save();
+             }
+             catch (Exception ex)
+             {
+NRO_R89_PATCH
+git apply --check --whitespace=nowarn "$nro_r89_patch"
+git apply --whitespace=nowarn "$nro_r89_patch"
+rm -f -- "$nro_r89_patch"
+trap - EXIT
