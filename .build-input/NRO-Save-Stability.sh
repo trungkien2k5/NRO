@@ -45460,3 +45460,91 @@ aru['npcs'].append({'typeId':id,'x':492,'y':432,'avatar':0,'offlinePlacement':Tr
 e['npcs'].append(dict(model,id=id,name="Vòng Quay May Mắn"))
 for p,v in ((world,w),(entities,e)): p.write_text(json.dumps(v,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
 PY_NRO_R87_NPC
+
+# Build #51 only: allow the Aru wheel during movement or combat, and reveal dice after 20 seconds.
+nro_51_mini_patch="$(mktemp)"
+trap 'rm -f -- "$nro_51_mini_patch"' EXIT
+cat >"$nro_51_mini_patch" <<'NRO_51_MINI_PATCH'
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
+@@ -50,11 +50,6 @@
+                 LocalTraining.InDungeon || LocalTraining.WaitingForRevive ||
+                 NroPortableSaveMenu.BlocksGameplay || NroAchievementScreen.Open || OfflineLivingDuel.Active ||
+                 GameCanvas.currentDialog != null) return;
+-            if (!LocalTraining.CanOpenSaveOverlay())
+-            {
+-                OfflineEconomy.Message("Hãy kết thúc giao chiến hoặc đợi di chuyển xong.");
+-                return;
+-            }
+ 
+             owner = wallet;
+             page = 0; color = -1; chosen = default; last = default; status = "";
+@@ -133,11 +128,6 @@
+         {
+             if (!IsOpen || spinning || !confirm || color < 0 || !RecheckChoice()) return;
+             confirm = false;
+-            if (!LocalTraining.CanOpenSaveOverlay())
+-            {
+-                status = "Hãy kết thúc giao chiến hoặc đợi di chuyển xong.";
+-                return;
+-            }
+             int before = owner.Gems;
+             if (!owner.TrySpinItemWheel(chosen.Slot, chosen.Item, color, out int roll, out int payout, out string error))
+             {
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
+@@ -82,10 +82,9 @@
+         {
+             roll = -1; payout = 0;
+             if (itemWheelMutating || !LocalTraining.CanCommitAchievementReward(this) ||
+-                !LocalTraining.WorldReady || !LocalTraining.CanOpenSaveOverlay() || LocalTraining.InDungeon || LocalTraining.WaitingForRevive ||
+-                LocalTraining.Flying || TileMap.mapID != 0)
++                !LocalTraining.WorldReady || LocalTraining.InDungeon || LocalTraining.WaitingForRevive || TileMap.mapID != 0)
+             {
+-                error = "Chỉ quay tại Làng Aru khi đang đứng ngoài giao chiến.";
++                error = "Chỉ quay tại Làng Aru.";
+                 return false;
+             }
+             if (chosenColor < 0 || chosenColor > 2)
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
+@@ -9,7 +9,7 @@
+     {
+         internal const int MapId = 84, NpcId = 54;
+         private const int HistoryLimit = 10;
+-        private const double RevealDuration = .9;
++        private const double RevealDuration = 20.0;
+         private static readonly int[] Presets = { 100, 200, 500, 1000 };
+         private static readonly List<Round> History = new List<Round>(HistoryLimit);
+         private static readonly CultureInfo Vn = CultureInfo.GetCultureInfo("vi-VN");
+@@ -42,9 +42,14 @@
+                 OfflineEconomy.Message("Hãy kết thúc giao chiến hoặc đợi di chuyển xong.");
+                 return;
+             }
+-            if (!ReferenceEquals(owner,wallet)) History.Clear();
++            if (!ReferenceEquals(owner,wallet))
++            {
++                History.Clear();
++                playingRound = false;
++            }
+             owner = wallet;
+-            side = -1; entered = ""; status = ""; playingRound = false; historyPage = false; historyScroll = Vector2.zero;
++            FinishReveal();
++            side = -1; entered = ""; status = ""; historyPage = false; historyScroll = Vector2.zero;
+             LocalTraining.CloseItemPanels();
+             SetOpen(true);
+         }
+@@ -179,7 +184,7 @@
+             string outcome;
+             int tone=0xFFE29F;
+             if (playingRound)
+-                outcome="Đang lắc xúc xắc…";
++                outcome="Mở bát sau " + ((int)global::System.Math.Ceiling(revealUntil - Time.realtimeSinceStartupAsDouble)).ToString(CultureInfo.InvariantCulture) + " giây…";
+             else if (status.Length!=0)
+                 { outcome=status;tone=0xFFA389; }
+             else if (History.Count!=0)
+NRO_51_MINI_PATCH
+git apply --check --whitespace=nowarn "$nro_51_mini_patch"
+git apply --whitespace=nowarn "$nro_51_mini_patch"
+rm -f -- "$nro_51_mini_patch"
+trap - EXIT
