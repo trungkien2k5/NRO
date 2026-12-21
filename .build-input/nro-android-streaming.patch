@@ -1,0 +1,114 @@
+--- a/Assets/Scripts/NroResources.cs
++++ b/Assets/Scripts/NroResources.cs
+@@ -2,6 +2,9 @@
+ using System.Collections.Generic;
+ using System.IO;
+ using UnityEngine;
++#if UNITY_ANDROID && !UNITY_EDITOR
++using System.IO.Compression;
++#endif
+ 
+ // File offsets target iOS StreamingAssets. At most one lazy index per bundled zoom.
+ internal static class NroResources
+@@ -10,6 +13,52 @@
+     static readonly Dictionary<string,Entry>[] indexes = new Dictionary<string,Entry>[5];
+     static string indexedRoot;
+     static readonly object Gate = new object();
++#if UNITY_ANDROID && !UNITY_EDITOR
++    // A single, non-split APK keeps the 417 MB raw pack directly seekable.
++    // Acquire the base APK offset on Unity's main thread; never extract the large pack.
++    static string androidApk;
++    static long androidStart, androidLength;
++
++    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
++    static void InitAndroidPack()
++    {
++        try
++        {
++            string apk = Application.dataPath;
++            using (var unity = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
++            using (var activity = unity.GetStatic<AndroidJavaObject>("currentActivity"))
++            using (var assets = activity.Call<AndroidJavaObject>("getAssets"))
++            using (var desc = assets.Call<AndroidJavaObject>("openFd", "NroData.bin"))
++            {
++                try
++                {
++                    long start = desc.Call<long>("getStartOffset");
++                    long length = desc.Call<long>("getLength");
++                    if (start < 0 || length != 417720423L || start > new FileInfo(apk).Length - length)
++                        throw new IOException("Invalid NroData.bin bounds in APK.");
++                    androidStart = start; androidLength = length; androidApk = apk;
++                }
++                finally { desc.Call("close"); }
++            }
++        }
++        catch (Exception e) { Debug.LogError("NRO Android data: " + e.Message); }
++    }
++
++    static IEnumerable<string> AndroidIndexLines(int zoom)
++    {
++        using (var file = File.OpenRead(androidApk))
++        using (var apk = new ZipArchive(file, ZipArchiveMode.Read))
++        {
++            var entry = apk.GetEntry("assets/Nro" + zoom + ".txt");
++            if (entry == null) throw new FileNotFoundException("Missing NRO Android index: " + zoom);
++            using (var text = new StreamReader(entry.Open()))
++            {
++                string line;
++                while ((line = text.ReadLine()) != null) yield return line;
++            }
++        }
++    }
++#endif
+     internal static byte[] Png(int zoom, string key, out sbyte frames)
+     {
+         frames = 1;
+@@ -18,7 +67,12 @@
+         {
+             try
+             {
++#if UNITY_ANDROID && !UNITY_EDITOR
++                string root = androidApk;
++                if (string.IsNullOrEmpty(root)) return null;
++#else
+                 var root = UnityEngine.Application.streamingAssetsPath;
++#endif
+                 if (!string.Equals(indexedRoot, root, StringComparison.Ordinal))
+                 {
+                     Array.Clear(indexes, 0, indexes.Length);
+@@ -28,7 +82,11 @@
+                 if (entries == null)
+                 {
+                     var next = new Dictionary<string,Entry>(StringComparer.Ordinal);
++#if UNITY_ANDROID && !UNITY_EDITOR
++                    foreach (var line in AndroidIndexLines(zoom))
++#else
+                     foreach (var line in File.ReadLines(Path.Combine(root,"Nro"+zoom+".txt")))
++#endif
+                     {
+                         var fields = line.Split('\t');
+                         next.Add(fields[0], new Entry { offset = int.Parse(fields[1]),
+@@ -38,10 +96,20 @@
+                 }
+                 Entry e;
+                 if (!entries.TryGetValue(key,out e)) return null;
+-                using (var f = File.OpenRead(Path.Combine(root,"NroData.bin")))
++#if UNITY_ANDROID && !UNITY_EDITOR
++                string filePath = root;
++                long payloadStart = androidStart, payloadLength = androidLength;
++#else
++                string filePath = Path.Combine(root,"NroData.bin");
++                const long payloadStart = 0;
++#endif
++                using (var f = File.OpenRead(filePath))
+                 {
+-                    if (e.offset < 0 || e.length < 8 || e.length > 16777216 || e.offset + (long)e.length > f.Length) return null;
+-                    f.Position = e.offset;
++#if !UNITY_ANDROID || UNITY_EDITOR
++                    long payloadLength = f.Length;
++#endif
++                    if (e.offset < 0 || e.length < 8 || e.length > 16777216 || e.offset + (long)e.length > payloadLength) return null;
++                    f.Position = payloadStart + e.offset;
+                     var bytes = new byte[e.length];
+                     int n = 0;
+                     while (n < bytes.Length)

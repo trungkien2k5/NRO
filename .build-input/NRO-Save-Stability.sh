@@ -45924,3 +45924,107 @@ git apply --check --whitespace=nowarn "$nro_wheel_patch"
 git apply --whitespace=nowarn "$nro_wheel_patch"
 rm -f -- "$nro_wheel_patch"
 trap - EXIT
+
+nro_dice_patch="$(mktemp)"
+trap 'rm -f -- "$nro_dice_patch"' EXIT
+cat >"$nro_dice_patch" <<'NRO_55_DICE_PATCH'
+diff --git a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
+index d9b9c4b..a05e2f5 100644
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
+@@ -7,7 +7,7 @@ namespace Game1
+     {
+         internal const int ItemWheelSpan = 1000;
+         internal const int ItemWheelRedEnd = 486, ItemWheelBlackEnd = 972;
+-        private const int ItemWheelForcedMissPercent = 30;
++        private const int ItemWheelForcedMissPercent = 10;
+         private const long ItemWheelGoldRequirement = 1_000_000_000L;
+         private bool itemWheelMutating;
+ 
+diff --git a/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
+index b2ae7b3..3632557 100644
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineTaiXiuUi.cs
+@@ -131,6 +131,49 @@ namespace Game1
+             GUI.contentColor=old;
+         }
+ 
++        // The bits run left-to-right, top-to-bottom across the 3 × 3 pip grid.
++        private static readonly int[] DicePips =
++        {
++            0, 0x010, 0x101, 0x111, 0x145, 0x155, 0x16D
++        };
++
++        private static void PaintDie(Rect r, int value)
++        {
++            if (value < 1 || value >= DicePips.Length) return;
++            float size = r.width, edge = size * .07f;
++            Fill(new Rect(r.x+edge,r.y,r.width-2*edge,r.height),0xBA8753);
++            Fill(new Rect(r.x,r.y+edge,r.width,r.height-2*edge),0xBA8753);
++            Fill(new Rect(r.x+edge,r.y+edge,r.width-2*edge,r.height-3*edge),0xFFF2D7);
++            int mask = DicePips[value], ink = value == 1 ? 0xC03D30 : 0x422720;
++            float pip = size * (value == 1 ? .19f : .145f), cut = pip * .2f;
++            for (int i=0; i<9; i++)
++            {
++                if ((mask & (1<<i)) == 0) continue;
++                float px=r.x+size*(.28f+.22f*(i%3))-.5f*pip;
++                float py=r.y+size*(.27f+.22f*(i/3))-.5f*pip;
++                Fill(new Rect(px+cut,py,pip-2*cut,pip),ink);
++                Fill(new Rect(px,py+cut,pip,pip-2*cut),ink);
++            }
++        }
++
++        private static void PaintRevealedRound(Rect area, Round round)
++        {
++            bool stacked = area.height >= 47f;
++            float size = stacked ? Mathf.Min(32f,area.height-20f) : Mathf.Min(24f,Mathf.Min(area.height-3f,area.width*.13f));
++            float diceWidth=3*size+8f;
++            float x=stacked ? area.x+(area.width-diceWidth)*.5f : area.x+3f;
++            float y=stacked ? area.y+1f : area.y+(area.height-size)*.5f;
++            PaintDie(new Rect(x,y,size,size),round.A);
++            PaintDie(new Rect(x+size+4f,y,size,size),round.B);
++            PaintDie(new Rect(x+2*(size+4f),y,size,size),round.C);
++            Rect caption=stacked
++                ? new Rect(area.x,y+size+1f,area.width,area.yMax-y-size-1f)
++                : new Rect(x+diceWidth+3f,area.y,area.xMax-x-diceWidth-3f,area.height);
++            string result=round.Total+" · "+(round.Tai?"Tài":"Xỉu")+"  |  "+
++                (round.Won?"+":"−")+Amount(round.Stake)+" ngọc";
++            Text(caption,result,resultLabel,round.Won?0xA7E87A:0xFFA389);
++        }
++
+         private static bool Button(Rect r,string text,int rgb=0x935A2C,bool enabled=true)
+         {
+             var oldColor=GUI.backgroundColor; bool oldEnabled=GUI.enabled;
+@@ -181,21 +224,15 @@ namespace Game1
+             if (Button(new Rect(2*gutter+split,top,split,sides),side==0 ? "✓  XỈU  3–10" : "XỈU  3–10",0x4095C4,!playingRound))
+                 { side=0; status=""; }
+ 
+-            string outcome;
+-            int tone=0xFFE29F;
++            Rect outcomeArea=new Rect(8,top+sides+2,w-16,Mathf.Max(22,midBottom-top-sides-2));
+             if (playingRound)
+-                outcome="Mở bát sau " + ((int)global::System.Math.Ceiling(revealUntil - Time.realtimeSinceStartupAsDouble)).ToString(CultureInfo.InvariantCulture) + " giây…";
++                Text(outcomeArea,"Mở bát sau " + ((int)global::System.Math.Ceiling(revealUntil - Time.realtimeSinceStartupAsDouble)).ToString(CultureInfo.InvariantCulture) + " giây…",resultLabel,0xFFE29F);
+             else if (status.Length!=0)
+-                { outcome=status;tone=0xFFA389; }
++                Text(outcomeArea,status,resultLabel,0xFFA389);
+             else if (History.Count!=0)
+-            {
+-                var r=History[0];
+-                outcome=r.A+" • "+r.B+" • "+r.C+"   =   "+r.Total+" "+(r.Tai?"Tài":"Xỉu")+
+-                    "   |   "+(r.Won?"+":"−")+Amount(r.Stake)+" ngọc";
+-                tone=r.Won?0xA7E87A:0xFFA389;
+-            }
+-            else outcome="Tài 50%  •  Xỉu 50%";
+-            Text(new Rect(8,top+sides+2,w-16,Mathf.Max(22,midBottom-top-sides-2)),outcome,resultLabel,tone);
++                PaintRevealedRound(outcomeArea,History[0]);
++            else
++                Text(outcomeArea,"Tài 50%  •  Xỉu 50%",resultLabel,0xFFE29F);
+ 
+             Rect input=new Rect(gutter,midBottom,w-2*gutter,row-2);
+             if (Main.isPC)
+NRO_55_DICE_PATCH
+git apply --check --whitespace=nowarn "$nro_dice_patch"
+git apply --whitespace=nowarn "$nro_dice_patch"
+rm -f -- "$nro_dice_patch"
+trap - EXIT

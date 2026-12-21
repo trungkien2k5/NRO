@@ -1,4 +1,4 @@
-name: Build iPhone IPA
+name: Build NRO Android APK
 
 on:
   workflow_dispatch:
@@ -7,8 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  # Job 1: Linux + Docker. Unity chỉ export ra Xcode project, không cần Unity Hub trên Mac.
-  export:
+  apk:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -17,7 +16,7 @@ jobs:
       - name: Free disk space (Unity docker image rất nặng)
         shell: bash
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
       - name: Check Unity activation configuration
@@ -65,9 +64,26 @@ jobs:
           grep -q GrantHongLien unity/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
           test -s unity/Assets/Resources/Instinct/B.png
           test -s unity/Assets/StreamingAssets/NroData.bin
-          rm "$RUNNER_TEMP/nro.zip"
+          git apply --check --directory=unity .build-input/nro-android-streaming.patch
+          git apply --directory=unity .build-input/nro-android-streaming.patch
+          python3 - <<'PYSET'
+          from pathlib import Path
+          p=Path('unity/ProjectSettings/ProjectSettings.asset')
+          s=p.read_text()
+          for old,new in [
+              ('    Android: com.DefaultCompany.DragonBoy002', '    Android: com.trungkien2k5.nrooffline'),
+              ('  AndroidMinSdkVersion: 22','  AndroidMinSdkVersion: 23'),
+              ('  allowedAutorotateToPortrait: 1','  allowedAutorotateToPortrait: 0'),
+              ('  allowedAutorotateToPortraitUpsideDown: 1','  allowedAutorotateToPortraitUpsideDown: 0'),
+          ]:
+              assert s.count(old)==1,old
+              s=s.replace(old,new,1)
+          p.write_text(s)
+          PYSET
+          test "$(stat -c %s unity/Assets/StreamingAssets/NroData.bin)" = 417720423
+          rm "$RUNNER_TEMP/nro.zip" "$RUNNER_TEMP/ultra.zip"
 
-      - name: Export the Unity Xcode project
+      - name: Build APK with Unity Android
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -75,82 +91,46 @@ jobs:
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           projectPath: unity
-          targetPlatform: iOS
+          targetPlatform: Android
           unityVersion: 2022.3.62f2
+          androidExportType: androidPackage
           buildsPath: build
-          buildName: NRO
+          buildName: NRO-Offline
           versioning: None
           allowDirtyBuild: true
 
-      - name: Tar the Xcode project (giữ quyền execute của các script)
+      - name: Verify signed APK and offline resources
         shell: bash
         run: |
           set -euo pipefail
-          sudo chown -R "$USER" build
-          test -d build/iOS/NRO/Unity-iPhone.xcodeproj
-          tar -czf xcode-project.tar.gz -C build/iOS NRO
+          mapfile -t apks < <(find build/Android -type f -name '*.apk')
+          [[ ${#apks[@]} -eq 1 ]]
+          mkdir -p artifacts
+          cp "${apks[0]}" artifacts/NRO-Offline.apk
+          apk="$PWD/artifacts/NRO-Offline.apk"
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          test -x "$signer"
+          "$signer" verify --verbose "$apk"
+          "$(dirname "$signer")/aapt" dump badging "$apk" | tee "$RUNNER_TEMP/nro-apk-info.txt"
+          grep -q "^package: name='com.trungkien2k5.nrooffline'" "$RUNNER_TEMP/nro-apk-info.txt"
+          python3 - "$apk" <<'PYCHECK'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              assert apk.testzip() is None, "Corrupt APK entry"
+              assert "lib/arm64-v8a/libil2cpp.so" in apk.namelist(), "Missing ARM64 player"
+              pack = apk.getinfo("assets/NroData.bin")
+              assert pack.file_size == 417720423, "Unexpected offline pack size"
+              assert pack.compress_type == zipfile.ZIP_STORED, "Offline pack not stored for random access"
+              for zoom in range(1, 5):
+                  index = apk.read(f"assets/Nro{zoom}.txt").decode("utf-8-sig")
+                  assert index, "Empty asset index"
+                  for line in index.splitlines():
+                      _, start, length, _ = line.split("\t")
+                      assert int(start) >= 0 and 8 <= int(length) <= 16777216 and int(start)+int(length) <= pack.file_size, line
+          PYCHECK
 
       - uses: actions/upload-artifact@v6
         with:
-          name: NRO-xcode-project
-          path: xcode-project.tar.gz
-          if-no-files-found: error
-          retention-days: 3
-
-  # Job 2: macOS chỉ chạy xcodebuild, không đụng tới Unity.
-  package:
-    needs: export
-    runs-on: macos-15-intel
-    timeout-minutes: 60
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: NRO-xcode-project
-
-      - name: Extract
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build/iOS
-          tar -xzf xcode-project.tar.gz -C build/iOS
-          test -d build/iOS/NRO/Unity-iPhone.xcodeproj
-
-      - name: Package the device app for signing
-        shell: bash
-        run: |
-          set -euo pipefail
-          export_dir="build/iOS/NRO"
-          project="$export_dir/Unity-iPhone.xcodeproj"
-          derived_data="$RUNNER_TEMP/nro-xcode"
-          /usr/libexec/PlistBuddy -c "Delete :UIFileSharingEnabled" "$export_dir/Info.plist" || true
-          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$export_dir/Info.plist"
-          /usr/libexec/PlistBuddy -c "Delete :LSSupportsOpeningDocumentsInPlace" "$export_dir/Info.plist" || true
-          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$export_dir/Info.plist"
-          xcodebuild -project "$project" -scheme Unity-iPhone \
-            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-            -derivedDataPath "$derived_data" CODE_SIGNING_ALLOWED=NO build
-          app="$derived_data/Build/Products/Release-iphoneos/NRO.app"
-          if [[ ! -d "$app" ]]; then
-            shopt -s nullglob
-            apps=("$derived_data/Build/Products/Release-iphoneos/"*.app)
-            [[ ${#apps[@]} -eq 1 ]]
-            app="${apps[0]}"
-          fi
-          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
-          test -x "$app/$executable"
-          pack="$(find "$app" -type f -name NroData.bin -print -quit)"
-          test -n "$pack"
-          test "$(stat -f %z "$pack")" = 417720423
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
-          package="$RUNNER_TEMP/nro-package"
-          mkdir -p "$package/Payload" artifacts
-          ditto "$app" "$package/Payload/$(basename "$app")"
-          ditto -c -k --keepParent "$package/Payload" artifacts/NRO-Offline.ipa
-          unzip -tq artifacts/NRO-Offline.ipa
-
-      - name: Save IPA
-        uses: actions/upload-artifact@v6
-        with:
-          name: NRO-Offline-IPA
-          path: artifacts/NRO-Offline.ipa
+          name: NRO-Offline-APK
+          path: artifacts/NRO-Offline.apk
           if-no-files-found: error
