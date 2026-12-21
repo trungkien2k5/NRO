@@ -45548,3 +45548,379 @@ git apply --check --whitespace=nowarn "$nro_51_mini_patch"
 git apply --whitespace=nowarn "$nro_51_mini_patch"
 rm -f -- "$nro_51_mini_patch"
 trap - EXIT
+
+nro_wheel_patch="$(mktemp)"
+
+trap 'rm -f -- "$nro_wheel_patch"' EXIT
+
+cat >"$nro_wheel_patch" <<'NRO_WHEEL_54_PATCH'
+diff --git a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiTrade.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiTrade.cs
+index d608194..7458498 100644
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiTrade.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineAiTrade.cs
+@@ -26,11 +26,11 @@ namespace Game1
+         }
+         readonly List<AiQuote> aiQuotes=new List<AiQuote>(32);
+         static Owned AiCopy(Owned o,int qty) => o==null?null:new Owned{offer=o.offer,qty=qty,level=o.level,sockets=o.sockets,
+-            crystals=o.crystals==null?null:(int[])o.crystals.Clone(),starter=o.starter,cardMs=o.cardMs,trainingArmorMs=o.trainingArmorMs,endless=o.endless};
++            crystals=o.crystals==null?null:(int[])o.crystals.Clone(),starter=o.starter,cardMs=o.cardMs,trainingArmorMs=o.trainingArmorMs,endless=o.endless,wheelSaleMultiplier=o.wheelSaleMultiplier};
+         static bool SameAiItem(Owned a,Owned b,bool quantity=true)
+         {
+             if(a==null||b==null||a.offer!=b.offer||quantity&&a.qty!=b.qty||a.level!=b.level||a.sockets!=b.sockets||
+-                a.starter!=b.starter||a.cardMs!=b.cardMs||a.trainingArmorMs!=b.trainingArmorMs||a.endless!=b.endless)return false;
++                a.wheelSaleMultiplier!=b.wheelSaleMultiplier||a.starter!=b.starter||a.cardMs!=b.cardMs||a.trainingArmorMs!=b.trainingArmorMs||a.endless!=b.endless)return false;
+             int n=a.crystals==null?0:a.crystals.Length;if(n!=(b.crystals==null?0:b.crystals.Length))return false;
+             for(int i=0;i<n;i++)if(a.crystals[i]!=b.crystals[i])return false;return true;
+         }
+@@ -54,7 +54,7 @@ namespace Game1
+             var o=new Owned{offer=item.itemId,qty=item.quantity};
+             if(IsTrainingArmor(item.template.id))o.trainingArmorMs=ArmorTimeMs(item);
+             if(cardTime.TryGetValue(item,out long time))o.cardMs=time;
+-            if(progress.TryGetValue(item,out var st)){o.starter=st.starter;o.level=st.level;o.sockets=st.sockets;
++            if(progress.TryGetValue(item,out var st)){o.starter=st.starter;o.wheelSaleMultiplier=st.wheelSaleMultiplier;o.level=st.level;o.sockets=st.sockets;
+                 if(st.crystals!=null){o.crystals=new int[st.crystals.Length];for(int i=0;i<o.crystals.Length;i++)o.crystals[i]=st.crystals[i];}}
+             return o;
+         }
+diff --git a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+index a91353a..e1ae4d5 100644
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineEconomy.cs
+@@ -70,6 +70,7 @@ namespace Game1
+             public int qty;
+             public int level;
+             public int sockets;
++            public int wheelSaleMultiplier;
+             public int[] crystals;
+             public bool starter;
+             public long cardMs;
+@@ -634,6 +635,7 @@ namespace Game1
+                 if (progress.TryGetValue(item, out GearProgress state))
+                 {
+                     owned.starter = state.starter;
++                    owned.wheelSaleMultiplier = state.wheelSaleMultiplier;
+                     owned.level = state.level;
+                     owned.sockets = state.sockets;
+                     owned.crystals = state.crystals.Select(crystal => (int)crystal).ToArray();
+@@ -1153,7 +1155,8 @@ namespace Game1
+                 (progress.TryGetValue(item,out var gear) && gear.starter) ||
+                 !offers.TryGetValue(item.itemId,out var offer) || offer.item!=item.template.id ||
+                 TimedCharmTicks(offer)>0) return false;
+-            value=SalePrice(offer);
++            int factor = progress.TryGetValue(item, out var wheelGear) ? wheelGear.wheelSaleMultiplier : 0;
++            value = ItemWheelSalePrice(SalePrice(offer), factor);
+             return value>0; // Free, bound or unknown is never a destructive zero-ngọc sale.
+         }
+ 
+diff --git a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+index 04abaad..1fd50d5 100644
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineGear.cs
+@@ -29,6 +29,7 @@ namespace Game1
+             public int level;
+             public int sockets;
+             public bool starter;
++            public int wheelSaleMultiplier;
+             public short[] crystals = Array.Empty<short>();
+         }
+ 
+@@ -103,6 +104,7 @@ namespace Game1
+             if (!IsGear(item)) return;
+             GearProgress state = ProgressOf(item);
+             state.starter=owned.starter;
++            state.wheelSaleMultiplier = NormalizeWheelSaleMultiplier(owned.wheelSaleMultiplier);
+             if (owned.starter) AdaptStarter(item);
+             state.level = global::System.Math.Max(0, global::System.Math.Min(owned.level, MaxGearLevel));
+             state.sockets = global::System.Math.Max(0, global::System.Math.Min(owned.sockets, MaxSockets));
+diff --git a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
+index 0f4d3e0..d9b9c4b 100644
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelEconomy.cs
+@@ -7,8 +7,34 @@ namespace Game1
+     {
+         internal const int ItemWheelSpan = 1000;
+         internal const int ItemWheelRedEnd = 486, ItemWheelBlackEnd = 972;
++        private const int ItemWheelForcedMissPercent = 30;
++        private const long ItemWheelGoldRequirement = 1_000_000_000L;
+         private bool itemWheelMutating;
+ 
++        internal bool ItemWheelGoldEligible => player.cPower >= ItemWheelGoldRequirement;
++
++        private static int NormalizeWheelSaleMultiplier(int factor) => factor == 2 || factor == 35 ? factor : 0;
++
++        private static int ItemWheelSalePrice(int basePrice, int factor)
++        {
++            int normalized = NormalizeWheelSaleMultiplier(factor);
++            return (int)global::System.Math.Min(int.MaxValue, (long)basePrice * (normalized == 0 ? 1 : normalized));
++        }
++
++        internal static int ItemWheelWinPrice(int basePrice, int currentPrice, int color) =>
++            global::System.Math.Max(currentPrice, ItemWheelSalePrice(basePrice, color == 2 ? 35 : 2));
++
++        private static int DrawItemWheelRoll(int chosenColor, bool goldEligible)
++        {
++            if ((chosenColor != 2 || goldEligible) && UnityEngine.Random.Range(0, 100) >= ItemWheelForcedMissPercent)
++                return UnityEngine.Random.Range(0, ItemWheelSpan);
++            int start = chosenColor == 0 ? 0 : chosenColor == 1 ? ItemWheelRedEnd : ItemWheelBlackEnd;
++            int end = chosenColor == 0 ? ItemWheelRedEnd : chosenColor == 1 ? ItemWheelBlackEnd : ItemWheelSpan;
++            int excludedWidth = end - start;
++            int other = UnityEngine.Random.Range(0, ItemWheelSpan - excludedWidth);
++            return other >= start ? other + excludedWidth : other;
++        }
++
+         private const int ItemWheelGiftOffer = -555;
+ 
+         private int StageItemWheelGift()
+@@ -62,25 +88,25 @@ namespace Game1
+         internal static int ItemWheelColor(int roll) =>
+             roll < 0 || roll >= ItemWheelSpan ? -1 : roll < ItemWheelRedEnd ? 0 : roll < ItemWheelBlackEnd ? 1 : 2;
+ 
+-        internal bool TryItemWheelQuote(int slot, out Item item, out int saleValue)
++        internal bool TryItemWheelQuote(int slot, out Item item, out int saleValue, out int baseValue)
+         {
+-            item = null; saleValue = 0;
++            item = null; saleValue = baseValue = 0;
+             var bag = player?.arrItemBag;
+             if (bag == null || slot < 0 || slot >= bag.Length) return false;
+             Item candidate = bag[slot];
+-            if (candidate?.template == null || equipmentLoot == null) return false;
++            if (candidate?.template == null || equipmentLoot == null || !IsGear(candidate) || candidate.quantity != 1) return false;
+             int id = candidate.template.id;
+             if (Array.IndexOf(equipmentLoot.monsters.family, id) < 0 &&
+                 Array.IndexOf(equipmentLoot.bosses.family, id) < 0) return false;
+             if (!QuoteBagItem(candidate, out int price)) return false;
+-            item = candidate; saleValue = price;
++            item = candidate; saleValue = price; baseValue = SalePrice(offers[candidate.itemId]);
+             return true;
+         }
+ 
+         internal bool TrySpinItemWheel(int slot, Item expected, int chosenColor, out int roll,
+-            out int payout, out string error)
++            out int newSalePrice, out string error)
+         {
+-            roll = -1; payout = 0;
++            roll = -1; newSalePrice = 0;
+             if (itemWheelMutating || !LocalTraining.CanCommitAchievementReward(this) ||
+                 !LocalTraining.WorldReady || LocalTraining.InDungeon || LocalTraining.WaitingForRevive || TileMap.mapID != 0)
+             {
+@@ -92,18 +118,11 @@ namespace Game1
+                 error = "Chọn Đỏ, Đen hoặc Vàng trước.";
+                 return false;
+             }
+-            if (!TryItemWheelQuote(slot, out var item, out int saleValue) || !ReferenceEquals(item, expected))
++            if (!TryItemWheelQuote(slot, out var item, out int saleValue, out int baseValue) || !ReferenceEquals(item, expected))
+             {
+                 error = "Món đồ đã đổi hoặc không thể đặt. Chỉ nhận đồ Thần Linh và Hủy Diệt trong hành trang.";
+                 return false;
+             }
+-            long maxPayout = (long)saleValue * (chosenColor == 2 ? 35 : 2);
+-            int gemsBefore = wallet.gems;
+-            if (gemsBefore < 0 || maxPayout > int.MaxValue - (long)gemsBefore)
+-            {
+-                error = "Ví không đủ chỗ nhận thưởng. Chưa trừ đồ.";
+-                return false;
+-            }
+             string before;
+             try { before = NroSaveCopy.GetGameString(saveKey); }
+             catch (Exception readError)
+@@ -116,22 +135,30 @@ namespace Game1
+             var bag = player.arrItemBag;
+             var savedBag = wallet.bag;
+             int quantityBefore = item.quantity;
++            bool hadState = progress.TryGetValue(item, out var state);
++            int previousFactor = hadState ? state.wheelSaleMultiplier : 0;
+             itemWheelMutating = true;
+-            int result = -1, credited = 0;
++            int result = -1, awardedPrice = 0;
+             try
+             {
+-                result = UnityEngine.Random.Range(0, ItemWheelSpan);
+-                credited = ItemWheelColor(result) == chosenColor ? (int)maxPayout : 0;
+-                // The item is the stake, not the gems. A win exchanges it for the payout.
+-                if (--item.quantity == 0) bag[slot] = null;
+-                wallet.gems = gemsBefore + credited;
+-                Save();                         // One wallet snapshot holds both bag and gems.
++                result = DrawItemWheelRoll(chosenColor, ItemWheelGoldEligible);
++                if (ItemWheelColor(result) == chosenColor)
++                {
++                    int factor = chosenColor == 2 ? 35 : 2;
++                    ProgressOf(item).wheelSaleMultiplier = global::System.Math.Max(
++                        NormalizeWheelSaleMultiplier(previousFactor), factor);
++                    awardedPrice = ItemWheelWinPrice(baseValue, saleValue, chosenColor);
++                }
++                else if (--item.quantity == 0) bag[slot] = null;
++                Save();                         // Store the price boost or the lost item, never auto-sell.
+                 PlayerPrefs.Save();              // Do not reveal a roll before saving it.
+             }
+             catch (Exception saveError)
+             {
+                 bag[slot] = item; item.quantity = quantityBefore;
+-                wallet.gems = gemsBefore; wallet.bag = savedBag;
++                if (hadState) state.wheelSaleMultiplier = previousFactor;
++                else progress.Remove(item);
++                wallet.bag = savedBag;
+                 try { NroSaveCopy.SetGameString(saveKey, before); PlayerPrefs.Save(); }
+                 catch (Exception restoreError) { Debug.LogException(restoreError); }
+                 LocalTraining.RequestAchievementSave();
+@@ -148,7 +175,7 @@ namespace Game1
+             }
+             UpdateBalance();
+             LocalTraining.RequestAchievementSave();
+-            roll = result; payout = credited; error = "";
++            roll = result; newSalePrice = awardedPrice; error = "";
+             return true;
+         }
+     }
+diff --git a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
+index b61dc22..ef1f5b6 100644
+--- a/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
++++ b/Assets/Scripts/Assembly-CSharp/Game1/OfflineItemWheelUi.cs
+@@ -13,14 +13,14 @@ namespace Game1
+         private const float FullTurn = 360;
+         private static readonly CultureInfo Vn = CultureInfo.GetCultureInfo("vi-VN");
+         private static readonly string[] ColorName = { "Đỏ", "Đen", "Vàng" };
+-        private static readonly string[] ColorRule = { "48,6% · ×2", "48,6% · ×2", "2,8% · ×35" };
++        private static readonly string[] ColorRule = { "×2", "×2", "×35" };
+         private static readonly int[] ColorInk = { 0xC33749, 0x353746, 0xE7AB3D };
+         private static readonly List<Choice> Choices = new List<Choice>();
+         private static OfflineEconomy owner;
+         private static GUIStyle title, text, small, leftText, bold;
+         private static Texture2D face;
+         private static bool open, confirm, spinning;
+-        private static int page, color = -1, balanceBefore;
++        private static int page, color = -1;
+         private static double spinStarted;
+         private static float spinFrom, spinTo, angle;
+         private static string status = "";
+@@ -28,14 +28,14 @@ namespace Game1
+         private static Result last;
+         private struct Choice
+         {
+-            internal int Slot, Sale;
++            internal int Slot, Sale, BaseSale;
+             internal Item Item;
+             internal string Label => (Item?.template?.name ?? "Trang bị") + "  ·  Ô " + (Slot + 1);
+         }
+         private struct Result
+         {
+             internal string ItemName;
+-            internal int Color, Payout;
++            internal int Color, NewSalePrice;
+         }
+ 
+         internal static bool IsOpen => open && OnTable();
+@@ -94,7 +94,7 @@ namespace Game1
+ 
+         // The texture starts Red at twelve o'clock clockwise. Use the middle of the exact outcome bin.
+         private static float TargetAngle(int roll) =>
+-            NormalizeAngle(-(roll + .5f) * FullTurn / OfflineEconomy.ItemWheelSpan);
++            (roll + .5f) * FullTurn / OfflineEconomy.ItemWheelSpan;
+ 
+         private static void GatherChoices()
+         {
+@@ -102,14 +102,14 @@ namespace Game1
+             var bag = Char.myCharz()?.arrItemBag;
+             if (bag == null) return;
+             for (int slot = 0; slot < bag.Length; slot++)
+-                if (owner.TryItemWheelQuote(slot, out var item, out int sale))
+-                    Choices.Add(new Choice { Slot = slot, Item = item, Sale = sale });
++                if (owner.TryItemWheelQuote(slot, out var item, out int sale, out int baseSale))
++                    Choices.Add(new Choice { Slot = slot, Item = item, Sale = sale, BaseSale = baseSale });
+         }
+ 
+         private static bool RecheckChoice()
+         {
+-            if (chosen.Item != null && owner.TryItemWheelQuote(chosen.Slot, out var item, out int sale) &&
+-                ReferenceEquals(item, chosen.Item) && sale == chosen.Sale) return true;
++            if (chosen.Item != null && owner.TryItemWheelQuote(chosen.Slot, out var item, out int sale, out int baseSale) &&
++                ReferenceEquals(item, chosen.Item) && sale == chosen.Sale && baseSale == chosen.BaseSale) return true;
+             chosen = default;
+             confirm = false;
+             GatherChoices();
+@@ -128,19 +128,17 @@ namespace Game1
+         {
+             if (!IsOpen || spinning || !confirm || color < 0 || !RecheckChoice()) return;
+             confirm = false;
+-            int before = owner.Gems;
+-            if (!owner.TrySpinItemWheel(chosen.Slot, chosen.Item, color, out int roll, out int payout, out string error))
++            if (!owner.TrySpinItemWheel(chosen.Slot, chosen.Item, color, out int roll, out int newSalePrice, out string error))
+             {
+                 status = string.IsNullOrEmpty(error) ? "Chưa thể quay. Đồ và ngọc không đổi." : error;
+                 GatherChoices();
+                 return;
+             }
+ 
+-            last = new Result { ItemName = chosen.Item.template.name, Color = OfflineEconomy.ItemWheelColor(roll), Payout = payout };
++            last = new Result { ItemName = chosen.Item.template.name, Color = OfflineEconomy.ItemWheelColor(roll), NewSalePrice = newSalePrice };
+             chosen = default;
+-            balanceBefore = before;
+             spinFrom = NormalizeAngle(angle);
+-            spinTo = spinFrom + 5 * FullTurn + NormalizeAngle(TargetAngle(roll) - spinFrom);
++            spinTo = TargetAngle(roll);
+             spinStarted = Time.realtimeSinceStartupAsDouble;
+             spinning = true;
+             status = "";
+@@ -226,13 +224,13 @@ namespace Game1
+             try
+             {
+                 GUI.color = Color.white;
+-                GUIUtility.RotateAroundPivot(angle, new Vector2(centerX, centerY));
+                 GUI.DrawTexture(disc, face);
++                GUIUtility.RotateAroundPivot(angle, new Vector2(centerX, centerY));
++                Label(new Rect(centerX - 13, y - 5, 26, 24), "▼", title, 0xFFF1B5);
+             }
+             finally { GUI.matrix = matrix; GUI.color = c; }
+ 
+-            // Fixed pointer lands on the selected sector; hub remains still while the rim rotates.
+-            Label(new Rect(centerX - 13, y - 5, 26, 24), "▼", title, 0xFFF1B5);
++            // Only the pointer moves; the wheel and its hub stay put.
+             Label(new Rect(centerX - size * .25f, centerY - 10, size * .5f, 20), "✦", title, 0xF6C97D);
+ 
+             float below = disc.yMax + 3;
+@@ -242,14 +240,15 @@ namespace Game1
+                 Label(new Rect(x, below, w, h - (below - y) - 19), status, small, 0xFFAB9A);
+             else if (last.ItemName != null)
+             {
+-                int ink = last.Payout > 0 ? 0xA6E494 : 0xFFAB9A;
++                int ink = last.NewSalePrice > 0 ? 0xA6E494 : 0xFFAB9A;
+                 Label(new Rect(x, below, w, h - (below - y) - 19),
+-                    "Ra " + ColorName[last.Color] + " · " + (last.Payout > 0 ? "+" + Amount(last.Payout) + " ngọc" : "Mất 1 món") +
+-                    "\n" + last.ItemName, small, ink);
++                    last.NewSalePrice > 0
++                        ? "Chúc mừng! Ra " + ColorName[last.Color] + "\nGiữ đồ · Giá bán " + Amount(last.NewSalePrice) + " ngọc"
++                        : "Thất bại! Ra " + ColorName[last.Color] + " · Mất 1 món\nM sợ à? Chơi tiếp đi!", small, ink);
+             }
+             else Label(new Rect(x, below, w, h - (below - y) - 19), "Chỉ nhận đồ Thần Linh\nvà Hủy Diệt trong túi", small, 0xC5B9D4);
+ 
+-            Label(new Rect(x, y + h - 20, w, 18), "Ngọc: " + Amount(spinning ? balanceBefore : owner.Gems), small, 0xA6E494);
++            Label(new Rect(x, y + h - 20, w, 18), "Ngọc: " + Amount(owner.Gems), small, 0xA6E494);
+         }
+ 
+         private static void PaintControls(Rect r)
+@@ -295,7 +294,7 @@ namespace Game1
+                 Label(opt, (color == i ? "✓ " : "") + ColorName[i] + "\n" + ColorRule[i], small, 0xFFF0DA);
+             }
+             string quote = chosen.Item == null ? "Chưa chọn đồ" : color < 0 ? "Giá bán: " + Amount(chosen.Sale) :
+-                "Trúng: +" + Amount((long)chosen.Sale * (color == 2 ? 35 : 2)) + " ngọc";
++                "Trúng: giá bán " + Amount(OfflineEconomy.ItemWheelWinPrice(chosen.BaseSale, chosen.Sale, color)) + " ngọc";
+             Label(new Rect(r.x, colorsY + 33, r.width, 20), quote, small, 0xF5CF92);
+             if (Button(new Rect(r.x, r.yMax - 30, r.width, 29), "QUAY", 0x976B45, !spinning && chosen.Item != null && color >= 0))
+                 AskConfirm();
+@@ -303,11 +302,11 @@ namespace Game1
+ 
+         private static void PaintConfirm(Rect r)
+         {
+-            long prize = (long)chosen.Sale * (color == 2 ? 35 : 2);
++            int prize = OfflineEconomy.ItemWheelWinPrice(chosen.BaseSale, chosen.Sale, color);
+             Label(new Rect(r.x, r.y + 2, r.width, 29), "XÁC NHẬN ĐẶT ĐỒ", bold, 0xFFE1A8);
+             Label(new Rect(r.x, r.y + 32, r.width, r.height - 68),
+                 chosen.Label + "\nGiá bán: " + Amount(chosen.Sale) + " ngọc\n" + ColorName[color] + " · " + ColorRule[color] +
+-                "\nTrúng: +" + Amount(prize) + " ngọc.\nQuay dùng 1 món; trượt không nhận ngọc.", small);
++                "\nTrúng: giữ đồ, giá bán " + Amount(prize) + " ngọc.\nTrượt: mất món đồ.", small);
+             float b = (r.width - 5) / 2, y = r.yMax - 30;
+             if (Button(new Rect(r.x, y, b, 29), "Hủy", 0x6B546D)) confirm = false;
+             else if (Button(new Rect(r.x + b + 5, y, b, 29), "Quay ngay", 0xA67542)) StartSpin();
+NRO_WHEEL_54_PATCH
+git apply --check --whitespace=nowarn "$nro_wheel_patch"
+git apply --whitespace=nowarn "$nro_wheel_patch"
+rm -f -- "$nro_wheel_patch"
+trap - EXIT
